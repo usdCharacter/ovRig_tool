@@ -192,6 +192,9 @@ struct Errand {
     /// The scene that is back is another stage, which has taken the place
     /// of the one sent, and why that still has the edits let go of.
     opened: Option<(Arrival, Option<String>)>,
+    /// How many undos that went with it were of those edits, and are done
+    /// by that.
+    told: u32,
 }
 
 /// A stage to put on show: what [`App::show`] needs beside the scene.
@@ -200,6 +203,43 @@ struct Arrival {
     layer: String,
     since: std::time::Instant,
     asked: Option<StageAsk>,
+}
+
+/// Drops from what waits the undos of steps that are gone without them, and
+/// the redos of those undos: the scene would take back the step before in
+/// their place. The last `gone` steps before the ones that `landed` were
+/// taken back, and of those the scene has the ones it did not refuse.
+fn forget_undos(waits: &mut Vec<ovrig_core::Commit>, gone: u32, landed: &[Landed]) {
+    // The newest steps there would be, each with whether it is there.
+    let mut steps = vec![false; gone as usize];
+    for one in landed {
+        match one.step {
+            Step::Edit | Step::Redo => steps.push(one.result.is_ok()),
+            Step::Undo => {
+                steps.pop();
+            }
+            Step::Switch(_) => {}
+        }
+    }
+    let mut undone = Vec::new();
+    waits.retain(|commit| match commit.step {
+        Step::Edit => {
+            undone.clear();
+            steps.push(true);
+            true
+        }
+        Step::Undo => {
+            let there = steps.pop().unwrap_or(true);
+            undone.push(there);
+            there
+        }
+        Step::Redo => {
+            let there = undone.pop().unwrap_or(true);
+            steps.push(there);
+            there
+        }
+        Step::Switch(_) => true,
+    });
 }
 
 /// The scene while it is away.
@@ -857,13 +897,17 @@ impl App {
             return Ok(());
         }
         let mut commits = std::mem::take(&mut self.session.outbox);
-        self.session.turning_back = commits.iter().any(|commit| commit.step.turns_back());
+        let leaves = commits.iter();
+        let leaves = leaves.map(|c| (c.step.clone(), c.transaction.label.clone()));
+        self.session.underway = leaves.collect();
         self.send("ovrig-commit", memo, move |scene, home| {
             let taken_back = compiled.then(|| scene.compiled()).flatten();
+            let mut told = 0;
             for _ in 0..taken_back.as_ref().map_or(0, |back| back.steps) {
                 // An undo asked for since was of what is gone already.
                 if let Some(n) = commits.iter().position(|c| c.step == Step::Undo) {
                     commits.remove(n);
+                    told += 1;
                 }
             }
             Errand {
@@ -875,6 +919,7 @@ impl App {
                 ),
                 compiled,
                 taken_back,
+                told,
                 ..Errand::default()
             }
         })
@@ -1282,7 +1327,7 @@ impl App {
             .join()
             .map_err(|_| Error::new(Status::Error, "the commit thread died with the scene"))?;
         self.session.landing = false;
-        self.session.turning_back = false;
+        self.session.underway.clear();
         if let Some((arrival, why)) = flight.errand.opened {
             self.show(flight.scene, arrival)?;
             if let Some(why) = why {
@@ -1315,6 +1360,12 @@ impl App {
             self.session.structure_epoch += 1;
             self.session.history.touch();
         }
+        let gone = errand.taken_back.as_ref().map_or(0, |back| back.steps);
+        forget_undos(
+            &mut self.session.outbox,
+            gone.saturating_sub(errand.told),
+            &errand.landed,
+        );
         if let Some(back) = errand.taken_back {
             // In the order they were made, so the first is told of last.
             for _ in 0..back.steps {
@@ -1676,7 +1727,10 @@ impl App {
             return Ok(true);
         }
         if self.queues() {
-            self.wait_with(Held::Key(chord.clone()));
+            let action = self.input_map.action_for_key(chord).cloned();
+            if !self.turn_now(action)? {
+                self.wait_with(Held::Key(chord.clone()));
+            }
             return Ok(true);
         }
         // Escape puts a menu away before it means anything else.
@@ -2381,10 +2435,37 @@ impl App {
             self.viewport.handle(&gesture, &self.session, &nothing)?;
             return Ok(());
         }
-        if !self.go_on(&gesture)? {
+        let action = match self.viewport.history_puck(&gesture) {
+            Some(ovrig_viewport::UNDO) => Some(Action::Undo),
+            Some(_) => Some(Action::Redo),
+            None => self.input_map.action_for_gesture(&gesture),
+        };
+        if !self.turn_now(action)? && !self.go_on(&gesture)? {
             self.wait_gesture(gesture);
         }
         Ok(())
+    }
+
+    /// Asks for an undo or a redo without the scene: it goes behind the
+    /// steps on their way, and what it comes to can be shown at once. With a
+    /// hand at work, something before it that waits, or a stage about to go,
+    /// it waits too. Returns whether it was asked for.
+    fn turn_now(&mut self, action: Option<Action>) -> Result<bool> {
+        let Some(action) = action.filter(|a| matches!(a, Action::Undo | Action::Redo)) else {
+            return Ok(false);
+        };
+        if self.leaving()
+            || self.held.iter().any(Held::first)
+            || self.in_hand()
+            || self.viewport.menu_open()
+            || self.host.modal(&self.session)
+        {
+            return Ok(false);
+        }
+        self.hurry();
+        // Nothing to undo is not an error worth stopping the frame.
+        let _ = self.run_action(&action);
+        Ok(true)
     }
 
     /// The platform took away the contact that was making a drag while
@@ -3078,6 +3159,172 @@ mod tests {
         assert_eq!(app.session.history.undo_depth(), 0);
         assert_eq!(app.session.history.redo_depth(), 0);
         assert_eq!(app.notice(), Some("Set tx: a loop"));
+    }
+
+    #[test]
+    fn an_undo_waits_while_the_stage_is_about_to_go() {
+        let mut app = null_app("rig.rig");
+        let mut scene = NullScene::new();
+        let tx = scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        app.scene = Box::new(scene);
+        app.lag = std::time::Duration::from_millis(100);
+        leave(&mut app, tx, 1.0);
+        app.frame(1.0, 1.0 / 60.0).unwrap();
+        assert!(app.busy());
+        // It opens once the scene is back. An undo now would be an edit of
+        // the stage that goes, and nobody agreed to lose one.
+        let agreed = app.scene.authored();
+        let layer = "next.usda".to_string();
+        app.session.stage.ask(StageRequest::Open { layer, agreed });
+        assert!(app.leaving());
+        app.key(&KeyChord::ctrl("z")).unwrap();
+        assert!(app.session.outbox.is_empty());
+        assert_eq!(app.held.len(), 1);
+    }
+
+    #[test]
+    fn undos_of_a_refused_step_go_with_it_and_not_to_the_one_before() {
+        let commit = |step: &Step| ovrig_core::Commit {
+            step: step.clone(),
+            transaction: ovrig_core::Transaction {
+                label: String::new(),
+                commands: Vec::new(),
+            },
+            release: false,
+        };
+        let left = |waits: &[Step], gone: u32, landed: &[(Step, bool)]| {
+            let mut waits: Vec<ovrig_core::Commit> = waits.iter().map(commit).collect();
+            let landed: Vec<Landed> = landed
+                .iter()
+                .map(|(step, taken)| Landed {
+                    step: step.clone(),
+                    label: String::new(),
+                    result: match taken {
+                        true => Ok(()),
+                        false => Err(Error::new(Status::InvalidArgument, "no")),
+                    },
+                })
+                .collect();
+            forget_undos(&mut waits, gone, &landed);
+            waits.into_iter().map(|c| c.step).collect::<Vec<_>>()
+        };
+        use Step::{Edit, Redo, Undo};
+        assert_eq!(left(&[Undo], 0, &[(Edit, true)]), [Undo]);
+        assert_eq!(left(&[Undo], 0, &[(Edit, false)]), []);
+        assert_eq!(left(&[Undo, Redo], 0, &[(Edit, false)]), []);
+        assert_eq!(left(&[Undo, Undo], 0, &[(Edit, false)]), [Undo]);
+        assert_eq!(
+            left(&[Undo, Undo], 0, &[(Edit, false), (Edit, true)]),
+            [Undo]
+        );
+        // One of an edit made since is that one's.
+        assert_eq!(left(&[Edit, Undo], 0, &[(Edit, false)]), [Edit, Undo]);
+        assert_eq!(left(&[Undo, Undo], 1, &[]), [Undo]);
+        assert_eq!(left(&[Undo], 1, &[(Edit, true)]), [Undo]);
+        assert_eq!(left(&[Undo, Redo], 0, &[]), [Undo, Redo]);
+    }
+
+    #[test]
+    fn an_undo_is_asked_for_while_the_scene_is_away() {
+        let two = |app: &mut App| {
+            app.route(vec![Gesture::MultiTap { fingers: 2 }]).unwrap();
+        };
+        let key = |app: &mut App| {
+            app.key(&KeyChord::ctrl("z")).unwrap();
+        };
+        for ask in [&key as &dyn Fn(&mut App), &two] {
+            let mut app = app_painting();
+            let before = weight(&mut app);
+            for _ in 0..2 {
+                stroke(&mut app, true);
+                app.wait_for_commits().unwrap();
+            }
+            let twice = weight(&mut app);
+            assert_ne!(twice, before);
+            app.lag = std::time::Duration::from_millis(200);
+            // The second and the third are asked for while the ones before
+            // are carried out.
+            ask(&mut app);
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+            assert!(app.busy());
+            ask(&mut app);
+            assert!(app.busy() && app.held.is_empty(), "it does not wait");
+            assert_eq!(app.session.outbox.len(), 1);
+            app.key(&KeyChord::ctrl("y")).unwrap();
+            app.wait_for_commits().unwrap();
+            assert_ne!(weight(&mut app), before);
+            assert_ne!(weight(&mut app), twice);
+            app.key(&KeyChord::ctrl("z")).unwrap();
+            app.wait_for_commits().unwrap();
+            assert_eq!(weight(&mut app), before);
+        }
+    }
+
+    #[test]
+    fn an_undo_pressed_while_a_step_lands_that_is_refused_leaves_the_one_before() {
+        // Refused at once, and once the rig is compiled for it.
+        for compiles in [false, true] {
+            let mut app = null_app("rig.rig");
+            let mut scene = NullScene::new();
+            let tx = scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+            app.scene = Box::new(scene);
+            leave(&mut app, tx, 1.0);
+            app.wait_for_commits().unwrap();
+            let lag = std::time::Duration::from_millis(100);
+            if compiles {
+                let done = Arc::new(AtomicBool::new(false));
+                let mut scene = NullScene::new();
+                scene
+                    .apply(&ovrig_core::Transaction {
+                        label: "Set tx".into(),
+                        commands: vec![ovrig_core::Command::SetValues {
+                            attribute: tx,
+                            time: f64::NAN,
+                            values: vec![1.0],
+                        }],
+                    })
+                    .unwrap();
+                scene.compiles = Some(done.clone());
+                scene.breaks = Some("edit: a loop".into());
+                app.scene = Box::new(scene);
+                leave(&mut app, tx, 2.0);
+                until_home(&mut app);
+                assert!(app.scene.compiling());
+                assert_eq!(app.session.history.undo_depth(), 2);
+                app.lag = lag;
+                done.store(true, Ordering::Relaxed);
+            } else {
+                app.lag = lag;
+                leave(&mut app, ovrig_types::PathId::INVALID, 2.0);
+            }
+            app.frame(1.0, 1.0 / 60.0).unwrap();
+            assert!(app.busy(), "compiles: {compiles}");
+            app.key(&KeyChord::ctrl("z")).unwrap();
+            assert!(app.held.is_empty());
+            app.wait_for_commits().unwrap();
+            assert_eq!(app.scene.attribute_value(tx), Some(vec![1.0]));
+            assert_eq!(app.session.history.undo_depth(), 1, "compiles: {compiles}");
+            assert_eq!(app.session.history.redo_depth(), 0);
+        }
+    }
+
+    #[test]
+    fn an_undo_is_asked_for_while_a_rig_compiles_wherever_one_is() {
+        for workspace in ["rig.rig", "rig.graph", "animate"] {
+            let (mut app, tx, done) = compiling_app(None);
+            let before = app.scene.attribute_value(tx);
+            app.session.workspace = "rig.rig";
+            leave(&mut app, tx, 1.0);
+            until_home(&mut app);
+            assert!(app.scene.compiling());
+            app.session.workspace = workspace;
+            app.key(&KeyChord::ctrl("z")).unwrap();
+            assert!(app.held.is_empty(), "{workspace}");
+            done.store(true, Ordering::Relaxed);
+            app.wait_for_commits().unwrap();
+            assert_eq!(app.scene.attribute_value(tx), before, "{workspace}");
+            assert_eq!(app.session.history.undo_depth(), 0);
+        }
     }
 
     #[test]

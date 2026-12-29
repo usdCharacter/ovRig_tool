@@ -450,6 +450,7 @@ Input is sorted by what needs the scene:
 
 | Input while the scene is away | What becomes of it |
 |---|---|
+| Undo and redo, by key, tap or the corner | Asked for at once and carried out after the steps on their way. With a drag under way, other input before them that waits, or a stage about to go, they wait too. One of a step that is then refused goes with it (`forget_undos`), so the step before stays |
 | Orbit, pan, dolly, pinch, the wheel over the scene, the view cube, a panel's grip | Happens at once |
 | A brush stroke on a mesh in hand, when nothing before it waits | Begins, draws and ends at once (`Tool::goes_on`); its commit follows the one that is away |
 | A press a tool claims, its moves and its release | Told to the tool at once (`Tool::claims_press`) |

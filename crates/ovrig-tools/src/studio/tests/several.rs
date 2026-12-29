@@ -621,7 +621,8 @@ fn an_edit_undone_on_its_way_says_nothing_once_it_is_there() {
     r.draw();
     r.session.undo();
     r.draw();
-    assert!(r.said().contains("refused=\"Undo\""), "{}", r.said());
+    let said = r.said();
+    assert!(said.contains("Undo:_Turn_off_3_shapes"), "{said}");
     r.session.landing = false;
     r.frame();
     assert!(!r.said().contains("Turned_off"), "{}", r.said());

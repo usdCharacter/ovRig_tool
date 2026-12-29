@@ -1161,6 +1161,22 @@ fn shapes_are_made_combined_copied_and_deleted_in_one_step_each() {
 }
 
 #[test]
+fn a_new_shape_that_throws_another_off_says_so_where_it_is_plain_to_see() {
+    for (by, told) in [(-1.0, false), (0.3, false), (3.11, true)] {
+        let mut r = on_its_way();
+        let depth = r.session.history.undo_depth();
+        r.scene.throws_off = by;
+        r.command("studio.shape.new Raise");
+        frames(&mut r, 10);
+        let said = r.said();
+        assert_eq!(said.contains("throws_Arm_up_off"), told, "{by}: {said}");
+        assert!(!said.contains("3.11"), "a number says nothing: {said}");
+        assert!(said.contains("shape=Raise"), "{said}");
+        assert_eq!(r.session.history.undo_depth(), depth + 1);
+    }
+}
+
+#[test]
 fn a_shape_is_mirrored_to_the_one_named_for_the_other_side() {
     let mut r = on_its_way();
     let (mut ctx, tool) = r.ctx();
