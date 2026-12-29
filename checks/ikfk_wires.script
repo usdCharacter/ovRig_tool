@@ -7,7 +7,9 @@
 # driving (guide:displayOpacity follows the limb's avars:ikfk). The right
 # leg opens in IK. Each switch is the first value this layer gives the
 # limb's avars or a later one; the wires of both halves have to change
-# with every one of them, and go back with every undo.
+# with every one of them, and go back with every undo. And the body goes on
+# covering the wires behind it through each: the scene is away while an
+# edit lands, and what it cannot say then is not taken for nothing hidden.
 
 wait 10
 workspace animate
@@ -15,29 +17,29 @@ wait 20
 select R_LoLeg
 wait 12
 expect value R_Leg avars:ikfk 1
-expect tool control_wires faint=10
+expect tool control_wires wires=246 covered=1619 faint=10
 command ikfk.switch
 until scene settled
 wait 12
 expect value R_Leg avars:ikfk 0
-expect tool control_wires faint=14
+expect tool control_wires wires=246 covered=1619 faint=12
 command ikfk.switch
 until scene settled
 wait 12
 expect value R_Leg avars:ikfk 1
-expect tool control_wires faint=10
+expect tool control_wires wires=246 covered=1619 faint=10
 command ikfk.switch
 until scene settled
 wait 12
 expect value R_Leg avars:ikfk 0
-expect tool control_wires faint=14
+expect tool control_wires wires=246 covered=1619 faint=12
 tap view undo
 until scene settled
 wait 12
 expect value R_Leg avars:ikfk 1
-expect tool control_wires faint=10
+expect tool control_wires wires=246 covered=1619 faint=10
 tap view redo
 until scene settled
 wait 12
 expect value R_Leg avars:ikfk 0
-expect tool control_wires faint=14
+expect tool control_wires wires=246 covered=1619 faint=12

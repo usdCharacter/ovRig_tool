@@ -97,16 +97,26 @@ struct Occlusion {
 impl Occlusion {
     /// Brings the answers up to `middles`, which `key` stands for. While they
     /// move (`rolling`) the older answers do for a while; those that hold
-    /// still are asked for, once.
+    /// still are asked for, once. A scene that is `away` with an edit casts
+    /// no rays, and says that nothing is hidden: the older answers do until
+    /// it is back, and what it says meanwhile is not kept as the answer.
     fn renew(
         &mut self,
         key: u64,
         middles: &[math::Vec3],
         rolling: bool,
+        away: bool,
         ask: impl FnOnce(&[math::Vec3]) -> Vec<bool>,
     ) {
         let still = std::mem::replace(&mut self.last, key) == key;
         if self.key == Some(key) {
+            return;
+        }
+        if away {
+            if self.hidden.len() != middles.len() {
+                self.hidden = ask(middles);
+            }
+            self.key = None;
             return;
         }
         self.old += 1;
@@ -235,9 +245,10 @@ impl ControlWires {
         let time = session.time().to_bits();
         let runs = std::mem::replace(&mut self.time, time) != time;
         let rolling = scene.overriding() && !session.unsettled() || runs || session.playing;
-        self.occlusion.renew(key, &middles, rolling, |points| {
-            scene.touch_occluded(eye, points)
-        });
+        self.occlusion
+            .renew(key, &middles, rolling, session.landing, |points| {
+                scene.touch_occluded(eye, points)
+            });
         let covered = &self.occlusion.hidden[..];
 
         let projector = view.projector();
@@ -482,13 +493,42 @@ mod tests {
     }
 
     #[test]
+    fn what_a_scene_that_is_away_says_is_not_kept() {
+        let middles: Vec<math::Vec3> = (0..20).map(|i| [f64::from(i), 0.0, 0.0]).collect();
+        let mut occlusion = Occlusion::default();
+        // Whether it asks, and how many are hidden then. Away, none are.
+        let renew = |o: &mut Occlusion, key, away: bool| {
+            let mut asked = false;
+            o.renew(key, &middles, false, away, |points| {
+                asked = true;
+                points.iter().map(|p| !away && p[0] >= 15.0).collect()
+            });
+            (asked, o.hidden.iter().filter(|h| **h).count())
+        };
+        assert_eq!(renew(&mut occlusion, 1, false), (true, 5));
+        // An undo lands: its pose is shown while the scene is still away.
+        assert_eq!(renew(&mut occlusion, 2, true), (false, 5), "the older do");
+        assert_eq!(renew(&mut occlusion, 2, true), (false, 5));
+        assert_eq!(
+            renew(&mut occlusion, 2, false),
+            (true, 5),
+            "asked once back"
+        );
+        assert_eq!(renew(&mut occlusion, 2, false), (false, 5));
+        // With none of that size to go by it shows all, and asks again.
+        let mut fresh = Occlusion::default();
+        assert_eq!(renew(&mut fresh, 1, true), (true, 0));
+        assert_eq!(renew(&mut fresh, 1, false), (true, 5), "not kept");
+    }
+
+    #[test]
     fn a_drag_goes_by_older_answers_until_it_holds_still_or_ends() {
         let middles: Vec<math::Vec3> = (0..20).map(|i| [f64::from(i), 0.0, 0.0]).collect();
         let mut occlusion = Occlusion::default();
         // Whether it asks, and how many are hidden then: all past `edge`.
         let renew = |o: &mut Occlusion, key, rolling, edge: f64| {
             let mut asked = false;
-            o.renew(key, &middles, rolling, |points| {
+            o.renew(key, &middles, rolling, false, |points| {
                 asked = true;
                 points.iter().map(|p| p[0] >= edge).collect()
             });
