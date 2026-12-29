@@ -1088,6 +1088,31 @@ CheckLimbs(const char *layer)
     Check(ovrig_scene_limbs(scene, nullptr, 0, &count) == OVRIG_OK &&
               count == 4,
           "and the limbs are still the four");
+    // A panel asks for the movers in every frame: once the list is built an
+    // edit of values, which leaves a pose to be made, makes nobody who
+    // only wants the list wait for it.
+    ovrig_path_id_t root = OVRIG_INVALID_PATH_ID;
+    uint32_t movers = 0, again = 0;
+    uint64_t evalsBefore = 0, evals = 0;
+    ovrig_mover_info_t info;
+    Check(ovrig_scene_rig_root(scene, 0, &root) == OVRIG_OK &&
+              ovrig_scene_mover_count(scene, root, &movers) == OVRIG_OK &&
+              movers > 0,
+          "the biped has movers");
+    Check(ovrig_scene_redo(scene) == OVRIG_OK && posesOnly() &&
+              ovrig_scene_evaluations(scene, &evalsBefore) == OVRIG_OK,
+          "values are edited again");
+    Check(ovrig_scene_mover_count(scene, root, &again) == OVRIG_OK &&
+              again == movers &&
+              ovrig_scene_mover_info(scene, root, 0, &info) == OVRIG_OK &&
+              ovrig_scene_evaluations(scene, &evals) == OVRIG_OK &&
+              evals == evalsBefore,
+          "the list of movers is read without an evaluation");
+    Check(ovrig_scene_acquire_pose(scene, &packet) == OVRIG_OK &&
+              ovrig_scene_evaluations(scene, &evals) == OVRIG_OK &&
+              evals > evalsBefore,
+          "which the pose then asks for");
+    ovrig_scene_release_pose(scene, &packet);
     ovrig_scene_close(scene);
 }
 

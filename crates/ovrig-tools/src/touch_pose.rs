@@ -342,8 +342,16 @@ impl Tool for TouchPose {
         }
         match gesture {
             Gesture::Hover { position, .. } => {
+                // What is lit is what a press takes: a wire within reach of
+                // the pointer comes before the skin under it, so its
+                // control's region lights and not the one beneath.
                 self.hover = if self.busy || ctx.session.playing {
                     None
+                } else if let Some(control) = ctx.session.over_wire {
+                    let hidden = ctx.session.hidden.contains(&control);
+                    (self.regions.iter())
+                        .find(|r| r.control == control && !hidden)
+                        .map(|r| r.region)
                 } else {
                     self.region_at(ctx, *position)
                 };
@@ -582,6 +590,35 @@ mod tests {
         let mut viewport = new_viewport();
         tool.draw(&mut ctx(&mut r), &mut viewport).unwrap();
         assert!(viewport.tap_claims.is_empty());
+    }
+
+    #[test]
+    fn a_wire_within_reach_lights_its_own_region_and_not_the_skin_beneath() {
+        let mut r = rig();
+        let mut tool = TouchPose::default();
+        let hand_at = region_pixel(&mut r, "Hand_touch");
+        let hover = Gesture::Hover {
+            device: PointerDevice::Mouse,
+            position: hand_at,
+        };
+        tool.on_gesture(&mut ctx(&mut r), &hover).unwrap();
+        let hand_region = r.scene.path_id("/Rig/TouchPose/Hand_touch").ok();
+        assert_eq!(tool.hover, hand_region);
+        // The root's wire passes there: a press would take the root.
+        r.session.over_wire = Some(r.root);
+        tool.on_gesture(&mut ctx(&mut r), &hover).unwrap();
+        assert_eq!(
+            tool.hover,
+            r.scene.path_id("/Rig/TouchPose/Root_touch").ok()
+        );
+        // A control with no region lights none, the one beneath least of all.
+        let bare = r.scene.path_id("/Rig/Clavicle_L").unwrap();
+        r.session.over_wire = Some(bare);
+        tool.on_gesture(&mut ctx(&mut r), &hover).unwrap();
+        assert_eq!(tool.hover, None);
+        r.session.over_wire = None;
+        tool.on_gesture(&mut ctx(&mut r), &hover).unwrap();
+        assert_eq!(tool.hover, hand_region);
     }
 
     #[test]

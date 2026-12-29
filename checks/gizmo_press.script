@@ -1,0 +1,52 @@
+# A mouse pulls a gizmo handle from the press, and a press let go where it
+# was changes nothing.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/gizmo_press.script
+#
+# The right arm's bend control is picked on the character and given the move
+# gizmo. A press on its up arrow and a move of three pixels, too short to
+# tell a drag from a tap anywhere else: the handle is in hand and the control
+# has gone with it. Then a press and a release on the arrow with no move at
+# all: the control stays where the drag left it, and one undo takes the drag
+# back, so the press made no step of its own.
+
+wait 30
+workspace animate
+wait 30
+click 0.455 0.40
+until scene settled
+wait 10
+expect selected R_ArmBend2
+command gizmo.translate
+wait 10
+expect tool gizmo mode=translate hover=none drag=none centre=726,303
+keep R_ArmBend2
+hover 0.4537 0.2811
+wait 2
+expect tool gizmo hover=axis1
+press 0.4537 0.2811
+move 0.4537 0.2778
+wait 1
+expect tool gizmo drag=axis1
+move 0.4537 0.2500
+wait 2
+release 0.4537 0.2500
+until scene settled
+wait 10
+expect tool gizmo drag=none
+expect moved R_ArmBend2 1
+hover 0.4537 0.2500
+wait 2
+expect tool gizmo hover=axis1
+press 0.4537 0.2500
+wait 2
+release 0.4537 0.2500
+wait 2
+until scene settled
+wait 10
+expect moved R_ArmBend2 1
+tap view undo
+until scene settled
+wait 10
+expect same R_ArmBend2 0.0001
