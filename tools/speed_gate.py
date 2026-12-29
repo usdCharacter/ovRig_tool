@@ -71,8 +71,10 @@ MIX = {
     "joints_lock_others_1": (50.6, 67.8, FRAME, FRAME),
     "joints_mirror_20": (377, None, FRAME, 100),
     "joints_prune_20": (315, None, FRAME, 100),
-    "go": (38.0, 89.0, FRAME, FRAME),
-    "neutral": (62.4, 87.0, FRAME, FRAME),
+    # Mix is there at once; here the rig is shown on the way for 0.10 s, so what
+    # counts is that it sets off in the next frame.
+    "go": (38.0, 89.0, FRAME, 150),
+    "neutral": (62.4, 87.0, FRAME, 150),
     "new_shape": (63.4, None, 60, 100),
     "duplicate_1": (28.7, None, 30, 100),
     "combine_2": (60.4, None, 60, 100),

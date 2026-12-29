@@ -1064,8 +1064,9 @@ fn going_to_a_pose_shows_it_on_the_way_and_writes_one_step() {
     assert!(r.command("studio.shape.go"));
     frames(&mut r, 3);
     assert_eq!(said_of(&r, "way="), "moving");
-    assert!(r.begin(PEN) && r.says("stroke=no"), "{}", r.said());
-    r.end(PEN);
+    // There 0.10 s after it was first seen to move, and written.
+    frames(&mut r, 6);
+    assert_ne!(said_of(&r, "way="), "moving", "{}", r.said());
     frames(&mut r, 60);
     assert_eq!(said_of(&r, "way="), "1.00", "{}", r.said());
     assert!(!r.scene.overriding(), "it is written");

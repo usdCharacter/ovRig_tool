@@ -3623,6 +3623,42 @@ mod tests {
         assert_eq!(made[0], made[1], "nothing of the stroke is lost");
     }
 
+    /// A stroke begun while the rig is shown on its way to a pose does not
+    /// wait for the way: the rig is there at once, and it is drawn there.
+    #[test]
+    fn a_stroke_on_the_way_to_a_pose_has_the_rig_there_at_once() {
+        let (mut app, _) = app_over_the_body("rig.rig");
+        open_menu(&mut app, ovrig_types::Vec2::new(900.0, 200.0));
+        app.command("studio.shape.select ElbowBulge_L").unwrap();
+        app.viewport.close_menu();
+        until_ready(&mut app);
+        for _ in 0..8 {
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+            app.wait_for_commits().unwrap();
+        }
+        let before = offsets(&mut app, "ElbowBulge_L");
+        let depth = app.session.history.undo_depth();
+        let said = |app: &App| app.host.describe("studio").unwrap();
+        let landed = app.commit_log().landed;
+        app.command("studio.shape.go").unwrap();
+        while !app.scene.overriding() {
+            app.frame(app.clock + 0.001, 0.001).unwrap();
+        }
+        assert!(said(&app).contains("way=moving"), "{}", said(&app));
+        stroke(&mut app, true);
+        // Five frames of 16 ms: the way itself would not be over yet.
+        assert!(app.commit_log().landed > landed, "{}", said(&app));
+        let began = std::time::Instant::now();
+        while app.session.history.undo_depth() < depth + 2 {
+            assert!(began.elapsed().as_secs() < 10, "{}", said(&app));
+            app.frame(app.clock + 0.0001, 0.0001).unwrap();
+        }
+        app.wait_for_commits().unwrap();
+        assert_ne!(offsets(&mut app, "ElbowBulge_L"), before);
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(said(&app).contains("way=1.00"), "{}", said(&app));
+    }
+
     /// The offsets of a shape of the stand-in's body, by its name.
     fn offsets(app: &mut App, name: &str) -> Option<ovrig_types::ShapeDeltas> {
         app.wait_for_commits().unwrap();

@@ -12,8 +12,9 @@ use ovrig_core::{Command, Switch, Transaction};
 use ovrig_overlay::studio::{Sample, Scrubber};
 use ovrig_types::{PathId, PropertyInfo, ShapeSample};
 
-/// How long going to a pose takes, in seconds.
-const SECONDS: f32 = 0.32;
+/// How long going to a pose takes, in seconds: enough to see which way the
+/// rig went, and not to be waited for.
+const SECONDS: f32 = 0.10;
 /// A sample is not added this near another, nor where the shape is hardly
 /// on.
 const APART: f32 = 0.05;
@@ -65,6 +66,8 @@ pub struct Road {
     going: Option<Going>,
     /// To go as soon as the way is found.
     then: Option<To>,
+    /// A stroke waits for it to be there.
+    hurried: bool,
     /// Where it is, or as near as it gets, once that is written.
     arriving: Option<To>,
     /// What the controls were last written to, to see that they hold it.
@@ -91,6 +94,14 @@ impl Road {
         self.hand = None;
         self.going = None;
         self.then = Some(to);
+        self.hurried = false;
+    }
+
+    /// Has the rig be where it is going by the next frame, for a stroke that
+    /// is to begin there. Returns whether it was going anywhere.
+    pub fn hurry(&mut self) -> bool {
+        self.hurried = self.going.is_some() || self.then.is_some();
+        self.hurried
     }
 
     /// The scrubber has the rig here, or no longer does.
@@ -147,6 +158,7 @@ impl Road {
             *self = Road {
                 pose,
                 then: self.then,
+                hurried: self.hurried,
                 ..Road::default()
             };
         }
@@ -160,7 +172,10 @@ impl Road {
         let values = match (&mut self.going, self.hand) {
             (_, Some(at)) => self.values(at),
             (Some(going), None) => {
-                going.run = (going.run + dt / SECONDS).min(1.0);
+                going.run = match self.hurried {
+                    true => 1.0,
+                    false => (going.run + dt / SECONDS).min(1.0),
+                };
                 let eased = f64::from(1.0 - (1.0 - going.run).powi(3));
                 let ends = self.ends.iter().zip(&going.from);
                 let values: Vec<_> = ends

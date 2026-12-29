@@ -2335,6 +2335,7 @@ impl Tool for Studio {
         };
         let ready = !self.waits()
             && !self.after_landing(ctx)
+            && !self.road.moving()
             && ctx.session.workspace == WORKSPACE
             && ctx.session.mesh_panel == INFO.id
             && self.work.as_ref().is_some_and(Work::ready)
@@ -2366,9 +2367,14 @@ impl Tool for Studio {
             && self.drag.is_none()
             && self.draws(device)
             && self.free(ctx, at)
-            && !self.before()
-            && !self.road.moving();
+            && !self.before();
+        // A stroke does not wait for the rig to have gone all the way: it is
+        // there at once, and the stroke begins on it.
+        if begins && self.road.hurry() {
+            return true;
+        }
         begins
+            && !self.road.moving()
             && (self.waits()
                 || self.after_landing(ctx)
                 || self.work.as_mut().is_some_and(|w| w.not_yet(ctx, at)))
