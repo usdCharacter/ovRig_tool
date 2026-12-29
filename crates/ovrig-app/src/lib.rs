@@ -422,6 +422,11 @@ pub struct App {
     /// The commit thread, while the scene is with it.
     flight: Option<Flying>,
     held: Vec<Held>,
+    /// What was held when a panel came up that everything waits behind: it is
+    /// for what lies under that, and played once that is gone.
+    aside: Vec<Held>,
+    /// Such a panel is on show, and what is held is for it.
+    behind: bool,
     /// The user has asked to close twice, and a hand still down is not waited
     /// for.
     insisted: bool,
@@ -561,6 +566,26 @@ fn on_a_question(chord: &KeyChord) -> Option<&'static str> {
     }
 }
 
+/// The end of a drag held without one: the rest of it went elsewhere.
+fn unended(held: &[Held]) -> Option<Held> {
+    let mut going = None;
+    for held in held {
+        match held {
+            Held::Gesture(Gesture::DragBegin { device, point, .. }) => {
+                going = Some((*device, *point));
+            }
+            Held::Gesture(Gesture::Drag { device, point }) => {
+                going = going.map(|_| (*device, *point));
+            }
+            Held::Gesture(Gesture::DragEnd { .. } | Gesture::DragLost { .. } | Gesture::Cancel) => {
+                going = None
+            }
+            _ => {}
+        }
+    }
+    going.map(|(device, point)| Held::Gesture(Gesture::DragEnd { device, point }))
+}
+
 /// What of the input made while a stage loaded is for that stage: all but
 /// what was for the panels of the one before, over which it was pressed or
 /// typed. A contact that was down before then is no press on the new one.
@@ -666,6 +691,8 @@ impl App {
             scene,
             flight: None,
             held: Vec::new(),
+            aside: Vec::new(),
+            behind: false,
             insisted: false,
             going: None,
             scrubs: None,
@@ -1027,7 +1054,37 @@ impl App {
 
     /// Whether input waits behind other input that does, or for the scene.
     fn queues(&self) -> bool {
-        self.waits() || self.held.iter().any(Held::first)
+        self.waits() || self.queued()
+    }
+
+    /// Whether there is input that what is done now has to wait behind.
+    fn queued(&self) -> bool {
+        self.held.iter().any(Held::first)
+            || !self.aside.is_empty() && !self.host.modal(&self.session)
+    }
+
+    /// Whether anything done by hand waits, wherever that is: an edit nobody
+    /// has seen to yet.
+    fn holds_input(&self) -> bool {
+        self.held.iter().any(Held::first) || !self.aside.is_empty()
+    }
+
+    /// Called once the tools are drawn: puts what is held aside when a panel
+    /// came up over it, and back when that is gone. A panel takes what is in
+    /// its place until a frame was drawn without it.
+    fn see_behind(&mut self) {
+        let modal = self.host.modal(&self.session);
+        if modal && !self.behind && self.held.iter().any(Held::first) {
+            if self.recognizer.pressed() {
+                return; // what the hand goes on with belongs to it
+            }
+            self.aside.append(&mut self.held);
+            self.aside.extend(unended(&self.aside));
+        } else if !modal && !self.behind && !self.aside.is_empty() {
+            self.aside.append(&mut self.held);
+            std::mem::swap(&mut self.aside, &mut self.held);
+        }
+        self.behind = modal;
     }
 
     /// Whether input waits for the scene. While a rig is compiled it does
@@ -1059,6 +1116,10 @@ impl App {
         // A stage's first frame has the File panel put away and says where
         // things are: what was pressed meanwhile is for the one after it.
         if self.waits() || self.asks_to_close() || std::mem::take(&mut self.swapped) {
+            return;
+        }
+        // Nor is it for a panel that has come up since.
+        if self.host.modal(&self.session) && !self.behind {
             return;
         }
         for held in std::mem::take(&mut self.held) {
@@ -1189,16 +1250,17 @@ impl App {
     pub fn may_be_unsaved(&self) -> bool {
         self.session.closing.unsaved
             || self.session.holds_work()
-            || self.held.iter().any(Held::first)
+            || self.holds_input()
             || self.closing()
     }
 
     /// Tells the question what only the app knows.
     fn see_closing(&mut self) {
         let hand = self.recognizer.pressed() && !self.viewport.steering() || self.in_hand();
+        let held = self.holds_input();
         let closing = &mut self.session.closing;
         self.insisted &= closing.leave != Leave::Not;
-        closing.held = self.held.iter().any(Held::first);
+        closing.held = held;
         // Once the question is on show, a hand down is answering it.
         let before = matches!(closing.leave, Leave::Not | Leave::Asked | Leave::Saving);
         closing.hand = hand && before && !self.insisted;
@@ -1433,7 +1495,9 @@ impl App {
         if let Some(ask) = asked {
             session.stage.answer(ask, Ok(()));
         }
-        let held = std::mem::take(&mut self.held);
+        let mut held = std::mem::take(&mut self.aside);
+        held.append(&mut self.held);
+        self.behind = false;
         // One that everything waits behind claims the view whole: the panel
         // itself is where its X is.
         let panels = self.host.closers().iter().map(|x| x.panel);
@@ -2709,6 +2773,9 @@ impl App {
     /// Holds input that needs the scene until it is back.
     fn wait_with(&mut self, input: Held) {
         self.hurry();
+        if !self.queued() {
+            self.behind = self.host.modal(&self.session);
+        }
         self.held.push(input);
     }
 
@@ -2716,7 +2783,7 @@ impl App {
     /// nothing done before it still waits.
     fn going_on(&mut self, gesture: &Gesture) -> Option<&'static str> {
         if self.replacing()
-            || self.held.iter().any(Held::first)
+            || self.queued()
             || self.session.reverting()
             || !self.viewport.leaves(gesture)
             || self.input_map.action_for_gesture(gesture).is_some()
@@ -2828,7 +2895,7 @@ impl App {
             return Ok(false);
         };
         if self.leaving()
-            || self.held.iter().any(Held::first)
+            || self.queued()
             || self.in_hand()
             || self.viewport.menu_open()
             || self.host.modal(&self.session)
@@ -3370,6 +3437,7 @@ impl App {
         self.show_early()?;
         let gestures = self.held_still(now);
         self.route(gestures)?;
+        self.see_closing();
         if !self.flight.as_ref().is_some_and(|f| f.recalls) {
             return self.viewport.hold();
         }
@@ -3394,6 +3462,7 @@ impl App {
 
     /// What the app itself draws over the tools.
     fn draw_over(&mut self, now: f64) {
+        self.see_behind();
         if let Some(text) = self.session.said.take() {
             self.say(&text);
         }
