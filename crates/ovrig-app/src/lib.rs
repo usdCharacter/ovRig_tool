@@ -400,6 +400,8 @@ enum Until {
     Shown(u32),
     /// Until this time of the clock.
     Clock(f64),
+    /// For as long as an undo or a redo waits behind other input.
+    Turned,
 }
 
 /// A declined input's message as the viewport shows it: the reason
@@ -1475,12 +1477,46 @@ impl App {
         self.notice.as_ref().map(|(text, _)| text.as_str())
     }
 
+    /// Says that an undo or a redo waits, which nothing else shows: what it
+    /// takes back can itself still wait for the rig, a stroke on a shape
+    /// that is being made.
+    fn say_turns(&mut self) {
+        let action = |held: &Held| match held {
+            Held::Key(chord) => self.input_map.action_for_key(chord).cloned(),
+            Held::Gesture(gesture) => self.action_of(gesture),
+            _ => None,
+        };
+        let turns = self.held.iter().filter_map(action);
+        let turns: Vec<_> = turns
+            .filter(|a| matches!(a, Action::Undo | Action::Redo))
+            .collect();
+        let what = match turns.last() {
+            Some(Action::Redo) => "Redo",
+            Some(_) => "Undo",
+            None => {
+                self.notice.take_if(|(_, until)| *until == Until::Turned);
+                return;
+            }
+        };
+        // Why something was declined is not talked over.
+        if self.notice.is_some() && !self.notice_calm {
+            return;
+        }
+        let text = match turns.len() {
+            1 => format!("{what} waits for the rig"),
+            many => format!("{what} waits for the rig ({many} steps)"),
+        };
+        self.notice = Some((text, Until::Turned));
+        self.notice_calm = true;
+    }
+
     fn draw_notice(&mut self) {
+        self.say_turns();
         let Some((text, until)) = &mut self.notice else {
             return;
         };
         match *until {
-            Until::Gone => {}
+            Until::Gone | Until::Turned => {}
             Until::Shown(0) => *until = Until::Shown(1),
             Until::Shown(_) => *until = Until::Clock(self.clock + NOTICE_SECONDS),
             Until::Clock(end) if self.clock > end => {
@@ -2448,15 +2484,20 @@ impl App {
             self.viewport.handle(&gesture, &self.session, &nothing)?;
             return Ok(());
         }
-        let action = match self.viewport.history_puck(&gesture) {
-            Some(ovrig_viewport::UNDO) => Some(Action::Undo),
-            Some(_) => Some(Action::Redo),
-            None => self.input_map.action_for_gesture(&gesture),
-        };
+        let action = self.action_of(&gesture);
         if !self.turn_now(action)? && !self.go_on(&gesture)? {
             self.wait_gesture(gesture);
         }
         Ok(())
+    }
+
+    /// What a gesture asks for: a tap of some fingers, or of a history puck.
+    fn action_of(&self, gesture: &Gesture) -> Option<Action> {
+        match self.viewport.history_puck(gesture) {
+            Some(ovrig_viewport::UNDO) => Some(Action::Undo),
+            Some(_) => Some(Action::Redo),
+            None => self.input_map.action_for_gesture(gesture),
+        }
     }
 
     /// Asks for an undo or a redo without the scene: it goes behind the
@@ -4344,6 +4385,46 @@ mod tests {
                 frames(&mut app, 1);
             }
         }
+    }
+
+    /// An undo behind a stroke that waits for the rig is not lost, and says
+    /// so in the next frame.
+    #[test]
+    fn an_undo_behind_a_stroke_that_waits_says_so_and_is_done() {
+        let (mut app, _) = app_over_the_body("rig.rig");
+        open_menu(&mut app, ovrig_types::Vec2::new(900.0, 200.0));
+        app.command("studio.shape.select ElbowBulge_L").unwrap();
+        app.viewport.close_menu();
+        until_ready(&mut app);
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        let steps = app.session.history.undo_depth();
+        app.lag = std::time::Duration::from_millis(200);
+        app.command("studio.shape.new Other").unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        app.session.over_handle = true;
+        stroke(&mut app, true);
+        assert!(!app.held.is_empty(), "it waits");
+        let undo = KeyChord {
+            ctrl: true,
+            ..KeyChord::plain("z")
+        };
+        app.key(&undo).unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert_eq!(app.notice(), Some("Undo waits for the rig"));
+        app.key(&undo).unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert_eq!(app.notice(), Some("Undo waits for the rig (2 steps)"));
+        app.lag = Default::default();
+        let began = std::time::Instant::now();
+        while app.busy() || !app.held.is_empty() || app.session.unsettled() {
+            assert!(began.elapsed().as_secs() < 10, "{}", app.held.len());
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+        }
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        // The stroke and the shape, both done and both taken back.
+        assert_eq!(app.session.history.undo_depth(), steps);
+        assert_eq!(app.session.history.undone().count(), 2);
+        assert_eq!(app.notice(), None);
     }
 
     /// The offsets of a shape of the stand-in's body, by its name.
