@@ -6550,7 +6550,9 @@ try {
         VtVec3fArray points;
         const UsdGeomPointBased mesh(scene->stage->GetPrimAtPath(
             ovrig::MoverWeightTarget(prim).GetPrimPath()));
-        if (mesh && mesh.GetPointsAttr().Get(&points)) {
+        if (mesh && (mesh.GetPointsAttr().Get(&points) ||
+                     mesh.GetPointsAttr().Get(&points,
+                                              UsdTimeCode::EarliestTime()))) {
             count = points.size();
         }
     }
