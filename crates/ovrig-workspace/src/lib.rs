@@ -10,7 +10,9 @@
 
 use ovrig_core::{Command, Panel, PlaybackRate, SelectMode, Session, Transaction, WorkspaceId};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{close::Back, Closer, MarkingMenu, MenuContent, MenuItem, MenuRow, TextField};
+use ovrig_overlay::{
+    close::Back, layers, Closer, MarkingMenu, MenuContent, MenuItem, MenuRow, TextField,
+};
 use ovrig_scene::{AvarIds, Scene};
 use ovrig_timeline::{Lane, Timeline};
 use ovrig_tools::{catalogue, Brushed, Tool, ToolContext};
@@ -1139,6 +1141,32 @@ impl Host {
             }
         }
         fields
+    }
+
+    /// Whether another tool's panel is over one of [`Host::text_fields`] at a
+    /// place: a press there is that panel's. Which is on top goes as for an X
+    /// ([`Host::closer_at`]), and of two alike the one drawn last.
+    pub fn covered(&self, field: &Field<'_>, at: Vec2) -> bool {
+        let place = |id: &str| {
+            let n = self.tools.iter().position(|t| t.info().id == id);
+            let n = n.unwrap_or_default();
+            let layers = self
+                .closers
+                .iter()
+                .filter(|x| x.tool == id)
+                .map(|x| x.layer);
+            let layer = layers.max().unwrap_or(layers::HUD + 4);
+            let tool = self.tools.get(n);
+            let rank = tool.map(|t| (t.modal(), t.front()));
+            (rank, layer, n)
+        };
+        let own = place(field.tool);
+        let mut its = self.panels.iter().filter(|(tool, _)| *tool == field.tool);
+        // A finger's room round an X can reach past the panel it is on.
+        let on = its.any(|(_, part)| part.contains(at))
+            || field.field.frame().is_some_and(|frame| frame.contains(at));
+        let mut others = self.panels.iter().filter(|(tool, _)| *tool != field.tool);
+        others.any(|(tool, part)| part.contains(at) && (!on || place(tool) > own))
     }
 
     /// Gives the keyboard to one of [`Host::text_fields`].

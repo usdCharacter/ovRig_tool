@@ -452,6 +452,9 @@ pub(crate) fn field_at(
         let Some(part) = its.field.part_at(at, device) else {
             continue;
         };
+        if window.is_none() && host.covered(&its, at) {
+            continue;
+        }
         if found.as_ref().is_none_or(|had| its.typed && !had.typed) {
             found = Some(On {
                 whose: Some((its.tool, its.at)),

@@ -167,6 +167,48 @@ fn the_x_clears_and_the_keyboard_stays() {
 }
 
 #[test]
+fn a_press_on_a_panel_over_a_resting_fields_x_is_that_panels() {
+    let mut b = Bench::new();
+    b.typed("wrist");
+    b.app.text(&TextInput::Submit).unwrap();
+    b.app.command("shape_editor.find").unwrap();
+    b.app.text(&TextInput::Insert("elbow".into())).unwrap();
+    b.app.text(&TextInput::Submit).unwrap();
+    b.frame();
+    let x = |b: &Bench, tool: &str| {
+        let fields = b.app.host.text_fields(&b.app.session, None);
+        let field = fields.iter().find(|f| f.tool == tool).unwrap();
+        let x = field.field.place_of(ovrig_overlay::FieldPart::Clear);
+        (x.unwrap(), field.field.text().to_string())
+    };
+    // The exec stack is carried over the shape editor's field, and is drawn
+    // after it: its summary line, which moves it, is where the X was.
+    let (under, _) = x(&b, "shape_editor");
+    let panel = |b: &Bench| {
+        let panels = b.app.host.panels().iter();
+        let mut its = panels.filter(|(tool, _)| *tool == "exec_stack");
+        its.next().unwrap().1
+    };
+    let from = Vec2::new(panel(&b).min.x + 30.0, panel(&b).min.y + 6.0);
+    let left = panel(&b).min;
+    let to = Vec2::new(from.x, from.y + under.y - left.y - 8.0);
+    b.sample(PointerDevice::Mouse, PointerPhase::Down, from, false);
+    b.sample(PointerDevice::Mouse, PointerPhase::Move, to, false);
+    b.sample(PointerDevice::Mouse, PointerPhase::Up, to, false);
+    b.rest();
+    assert!(panel(&b).contains(under), "{:?} {under:?}", panel(&b));
+    for device in [PointerDevice::Mouse, PointerDevice::Touch] {
+        b.tap(device, under);
+        assert_eq!(x(&b, "shape_editor").1, "elbow");
+        b.rest();
+    }
+    // Its own field on top of the other's is still pressed.
+    let (over, _) = x(&b, "exec_stack");
+    b.tap(PointerDevice::Mouse, over);
+    b.has("text=");
+}
+
+#[test]
 fn a_right_click_opens_the_menu_and_what_it_offers_is_done_in_the_field() {
     let mut b = Bench::new();
     b.typed("arm_L hand");

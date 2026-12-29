@@ -681,6 +681,11 @@ impl TextField {
         }
     }
 
+    /// The box, where it was last drawn.
+    pub fn frame(&self) -> Option<Rect> {
+        self.drawn.get().map(|drawn| drawn.frame)
+    }
+
     /// What a pointer at `at` is on, of the field as last drawn. The X has a
     /// fingertip's room for a finger or a pen.
     pub fn part_at(&self, at: Vec2, device: PointerDevice) -> Option<FieldPart> {

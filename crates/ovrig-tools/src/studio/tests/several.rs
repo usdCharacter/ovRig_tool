@@ -155,6 +155,28 @@ fn a_name_is_looked_for_among_all_and_the_keyboard_goes_with_a_tap_elsewhere() {
 }
 
 #[test]
+fn enter_takes_a_joint_only_when_one_is_looked_for_and_found() {
+    let mut r = Rig::at(0.0);
+    r.tap("list");
+    r.tap("list:find");
+    for (text, lead) in [
+        ("", "Hip"),
+        ("*, ", "Hip"),
+        ("nobody", "Hip"),
+        ("he", "Chest"),
+    ] {
+        r.tool.listing.find = Some(TextField::for_filter(""));
+        r.tool.focus_field(None, 0);
+        for input in [TextInput::Insert(text.into()), TextInput::Submit] {
+            let (mut ctx, tool) = r.ctx();
+            tool.on_text(&mut ctx, &input).unwrap();
+            r.frame();
+        }
+        assert!(r.says(&format!("lead={lead}")), "{text:?}: {}", r.said());
+    }
+}
+
+#[test]
 fn a_shape_that_is_looked_for_keeps_the_head_it_is_under() {
     let mut r = shaped();
     r.settle();
