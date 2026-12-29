@@ -2594,6 +2594,7 @@ extern "C" {
         out_warmed: *mut u64,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_warm_due(scene: *mut ovrig_scene_t, out_due: *mut u8) -> ovrig_status_t;
+    pub fn ovrig_scene_ready_edits(scene: *mut ovrig_scene_t) -> ovrig_status_t;
     pub fn ovrig_scene_prepare_warm(scene: *mut ovrig_scene_t) -> ovrig_status_t;
     pub fn ovrig_scene_warm_cost(scene: *mut ovrig_scene_t, out_ms: *mut f64) -> ovrig_status_t;
     pub fn ovrig_scene_evaluate_later(scene: *mut ovrig_scene_t) -> ovrig_status_t;

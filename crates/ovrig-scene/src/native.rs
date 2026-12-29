@@ -1069,6 +1069,11 @@ impl NativeScene {
                 }
                 self.subsets(mesh);
             }
+            if !stop() && !self.rigs().is_empty() {
+                // SAFETY: plain call on a live scene. Refused, the first edit
+                // does without.
+                unsafe { sys::ovrig_scene_ready_edits(self.raw) };
+            }
         }
         self.unread &= !first;
     }

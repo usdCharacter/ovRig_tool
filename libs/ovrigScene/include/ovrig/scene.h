@@ -33,6 +33,11 @@ typedef struct ovrig_scene_desc {
 OVRIG_API ovrig_status_t ovrig_scene_open(const ovrig_scene_desc_t *desc,
                                           ovrig_scene_t **out_scene);
 OVRIG_API void ovrig_scene_close(ovrig_scene_t *scene);
+/* Opens the private stage that edits of rigs are made on first, or brings it
+ * up to date, for a moment when nobody waits: tens of milliseconds on a
+ * character, which the first edit takes otherwise. It is kept as long as the
+ * scene. */
+OVRIG_API ovrig_status_t ovrig_scene_ready_edits(ovrig_scene_t *scene);
 /* Message of the last failed call on this thread; valid until the next call. */
 OVRIG_API ovrig_str_t ovrig_scene_last_error(void);
 

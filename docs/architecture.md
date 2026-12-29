@@ -461,16 +461,17 @@ is left out, so the hand waits for the edit alone. While a tool has a drag
 under way nothing is sent off at all (`App::in_hand`): what was asked meanwhile
 goes when the hand lets go. The scene is also sent away to ready the rigs for
 [background warming](#background-warming), which nobody asked for and so waits
-until the pointer and the keys have been still for half a second, and while a
-brush has a mesh in hand (`Tool::brushes`) for playback only.
+until the pointer and the keys have been still for half a second and no brush
+has a mesh in hand (`Tool::brushes`).
 
 ### Compiles
 
-A shape made, copied, removed, turned on or off, any of that undone, and a
-deformer switched do not compile a rig: the engine patches the program it has
-(`TakeUpEdits`), and the commit comes back with its pose. A rig is compiled
-again when shapes are combined, when a pose is made with its drive, when a
-weight's nodes change, when such an edit is undone, and for any edit on a mesh
+A shape made with its pose and drive, copied, removed, turned on or off, any of
+that undone, and a deformer switched do not compile a rig: the engine patches
+the program it has (`TakeUpEdits`), which was made with room for poses to come
+(`SetEditRoom`), and the commit comes back with its pose. A rig is compiled
+again when shapes are combined, when a weight's nodes change, when such an edit
+is undone, and for any edit on a mesh
 of under some 2,000 points, where a compile is as quick. That takes seconds on
 a character, so the scene does not stay away for it.
 `ovrig_scene::land` only writes (`Scene::evaluate_later`), and `Scene::settle`

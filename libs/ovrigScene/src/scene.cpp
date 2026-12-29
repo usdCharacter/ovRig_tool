@@ -1055,6 +1055,8 @@ bool IsIdleWeight(ovrig_scene &scene, const SdfPath &weight);
 
 struct ovrig_scene : public TfWeakBase {
     UsdStageRefPtr stage;
+    // The private stage that edits are made on first, from one to the next.
+    std::unique_ptr<rigExec::RigExecKeptEdit> keptEdit;
     // Path table: id - 1 indexes texts; 0 stays invalid.
     std::vector<std::string> texts;
     std::unordered_map<std::string, ovrig_path_id_t> ids;
@@ -1686,6 +1688,8 @@ struct ovrig_scene : public TfWeakBase {
                 rig.path = prim.GetPath();
                 rig.evaluator = std::make_unique<rigExec::RigExecRigEvaluator>(
                     stage, rig.path);
+                // For poses to come, which it then takes up as it stands.
+                rig.evaluator->SetEditRoom(true);
                 rigs.push_back(std::move(rig));
             }
         }
@@ -6000,6 +6004,7 @@ try {
     }
     auto scene = std::make_unique<ovrig_scene>();
     scene->stage = stage;
+    scene->keptEdit = std::make_unique<rigExec::RigExecKeptEdit>(stage);
     if (stage->HasAuthoredTimeCodeRange()) {
         scene->time = stage->GetStartTimeCode();
     }
@@ -6031,6 +6036,18 @@ try {
     }
 }
 OVRIG_GUARD_VOID
+
+ovrig_status_t
+ovrig_scene_ready_edits(ovrig_scene_t *scene)
+try {
+    if (!scene) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_ready_edits: null");
+    }
+    const ovrig::LayerLock lock;
+    scene->keptEdit->Ready();
+    return OVRIG_OK;
+}
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_path_id(ovrig_scene_t *scene, ovrig_str_t path_text,
