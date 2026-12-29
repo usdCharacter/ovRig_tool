@@ -653,6 +653,11 @@ OVRIG_API ovrig_status_t ovrig_scene_wires_stamp(ovrig_scene_t *scene,
                                                  uint64_t *out_stamp);
 OVRIG_API ovrig_status_t ovrig_scene_layout_stamp(ovrig_scene_t *scene,
                                                   uint64_t *out_stamp);
+/* How many times the rigs have been evaluated since the scene opened. A
+ * question that must not make them (the list of a rig's movers, once it is
+ * built) leaves it as it was; tests and timings ask. */
+OVRIG_API ovrig_status_t ovrig_scene_evaluations(ovrig_scene_t *scene,
+                                                 uint64_t *out_count);
 
 /* Every visible control's wire lines, in stage order. *out_count as for
  * ovrig_scene_controls. */

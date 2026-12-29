@@ -1068,6 +1068,8 @@ struct ovrig_scene : public TfWeakBase {
     ovrig::Warmer warmer;
     double time = 1.0;
     bool dirty = true;
+    // How often the rigs were evaluated (ovrig_scene_evaluations).
+    uint64_t evaluations = 0;
     // Whether any rig has interactive overrides.
     bool rigsHeld = false;
     ovrig_generation_t generation = 0;
@@ -1838,6 +1840,7 @@ struct ovrig_scene : public TfWeakBase {
         if (compile) {
             return;
         }
+        ++evaluations;
         compileDue = false;
         const std::unique_ptr<Compile> made = std::move(compiled);
         const bool as = made && made->time == time &&
@@ -5994,7 +5997,8 @@ NeedPath(ovrig_scene_t *scene, ovrig_path_id_t id, SdfPath *out,
 }
 
 Rig *
-NeedRig(ovrig_scene_t *scene, ovrig_path_id_t root, const char *call)
+NeedRig(ovrig_scene_t *scene, ovrig_path_id_t root, const char *call,
+        bool listOnly = false)
 {
     SdfPath path;
     if (NeedPath(scene, root, &path, call) != OVRIG_OK) {
@@ -6007,8 +6011,11 @@ NeedRig(ovrig_scene_t *scene, ovrig_path_id_t root, const char *call)
     }
     // The evaluator compiles on its first evaluation; roles and the
     // execution stack read what it compiled, so a rig asked about before
-    // anything was posed is evaluated first.
-    if (scene->dirty) {
+    // anything was posed is evaluated first. The list of movers is read
+    // from prim types and the compiled order, neither of which a pose
+    // changes: one that is built is given as it is (`listOnly`), and the
+    // panels that ask for it in every frame wait for no evaluation.
+    if (scene->dirty && !(listOnly && rig->moversBuilt)) {
         scene->Evaluate();
     }
     if (!rig->moversBuilt && !scene->compile) {
@@ -7636,6 +7643,17 @@ try {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_layout_stamp: null");
     }
     *out_stamp = scene->layoutEdits * 1099511628211u + scene->CompiledRigs();
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+ovrig_status_t
+ovrig_scene_evaluations(ovrig_scene_t *scene, uint64_t *out_count)
+try {
+    if (!scene || !out_count) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_evaluations: null");
+    }
+    *out_count = scene->evaluations;
     return OVRIG_OK;
 }
 OVRIG_GUARD
@@ -9562,7 +9580,7 @@ try {
     if (!out_count) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_mover_count: null");
     }
-    Rig *rig = NeedRig(scene, rig_root, "ovrig_scene_mover_count");
+    Rig *rig = NeedRig(scene, rig_root, "ovrig_scene_mover_count", true);
     if (!rig) {
         return OVRIG_NOT_FOUND;
     }
@@ -9578,7 +9596,7 @@ try {
     if (!out_info) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_mover_info: null");
     }
-    Rig *rig = NeedRig(scene, rig_root, "ovrig_scene_mover_info");
+    Rig *rig = NeedRig(scene, rig_root, "ovrig_scene_mover_info", true);
     if (!rig) {
         return OVRIG_NOT_FOUND;
     }
