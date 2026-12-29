@@ -1581,16 +1581,17 @@ impl App {
         (self.size.0, view_height(self.size.1))
     }
 
-    /// One line on the state a script checks: the time, the workspace and
-    /// the selection by prim name.
+    /// One line on the state a script checks: the time, the workspace, the
+    /// selection by prim name and how much there is to undo.
     pub fn report(&self) -> String {
         let selected = self.selected_names();
         format!(
-            "time {}, workspace {}, {} selected [{}]",
+            "time {}, workspace {}, {} selected [{}], {} steps to undo",
             self.session.time(),
             self.session.workspace,
             selected.len(),
-            selected.join(", ")
+            selected.join(", "),
+            self.session.history.undo_depth()
         )
     }
 
