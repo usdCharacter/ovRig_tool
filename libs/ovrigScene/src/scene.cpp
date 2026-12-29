@@ -9815,6 +9815,45 @@ FiringOn(ovrig_scene &scene, const SdfPath &mesh, std::vector<int> points,
     return Fail(OVRIG_NOT_FOUND, mesh.GetString() + " has no blend shapes");
 }
 
+// Whether a pose is what the stage has by itself, at the values it holds that
+// the other does not and the other way round. Values that were held until
+// they were written are let go of like that, and nothing moves.
+bool
+SameValues(ovrig_scene &scene, const rigExec::RigExecSculptPose &a,
+           const rigExec::RigExecSculptPose &b)
+{
+    if (a.time != b.time) {
+        return false;
+    }
+    const auto has = [&](const rigExec::RigExecSculptPose &pose,
+                         const SdfPath &path) -> VtValue {
+        VtValue value;
+        for (const auto &[held, one] : pose.overrides) {
+            if (held == path) {
+                value = one;
+            }
+        }
+        if (value.IsEmpty()) {
+            const UsdAttribute attr = scene.stage->GetAttributeAtPath(path);
+            // What a connection or an animation layer brings is not the
+            // attribute's to say.
+            if (attr && !attr.HasAuthoredConnections() &&
+                !scene.Layered(path)) {
+                attr.Get(&value, pose.time);
+            }
+        }
+        return value;
+    };
+    const auto agree = [&](const auto &overrides) {
+        return std::all_of(
+            overrides.begin(), overrides.end(), [&](const auto &held) {
+                const VtValue one = has(a, held.first);
+                return !one.IsEmpty() && one == has(b, held.first);
+            });
+    };
+    return agree(a.overrides) && agree(b.overrides);
+}
+
 // The pose shown, for sculpting samples: the same object for as long as it
 // is the same pose.
 std::shared_ptr<const ovrig::SculptPose>
@@ -9827,7 +9866,7 @@ PoseOf(ovrig_scene &scene, const Rig &rig, const SdfPathVector &samples)
     const rigExec::RigExecSculptPose pose{UsdTimeCode(scene.time),
                                           rig.standing};
     if (!scene.sculptPose || scene.sculptPose->sample != scene.posedSample ||
-        !ovrig::SamePose(scene.sculptPose->pose, pose)) {
+        !SameValues(scene, scene.sculptPose->pose, pose)) {
         const uint64_t id = ++scene.strokePoseCount;
         scene.strokePoses[id] = {rig.path, samples, pose};
         // More than are ever on their way at once.

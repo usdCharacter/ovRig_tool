@@ -1328,6 +1328,40 @@ CheckShapes(const std::string &file)
     Check(Apart(Values(sculpt), then) < 1e-3,
           "and the late stroke is where it was made");
 
+    // Held at what is then written, and let go: the pose is the same all
+    // along, and what is in hand stays. Another value is another pose.
+    const auto write = [&](double angle) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Bend"), &edit);
+        ovrig_edit_set_doubles(
+            edit, Id(scene, "/Asset/Rig/Elbow.avars:rz"), kNan, &angle, 1);
+        Check(ovrig_edit_commit(edit) == OVRIG_OK, "the elbow is written");
+    };
+    Bend(scene, &less);
+    other = Ready(scene, desc);
+    const std::vector<float> held = Values(other);
+    write(less);
+    Check(ovrig_scene_sculpt_sync(scene, other, &changed) == OVRIG_OK,
+          "written as it is held, the pose is the same");
+    Bend(scene, nullptr);
+    Check(ovrig_scene_sculpt_sync(scene, other, &changed) == OVRIG_OK &&
+              changed == 0 && Apart(Values(other), held) == 0.0,
+          "and let go of it is still");
+    stroke = Stroke(other, inflate, {At(3.6, 1.04, 1)});
+    const std::vector<float> drawnThere = Values(other);
+    Check(stroke.count > 0 && Land(scene, stroke) == OVRIG_OK &&
+              ovrig_scene_sculpt_sync(scene, other, &changed) == OVRIG_OK &&
+              Apart(Values(other), drawnThere) < 1e-3,
+          "a stroke lands there as deep as it was made");
+    ovrig_scene_undo(scene);
+    ovrig_scene_undo(scene);
+    Check(ovrig_scene_sculpt_sync(scene, other, &changed) == OVRIG_NOT_FOUND,
+          "with the bend undone it is another pose");
+    ovrig_sculpt_close(other);
+    ovrig_sculpt_close(sculpt);
+    sculpt = Ready(scene, desc);
+    Check(Apart(Values(sculpt), then) < 1e-3, "and the one from before");
+
     // The one point no brush of the pose should be asked about.
     const double none = 0;
     Bend(scene, &none);

@@ -15,6 +15,10 @@ use ovrig_types::{PathId, PropertyInfo, ShapeSample};
 /// How long going to a pose takes, in seconds: enough to see which way the
 /// rig went, and not to be waited for.
 const SECONDS: f32 = 0.10;
+/// How long the stage stands before the way is found anew for it, in seconds:
+/// not between the steps of a run of undos, and well before a hand is back at
+/// the button.
+const STANDS: f32 = 0.15;
 /// A sample is not added this near another, nor where the shape is hardly
 /// on.
 const APART: f32 = 0.05;
@@ -54,6 +58,8 @@ pub struct Road {
     pose: Option<PathId>,
     /// The time the way was found at, and the edits.
     seen: Option<(u64, u64)>,
+    /// The edits the stage has stood at, and for how long.
+    stood: (u64, f32),
     /// It is being found.
     asked: bool,
     ends: Vec<End>,
@@ -168,6 +174,12 @@ impl Road {
             self.then = None;
             return Vec::new();
         };
+        let edits = ctx.scene.authored();
+        if self.stood.0 != edits || !free || !ctx.session.live.values.is_empty() {
+            self.stood = (edits, 0.0);
+        } else {
+            self.stood.1 += dt;
+        }
         if free {
             self.look(ctx, pose);
         }
@@ -237,8 +249,10 @@ impl Road {
             self.seen = Some(now);
             self.found(ctx, pose);
         } else if self.seen.is_none_or(|seen| {
-            // Edits only matter once the rig is to go there.
-            seen.0 != now.0 || (self.then == Some(To::Pose) && seen.1 != now.1)
+            // Edits only matter once the rig is to go there, and by then the
+            // way is to be known: it is found while nothing else goes on.
+            let wanted = self.then == Some(To::Pose) || self.stood.1 >= STANDS;
+            seen.0 != now.0 || (wanted && seen.1 != now.1)
         }) && self.hand.is_none()
             && self.going.is_none()
         {

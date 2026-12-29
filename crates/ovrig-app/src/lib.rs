@@ -4400,6 +4400,32 @@ mod tests {
         }
     }
 
+    /// The way to a pose is found anew after an edit, and not only once the
+    /// rig is to go: it sets off in the next frame.
+    #[test]
+    fn the_rig_sets_off_in_the_next_frame_after_an_undo_too() {
+        let (mut app, _) = app_over_the_body("rig.rig");
+        open_menu(&mut app, ovrig_types::Vec2::new(900.0, 200.0));
+        app.command("studio.shape.select ElbowBulge_L").unwrap();
+        app.viewport.close_menu();
+        until_ready(&mut app);
+        let settle = |app: &mut App, frames: usize| {
+            for _ in 0..frames {
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+                app.wait_for_commits().unwrap();
+            }
+        };
+        settle(&mut app, 30);
+        app.command("studio.shape.go").unwrap();
+        settle(&mut app, 30);
+        app.session.undo();
+        settle(&mut app, 30);
+        assert!(!app.scene.overriding());
+        app.command("studio.shape.go").unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(app.scene.overriding(), "it is on its way");
+    }
+
     /// An undo behind a stroke that waits for the rig is not lost, and says
     /// so in the next frame.
     #[test]
