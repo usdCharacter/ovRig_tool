@@ -209,6 +209,7 @@ pub struct GizmoFrame {
 
 #[derive(Clone, Debug)]
 struct Target {
+    control: PathId,
     ids: AvarIds,
     frame: ControlFrame,
     avars: Avars,
@@ -236,6 +237,16 @@ enum Motion {
     Trackball { last: Vec2, rotation: Matrix4 },
 }
 
+/// How many of the hand's places a drag keeps to know the pose on show by:
+/// more than the requests a pose can be behind.
+const RECENT: usize = 16;
+
+/// How far the pose on show may be from where the hand's values put a
+/// control and still be that: per unit of the control's distance from the
+/// origin, and at least of one unit. Evaluating in single precision on the
+/// way is well inside it; a limit that holds a control back is not.
+const PLACE_TOLERANCE: f64 = 1e-4;
+
 #[derive(Clone, Debug)]
 struct Drag {
     handle: Handle,
@@ -243,6 +254,18 @@ struct Drag {
     motion: Motion,
     gizmo: GizmoFrame,
     targets: Vec<Target>,
+    // The values last put up for the targets, one each, once there are
+    // any; and whether the targets are all the controls that have frames,
+    // so that those values say where every one of them is.
+    shown: Vec<Avars>,
+    whole: bool,
+    // Where the hand's values have put a lone control of late, the press
+    // first: the pose on show is the answer to one of them. When it is to
+    // none, the rig has put the control elsewhere than its channels say (it
+    // limits or drives it), and the handles go by the pose on show for the
+    // rest of the drag.
+    recent: Vec<Matrix4>,
+    follows: bool,
     pen: bool,
     readout: String,
     // The picked knot's frame, when the edit keys there and not at the
@@ -730,6 +753,9 @@ impl Gizmo {
     /// knot's frame. Reading another frame evaluates the rig there, so it
     /// is kept between edits; a drag reads it every time, to follow.
     fn frames(&mut self, scene: &mut dyn Scene, session: &Session) -> Vec<(PathId, ControlFrame)> {
+        if let Some(held) = self.held_frames(None) {
+            return held;
+        }
         let Some(frame) = knot_frame(session) else {
             self.knot = None;
             return selected_frames(scene, session);
@@ -760,12 +786,74 @@ impl Gizmo {
         frames
     }
 
+    /// The frames of the controls in hand, from the hand: the values it
+    /// last put up are where they are, in the space each had at the press.
+    /// So a frame of a drag asks the scene nothing for its handles, which
+    /// are drawn where the pen has them and not where the last evaluated
+    /// pose does. One control's place follows from its own channels; of
+    /// several, one may carry another, so their places are those of the
+    /// pose on show (`view`), and without it the scene is asked. None too
+    /// before the first move, at a picked knot, whose frames are of another
+    /// time, and when a selected control is not among the targets.
+    fn held_frames(&self, view: Option<&ViewState>) -> Option<Vec<(PathId, ControlFrame)>> {
+        let drag = self.drag.as_ref()?;
+        let fits = drag.whole && drag.knot.is_none() && drag.shown.len() == drag.targets.len();
+        if !fits || drag.targets.is_empty() {
+            return None;
+        }
+        let alone = drag.targets.len() == 1 && !drag.follows;
+        let frames = drag.targets.iter().zip(&drag.shown).map(|(target, avars)| {
+            let world = match (alone, view) {
+                (true, _) => math::mul(&avars.matrix(), &target.frame.channel_space),
+                (false, Some(view)) => *view.world.get(&target.control)?,
+                (false, None) => return None,
+            };
+            let frame = ControlFrame {
+                world,
+                channel_space: target.frame.channel_space,
+                avars: *avars,
+            };
+            Some((target.control, frame))
+        });
+        frames.collect()
+    }
+
+    /// Holds the place the pose on show has for a lone control in hand
+    /// against the places the hand's values gave it of late. It asks the
+    /// scene nothing. The pose may be a request or two behind the hand, so
+    /// it is right when it is any of them; when it is none, the handles
+    /// follow the pose on show from here to the end of the drag: a frame
+    /// late, but where the rig has the control.
+    fn watch(&mut self, view: &ViewState) {
+        let Some(drag) = self.drag.as_mut() else {
+            return;
+        };
+        let [target] = &drag.targets[..] else {
+            return;
+        };
+        let Some(shown) = view.world.get(&target.control) else {
+            return;
+        };
+        let near = |hand: &Matrix4| {
+            let reach = math::length(math::translation(hand)).max(1.0);
+            let off = hand.iter().zip(shown).map(|(a, b)| (a - b).abs());
+            off.fold(0.0, f64::max) <= PLACE_TOLERANCE * reach
+        };
+        if !drag.follows && !drag.shown.is_empty() && !drag.recent.iter().any(near) {
+            drag.follows = true;
+        }
+    }
+
     fn placement(
         &mut self,
         scene: &mut dyn Scene,
         session: &Session,
         view: &ViewState,
     ) -> Option<GizmoFrame> {
+        self.watch(view);
+        if let Some(held) = self.held_frames(Some(view)) {
+            return gizmo_frame(&frames_only(held), &self.settings, view);
+        }
         const MANY: usize = 12;
         let items = session.selection.items();
         if items.len() > MANY && knot_frame(session).is_none() {
@@ -874,7 +962,9 @@ impl Gizmo {
         // gizmo; of several controls sharing one, the first selected moves.
         let mut claimed = std::collections::HashSet::new();
         let mut shared = false;
-        for (id, frame) in self.frames(ctx.scene, ctx.session) {
+        let frames = self.frames(ctx.scene, ctx.session);
+        let framed = frames.len();
+        for (id, frame) in frames {
             let ids = AvarIds::of(ctx.scene, id)?;
             let sources: Vec<PathId> = ids
                 .translate
@@ -897,6 +987,7 @@ impl Gizmo {
                 None => frame.avars,
             };
             targets.push(Target {
+                control: id,
                 ids,
                 avars: frame.avars,
                 frame,
@@ -914,7 +1005,11 @@ impl Gizmo {
             mode: self.mode,
             motion,
             gizmo: g,
+            whole: targets.len() == framed,
+            recent: targets.iter().map(|t| t.frame.world).take(1).collect(),
+            follows: false,
             targets,
+            shown: Vec::new(),
             pen,
             readout: String::new(),
             knot,
@@ -1095,9 +1190,17 @@ impl Gizmo {
 
     fn preview(&mut self, ctx: &mut ToolContext<'_>, position: Vec2, pressure: f32) -> Result<()> {
         let solved = self.solve(ctx.view, position, pressure, ctx.session.holds);
-        let Some(drag) = self.drag.as_ref() else {
+        let Some(drag) = self.drag.as_mut() else {
             return Ok(());
         };
+        drag.shown.clone_from(&solved);
+        if let ([target], [avars]) = (&drag.targets[..], &solved[..]) {
+            if drag.recent.len() == RECENT {
+                drag.recent.remove(0);
+            }
+            let world = math::mul(&avars.matrix(), &target.frame.channel_space);
+            drag.recent.push(world);
+        }
         let values: Vec<(PathId, Vec<f64>)> = drag
             .targets
             .iter()
@@ -1650,6 +1753,103 @@ mod tests {
         r.scene.undo().unwrap();
         let undone = origin(&r);
         assert!((undone[0] - before[0]).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_handles_of_a_drag_are_placed_from_the_hand_and_not_by_asking_the_scene() {
+        let mut r = rig();
+        let mut gizmo = Gizmo::default();
+        assert!(
+            gizmo.held_frames(Some(&r.view)).is_none(),
+            "nothing in hand"
+        );
+        let g = handles(&gizmo, &r);
+        let on = |s: f64| {
+            r.view
+                .project(math::add(g.pivot, math::scaled(g.axes[0], g.length * s)))
+                .unwrap()
+        };
+        let (from, to) = (on(0.6), on(1.6));
+        drag(&mut gizmo, &mut r, from, to, Modifiers::default());
+        // What the hand says is what the scene says once it has evaluated.
+        let held = gizmo.held_frames(Some(&r.view)).expect("a control in hand");
+        let asked = r.scene.control_frame(r.hand).unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].0, r.hand);
+        let near = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+        assert!(near(&held[0].1.world, &asked.world), "{held:?} {asked:?}");
+        assert!(near(&held[0].1.channel_space, &asked.channel_space));
+        assert_eq!(held[0].1.avars, asked.avars);
+        // So the handles are where they would be, and a scene that is away
+        // (it says nothing) does not take them from the picture.
+        let placed = gizmo.placement(&mut r.scene, &r.session, &r.view).unwrap();
+        let there = gizmo_frame(&[asked], &gizmo.settings, &r.view).unwrap();
+        assert!(near(&placed.pivot, &there.pivot));
+        assert!(
+            (placed.pivot[0] - g.pivot[0] - g.length).abs() < 1e-3,
+            "moved"
+        );
+        release(&mut gizmo, &mut r, to);
+        assert!(gizmo.held_frames(Some(&r.view)).is_none(), "let go");
+    }
+
+    #[test]
+    fn a_control_the_rig_holds_back_has_its_handles_where_the_pose_on_show_has_it() {
+        let mut r = rig();
+        let mut gizmo = Gizmo::default();
+        let g = handles(&gizmo, &r);
+        let on = |r: &Rig, s: f64| {
+            let along = math::add(g.pivot, math::scaled(g.axes[0], g.length * s));
+            r.view.project(along).unwrap()
+        };
+        let pivot = |gizmo: &mut Gizmo, r: &mut Rig| {
+            let placed = gizmo.placement(&mut r.scene, &r.session, &r.view);
+            placed.unwrap().pivot
+        };
+        // The rig stands in here as the pose on show: it agrees with the
+        // channels at the press and for the first of the way.
+        let at_press = r.scene.control_frame(r.hand).unwrap().world;
+        r.view.world.insert(r.hand, at_press);
+        let (from, to, far, end) = (on(&r, 0.6), on(&r, 1.1), on(&r, 1.6), on(&r, 1.9));
+        drag(&mut gizmo, &mut r, from, to, Modifiers::default());
+        let led = pivot(&mut gizmo, &mut r);
+        assert!(
+            (led[0] - g.pivot[0] - g.length * 0.5).abs() < 1e-3,
+            "with the pen"
+        );
+        // The pose arrives a request late: still the hand's.
+        let first = r.scene.control_frame(r.hand).unwrap().world;
+        let further = Gesture::Drag {
+            device: PointerDevice::Mouse,
+            point: point(far),
+        };
+        gizmo.on_gesture(&mut ctx(&mut r), &further).unwrap();
+        r.view.world.insert(r.hand, first);
+        let led = pivot(&mut gizmo, &mut r);
+        assert!(
+            (led[0] - g.pivot[0] - g.length).abs() < 1e-3,
+            "a pose behind"
+        );
+        // A limit holds the control at 0.7 of a length while the pen goes on.
+        let mut limited = at_press;
+        limited[12] += g.length * 0.7;
+        r.view.world.insert(r.hand, limited);
+        let held = pivot(&mut gizmo, &mut r);
+        assert!((held[0] - limited[12]).abs() < 1e-9, "where the rig has it");
+        // And stays with the pose on show though the two agree again.
+        let now = r.scene.control_frame(r.hand).unwrap().world;
+        r.view.world.insert(r.hand, now);
+        let further = Gesture::Drag {
+            device: PointerDevice::Mouse,
+            point: point(end),
+        };
+        gizmo.on_gesture(&mut ctx(&mut r), &further).unwrap();
+        let after = pivot(&mut gizmo, &mut r);
+        assert!(
+            (after[0] - now[12]).abs() < 1e-9,
+            "for the rest of the drag"
+        );
+        release(&mut gizmo, &mut r, end);
     }
 
     #[test]
