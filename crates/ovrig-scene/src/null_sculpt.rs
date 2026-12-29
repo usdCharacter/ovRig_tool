@@ -165,6 +165,9 @@ pub(crate) struct NullSculpt {
     /// And the offsets each has.
     pub(crate) own: Vec<HashMap<u32, [f32; 3]>>,
     pub(crate) base: Vec<f32>,
+    /// A stroke on several went into them and has not landed: what each has
+    /// is not known.
+    own_stale: bool,
     pub(crate) pose: (f64, Vec<(PathId, Vec<f64>)>),
     pub(crate) ready: bool,
     /// How long preparing it takes.
@@ -202,6 +205,7 @@ impl NullSculpt {
             parts: None,
             own: Vec::new(),
             base: Vec::new(),
+            own_stale: false,
             pose: Default::default(),
             ready: false,
             slow: Default::default(),
@@ -692,6 +696,10 @@ impl Sculpt for NullSculpt {
         if !self.ready || self.stroking() || !mine || brush.radius <= 0.0 {
             return Err(refused("the null scene has no such stroke"));
         }
+        if brush.kind == BrushKind::EraseDelta && self.own_stale {
+            let why = "the last stroke has yet to land";
+            return Err(Error::new(Status::Pending, why));
+        }
         if let Some(axis) = brush.mirror {
             let theirs = self.mirrored(axis)?.influences;
             if let Some(skin) = &mut self.skin {
@@ -820,6 +828,8 @@ impl Sculpt for NullSculpt {
                 }
                 done.own.push(own);
             }
+        } else if self.own.len() > 1 && !done.points.is_empty() {
+            self.own_stale = true;
         }
         self.out.0.clone_from(&done.points);
         Ok((done, self.answer()))

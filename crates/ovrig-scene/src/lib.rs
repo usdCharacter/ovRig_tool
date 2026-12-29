@@ -2837,6 +2837,11 @@ impl NullScene {
         self.slow_sculpt = slow;
     }
 
+    /// What [`Scene::mesh_cast`] answers, for a test to change it later.
+    pub fn mesh_under(&self) -> Arc<std::sync::Mutex<Option<MeshHit>>> {
+        self.mesh_under.clone()
+    }
+
     /// Says what [`Scene::mesh_cast`] answers, for a test to put a mesh
     /// under the pointer.
     pub fn set_mesh_under(&mut self, hit: Option<MeshHit>) {

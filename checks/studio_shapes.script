@@ -97,6 +97,11 @@ wait 20
 expect tool studio undo=2 short=0
 expect commit away
 expect points moved 0.5
+write strokes
+until tool studio strokes=0 landing=no
+wait 10
+expect tool studio short=0
+expect stage moved 0.5
 save $D/pulled.ppm
 
 # Undo takes the stroke back and not the arm's pose.
@@ -183,6 +188,11 @@ release 0.55 0.21
 wait 30
 expect tool studio undo=7 !sample=1.00
 expect points moved 0.1
+write strokes
+until tool studio strokes=0 landing=no
+wait 10
+expect tool studio short=0
+expect stage moved 0.1
 hand finger
 
 tap studio name

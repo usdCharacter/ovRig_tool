@@ -2117,18 +2117,20 @@ impl App {
     /// hand has ahead of the stage, for a script to check that a rig still
     /// deforms what is drawn.
     pub fn shown_points(&self) -> Vec<(ovrig_types::PathId, Vec<f32>)> {
-        let mut meshes: Vec<_> = self
-            .viewport
-            .shown_points()
-            .iter()
-            .map(|(id, points)| (*id, points.to_vec()))
-            .collect();
+        let mut meshes = self.stage_points();
         if let Some(live) = &self.session.live.points {
             let shown = meshes.iter_mut().find(|(id, _)| *id == live.mesh);
             if let Some((_, points)) = shown {
                 points.clone_from(&live.points);
             }
         }
+        meshes
+    }
+
+    /// The same as the stage has them, without what a hand has.
+    pub fn stage_points(&self) -> Vec<(ovrig_types::PathId, Vec<f32>)> {
+        let posed = self.viewport.shown_points().iter();
+        let mut meshes: Vec<_> = posed.map(|(id, p)| (*id, p.to_vec())).collect();
         meshes.sort_by_key(|(id, _)| id.0);
         meshes
     }
@@ -3095,6 +3097,8 @@ impl App {
 mod tests {
     use super::*;
     use ovrig_types::{PointerDevice, PointerPhase};
+
+    mod walk;
 
     #[test]
     fn the_strip_and_the_timeline_look_as_if_drawn_every_frame() {

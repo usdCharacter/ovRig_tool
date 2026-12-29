@@ -481,6 +481,8 @@ the write as if it had not been there. It is called
   taken, or the rig is put in another pose;
 - by `Session::commit`, `undo` past the first stroke, and `switch`, so that
   whatever changes the stage finds the strokes there;
+- when a brush is taken that works on the offsets each of several shapes has,
+  as those are the stage's;
 - by whatever reads the whole stage: Save, Save As, Open, the text editor,
   joining and leaving a live session. These wait for it as they do for any
   commit, and frames go on.
@@ -495,6 +497,11 @@ is no stroke's fault, such as a locked layer, all of it is kept and Save stops.
 
 Painted weights, a mesh's own points, and the brushes that work on the offsets
 of several shapes at once still commit at the end of each stroke.
+
+`ovrig-app/src/tests/walk.rs` does random work twice, once with the strokes in
+the hand and once with each written at pen up, and the two stages must agree.
+`OVRIG_WALK=<seed>` does one seed again. With the `native-scene` feature it also
+goes over a rig with every brush of the engine.
 
 ### Compiles
 

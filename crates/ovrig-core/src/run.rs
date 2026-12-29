@@ -57,6 +57,9 @@ pub struct LeftOut {
 pub struct Run {
     /// What they are on, in words.
     pub name: String,
+    target: SculptTarget,
+    /// Of the rig, when they were made.
+    pose: u64,
     /// Where they were made: the panel that has the mesh, and the workspace.
     at: (&'static str, WorkspaceId),
     done: Vec<RunStroke>,
@@ -69,9 +72,8 @@ pub struct Run {
 
 impl Run {
     /// What it is on.
-    pub fn target(&self) -> Option<&SculptTarget> {
-        let first = self.done.first().or(self.undone.first());
-        first.map(|one| &one.stroke.target)
+    pub fn target(&self) -> &SculptTarget {
+        &self.target
     }
 
     /// The strokes the mesh in the hand has, oldest first.
@@ -80,8 +82,7 @@ impl Run {
     }
 
     fn takes(&self, stroke: &SculptStroke) -> bool {
-        let first = self.done.first().or(self.undone.first());
-        first.is_none_or(|one| one.stroke.target == stroke.target && one.stroke.pose == stroke.pose)
+        self.target == stroke.target && self.pose == stroke.pose
     }
 }
 
@@ -122,6 +123,8 @@ impl Session {
         let at = (self.mesh_panel, self.workspace);
         let run = self.run.get_or_insert_with(|| Run {
             name: name.into(),
+            target: stroke.target.clone(),
+            pose: stroke.pose,
             at,
             done: Vec::new(),
             undone: Vec::new(),
@@ -153,6 +156,9 @@ impl Session {
         let Some(run) = self.run.take() else {
             return false;
         };
+        if run.done.is_empty() && run.undone.is_empty() {
+            return false;
+        }
         let undone = run.undone.len();
         let all: Vec<RunStroke> = run
             .done
@@ -233,10 +239,19 @@ impl Session {
     /// What the hand that has `target` is to do to the mesh, oldest first:
     /// strokes, and whether each is taken back or put back.
     pub fn owed(&mut self, target: &SculptTarget) -> Vec<(Arc<SculptStroke>, bool)> {
-        match &mut self.run {
-            Some(run) if run.target() == Some(target) => std::mem::take(&mut run.owed),
-            _ => Vec::new(),
-        }
+        let Some(run) = self.run.as_mut().filter(|run| run.target == *target) else {
+            return Vec::new();
+        };
+        let owed = std::mem::take(&mut run.owed);
+        self.drop_empty_run();
+        owed
+    }
+
+    /// With its only stroke refused there is no run, once the hand has that
+    /// off the mesh.
+    fn drop_empty_run(&mut self) {
+        self.run
+            .take_if(|run| run.done.is_empty() && run.undone.is_empty() && run.owed.is_empty());
     }
 
     /// The oldest stroke in the hand that it is not known of whether the stage
@@ -277,6 +292,7 @@ impl Session {
             });
         } else {
             run.undone.retain(|one| !is(one));
+            self.drop_empty_run();
         }
         self.history.withdraw(&[number]);
     }
@@ -437,6 +453,20 @@ mod tests {
 
     fn owned(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn the_only_stroke_in_the_hand_goes_off_the_mesh_when_it_is_refused() {
+        let mut session = session();
+        draw(&mut session, &["one"]);
+        let number = session.untried().unwrap().number;
+        session.tried(number, Err("no".into()));
+        let target = stroke(2, 1.0).target;
+        let owed = session.owed(&target);
+        assert!(owed.len() == 1 && owed[0].1, "it is to be taken back");
+        assert!(session.run().is_none(), "and no run is left of it");
+        assert_eq!((session.kept.len(), session.unwritten()), (1, 1));
+        assert!(!session.write_run() && session.outbox.is_empty());
     }
 
     #[test]

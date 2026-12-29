@@ -384,7 +384,7 @@ impl Sculpt {
             self.refused = Some(format!("{} on: too little to sculpt", weight_said(weight)));
         } else if self.of.is_none() || stands || at_once {
             let target = self.target(ctx.session);
-            let run = ctx.session.run().and_then(|run| run.target());
+            let run = ctx.session.run().map(|run| run.target());
             if run.is_some_and(|run| Some(run) != target.as_ref()) {
                 ctx.session.write_run();
             }
