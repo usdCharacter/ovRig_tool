@@ -187,6 +187,9 @@
 //! require tool file doc=copy.usda      # as `until`, and the script ends
 //!                                      # here when it never holds: for a
 //!                                      # step the rest would do harm without
+//! stop tool onion_skin offered=no # the script ends here, and well, when a
+//!                                      # check holds: what follows is not
+//!                                      # for this renderer or machine
 //! expect window text open              # an undocked panel's window is on
 //!                                      # show (`hidden`: made but hidden,
 //!                                      # `closed`: there is none,
@@ -1019,6 +1022,9 @@ pub enum Step {
     /// Frames go by until the check holds, for this many seconds at most.
     /// With `true`, the script ends when it never does.
     Until(Check, f64, bool),
+    /// The script ends here when the check holds: the rest is not for this
+    /// renderer or machine.
+    Stop(Check),
     /// Make an empty directory under the temporary directory.
     Scratch(String),
     /// Copy a file to a place under the temporary directory.
@@ -1449,6 +1455,7 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
             UNTIL_SECONDS,
             words[0] == "require",
         )),
+        "stop" => steps.push(Step::Stop(expectation(&words[1..])?)),
         "scratch" => {
             let dir = words.get(1).ok_or("scratch needs a directory")?;
             under_temp(dir)?;

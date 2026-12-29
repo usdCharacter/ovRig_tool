@@ -1022,6 +1022,8 @@ pub struct Session {
     /// Whether the renderer can draw them without: the menu offers the
     /// switch then.
     pub materials_offered: bool,
+    /// The renderer draws the onion skin's ghosts.
+    pub ghosts_offered: bool,
     /// The frame of the motion trail knot picked for editing. While it is
     /// not the playhead's, the gizmo sits on the control where it is at
     /// that frame and keys there; the playhead stays where it is.
@@ -1153,6 +1155,7 @@ impl Session {
             onion: OnionSkin::default(),
             materials: true,
             materials_offered: false,
+            ghosts_offered: true,
             edit_frame: None,
             holds: Holds::default(),
             modifiers: ovrig_types::Modifiers::default(),

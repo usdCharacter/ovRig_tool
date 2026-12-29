@@ -678,6 +678,7 @@ impl App {
         let mut host = Host::new(scene.as_ref())?;
         host.switch(&mut session, &options.workspace)?;
         session.materials_offered = renderer.takes_solids();
+        session.ghosts_offered = renderer.draws_ghosts();
         let timeline = Timeline::new(timeline_rect(width, height));
         let mut viewport = Viewport::new(renderer, width, view_height);
         viewport.frame_first_pose = !layer.is_empty();
@@ -1402,6 +1403,7 @@ impl App {
         host.switch(&mut session, self.session.workspace)?;
         session.materials = self.session.materials;
         session.materials_offered = self.session.materials_offered;
+        session.ghosts_offered = self.session.ghosts_offered;
         // The File panel is one of the old host's until the tool moves.
         let modal = self.host.modal(&self.session);
         host.keep_tool(&mut self.host, "file");
@@ -4204,6 +4206,22 @@ mod tests {
             let gizmo = app.host.describe("gizmo").unwrap();
             assert!(!gizmo.contains("drag=none"), "{device:?}: {gizmo}");
         }
+    }
+
+    /// The CPU's renderer draws no ghosts: turned on, the onion skin says so,
+    /// and no pose is worked out for them.
+    #[test]
+    fn onion_skin_says_that_a_renderer_draws_no_ghosts() {
+        let mut app = null_app("animate");
+        app.command("onion_skin.toggle").unwrap();
+        for i in 0..30 {
+            app.frame(f64::from(i) / 60.0, 1.0 / 60.0).unwrap();
+        }
+        let notice = app.notice().unwrap_or_default();
+        assert_eq!(notice, "Onion skin isn't drawn on this renderer yet");
+        let line = app.host.describe("onion_skin").unwrap();
+        assert!(line.contains("onion=on") && line.contains("offered=no"));
+        assert!(line.contains("ghosts=0 drawn=0"), "{line}");
     }
 
     /// A click on a handle picks the control beneath it, and one over nothing

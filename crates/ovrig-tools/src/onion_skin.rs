@@ -100,6 +100,9 @@ struct Dot {
     world: Vec3,
 }
 
+/// What turning the onion skin on says where the renderer has no ghosts.
+const NOT_DRAWN: &str = "Onion skin isn't drawn on this renderer yet";
+
 /// How far the pointer goes from a Shift press on a tangent handle's end
 /// before the axis it keeps to is chosen, in pixels.
 const AXIS_PICK: f32 = 4.0;
@@ -1171,7 +1174,10 @@ impl Tool for OnionSkinTool {
             vec![
                 MenuItem::new(
                     "onion_skin.toggle",
-                    &format!("Onion skin: {}", on_off(onion.enabled)),
+                    &match session.ghosts_offered {
+                        true => format!("Onion skin: {}", on_off(onion.enabled)),
+                        false => format!("Onion skin: {}, not drawn here", on_off(onion.enabled)),
+                    },
                 ),
                 MenuItem::new(
                     "onion_skin.trails",
@@ -1223,7 +1229,12 @@ impl Tool for OnionSkinTool {
         }
         let onion = &mut ctx.session.onion;
         match command {
-            "toggle" => onion.enabled = !onion.enabled,
+            "toggle" => {
+                onion.enabled = !onion.enabled;
+                if onion.enabled && !ctx.session.ghosts_offered {
+                    ctx.session.said = Some(NOT_DRAWN.into());
+                }
+            }
             "trails" => onion.trails = !onion.trails,
             "trails.whole" => onion.trails_whole_timeline = !onion.trails_whole_timeline,
             "hide_playback" => onion.hide_during_playback = !onion.hide_during_playback,
@@ -1553,7 +1564,7 @@ fn side_name(side: KeySide) -> &'static str {
 pub fn summary(session: &Session) -> String {
     let onion = &session.onion;
     format!(
-        "onion={} before={} after={} step={} opacity={:.2} ghosts={} drawn={} trails={} whole={} hide={} previewed={}",
+        "onion={} before={} after={} step={} opacity={:.2} ghosts={} drawn={} trails={} whole={} hide={} previewed={} offered={}",
         on_off(onion.enabled),
         onion.frames_before,
         onion.frames_after,
@@ -1565,6 +1576,7 @@ pub fn summary(session: &Session) -> String {
         on_off(onion.trails_whole_timeline),
         on_off(onion.hide_during_playback),
         session.poses.previews(),
+        if session.ghosts_offered { "yes" } else { "no" },
     )
 }
 

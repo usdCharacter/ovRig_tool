@@ -1163,6 +1163,14 @@ impl Shell {
                     self.until = None;
                 }
             }
+            Step::Stop(check) => {
+                if let Ok(found) = self.ledger.holds(&mut self.app, &check) {
+                    println!("ovrig: ok: {found}: the script stops here");
+                    if let Some((steps, at)) = self.script.as_mut() {
+                        *at = steps.len();
+                    }
+                }
+            }
             Step::Until(check, seconds, required) => {
                 let since = *self.until.get_or_insert(now);
                 match self.ledger.holds(&mut self.app, &check) {
