@@ -17,6 +17,7 @@
 
 use crate::ink::{self, Ink, BODY};
 use crate::{layers, theme, Spring};
+use ovrig_input::Dwell;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{PointerDevice, Rect, Rgba, Vec2};
 
@@ -191,7 +192,7 @@ struct Hold<P> {
     part: P,
     from: Vec2,
     at: Vec2,
-    began: f64,
+    dwell: Dwell,
     moved: f32,
 }
 
@@ -202,7 +203,7 @@ impl<P> Hold<P> {
             part,
             from: touch.at,
             at: touch.at,
-            began: touch.time,
+            dwell: Dwell::new(touch.time),
             moved: 0.0,
         }
     }

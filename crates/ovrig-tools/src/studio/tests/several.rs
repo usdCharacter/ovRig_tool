@@ -678,3 +678,192 @@ fn an_undo_and_a_redo_show_what_they_come_to_in_the_next_frame() {
     assert!(near(&at_once(&mut r, true).unwrap(), &cleared));
     assert!(near(&staged(&mut r), &cleared));
 }
+
+/// Frames until the skin in hand is the stage's own, the view having it as
+/// its weights pose it: the joint `j` moves a point by `j + 1`. Returns the
+/// colours of its weights and where its points are.
+fn posed(r: &mut Rig) -> (Vec<f32>, Vec<f32>) {
+    let mesh = r.scene.path_id("/Model/Body").unwrap();
+    for _ in 0..2000 {
+        r.frame();
+        let mover = r.scene.path_id("/Rig/Deform/joints").unwrap();
+        let count = r.scene.skin_influences(mover).len() as u32;
+        let mut points = vec![0.0; r.weights(0).len() * 3];
+        for joint in 0..count {
+            for (p, w) in r.weights(joint).iter().enumerate() {
+                points[p * 3] += w * (joint + 1) as f32;
+            }
+        }
+        r.view.points.insert(mesh, points.clone().into());
+        if r.says("state=ready") && r.tool.paint().unwrap().as_staged(0).is_some() {
+            frames(r, 3);
+            assert!(shown(r).is_none(), "the view has it: {}", r.said());
+            return (r.session.heat.as_ref().unwrap().colors.clone(), points);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("never the stage's own: {}", r.said());
+}
+
+#[test]
+fn weights_undone_and_put_back_show_their_colours_and_the_skin_in_the_next_frame() {
+    let acts = ["stroke", "prune", "smooth", "mirror", "remove"];
+    for (many, act) in [false, true]
+        .into_iter()
+        .flat_map(|m| acts.map(|act| (m, act)))
+    {
+        let mut r = Rig::at(0.0);
+        r.aim(6.0);
+        if many {
+            r.command("studio.gather_add Head");
+        }
+        let mut kept = vec![posed(&mut r)];
+        for step in ["stroke", act] {
+            let depth = r.session.history.undo_depth();
+            if step == "stroke" {
+                assert!(r.begin(PEN), "{}", r.said());
+                r.drag(PEN, Vec2::new(740.0, 400.0));
+                r.end(PEN);
+            } else {
+                r.command(&format!("studio.joints.{step}"));
+            }
+            kept.push(posed(&mut r));
+            let steps = r.session.history.undo_depth() - depth;
+            assert_eq!(steps, 1, "{act} with several: {many}: {}", r.said());
+        }
+        let what = format!("{act} with several: {many}");
+        let undone = |r: &mut Rig, redo: bool, to: usize| {
+            let (colours, points) = &kept[to];
+            let before = r.session.heat.as_ref().unwrap().colors.clone();
+            let skin = at_once(r, redo);
+            let heat = r.session.heat.as_ref().unwrap();
+            assert_eq!(&heat.colors, colours, "{what}");
+            // Where nothing is another nothing has to be shown.
+            let same = before == *colours;
+            assert!(
+                skin.as_ref() == Some(points) || skin.is_none() && same,
+                "{what}"
+            );
+        };
+        undone(&mut r, false, 1);
+        undone(&mut r, false, 0);
+        undone(&mut r, true, 1);
+        assert_eq!(
+            posed(&mut r),
+            kept[1],
+            "{what}: and that is what it came to"
+        );
+    }
+}
+
+#[test]
+fn an_undo_of_what_was_made_has_what_was_before_in_hand_and_a_redo_the_new() {
+    for (edit, new) in [
+        ("new Other", "shape=Other"),
+        ("duplicate", "shape=ElbowBulge_L_copy"),
+        ("inbetween", "shape=ElbowBulge_L"),
+    ] {
+        let mut r = on_its_way();
+        if edit == "inbetween" {
+            weigh(&mut r, 0.5);
+            frames(&mut r, 10);
+        }
+        r.tap("list");
+        r.command(&format!("studio.shape.{edit}"));
+        frames(&mut r, 10);
+        for _ in 0..2 {
+            assert!(r.says(new), "{edit}: {}", r.said());
+            r.session.undo();
+            frames(&mut r, 6);
+            assert!(r.says("shape=ElbowBulge_L"), "{edit}: {}", r.said());
+            assert!(r.says("held=no") && r.says("hidden=0"), "{}", r.said());
+            assert!(!r.says("list=closed"), "{edit}: {}", r.said());
+            assert_eq!(r.session.said, None, "{edit}");
+            r.session.redo();
+            frames(&mut r, 6);
+        }
+        assert!(r.says(new), "{edit}: {}", r.said());
+    }
+}
+
+#[test]
+fn an_undo_of_what_several_became_has_the_several_in_hand() {
+    for (edit, new) in [("combine", "many=1"), ("duplicate", "many=3")] {
+        let mut r = three();
+        r.command(&format!("studio.shape.{edit}"));
+        frames(&mut r, 10);
+        assert!(r.says(new), "{edit}: {}", r.said());
+        assert!(!r.says("lead=ElbowBulge_L"), "{edit}: {}", r.said());
+        r.session.undo();
+        frames(&mut r, 6);
+        assert!(
+            r.says("many=3") && r.says("lead=ElbowBulge_L"),
+            "{edit}: {}",
+            r.said()
+        );
+        r.session.redo();
+        frames(&mut r, 6);
+        assert!(!r.says("lead=ElbowBulge_L"), "{edit}: {}", r.said());
+        // Two at once, a name given between them.
+        r.command("studio.shape.new Other");
+        frames(&mut r, 10);
+        r.command("studio.shape.rename Another");
+        frames(&mut r, 10);
+        assert!(r.says("shape=Another"), "{edit}: {}", r.said());
+        (0..3).for_each(|_| r.session.undo());
+        frames(&mut r, 6);
+        assert!(r.says("many=3"), "{edit}: {}", r.said());
+    }
+}
+
+#[test]
+fn only_a_shape_made_with_nothing_in_hand_takes_the_brush_away_with_it() {
+    let mut r = Rig::new();
+    r.aim(3.0);
+    r.open_menu();
+    r.command("studio.shape.new Other");
+    frames(&mut r, 10);
+    assert!(r.says("shape=Other"), "{}", r.said());
+    r.session.undo();
+    frames(&mut r, 6);
+    assert!(!r.tool.open(), "{}", r.said());
+    r.session.redo();
+    frames(&mut r, 6);
+    assert!(r.says("shape=Other"), "{}", r.said());
+    // What the user has taken since stays in hand over a redo.
+    r.command("studio.shape.duplicate");
+    frames(&mut r, 10);
+    r.session.undo();
+    frames(&mut r, 6);
+    r.command("studio.shape.select ElbowBulge_L");
+    r.session.redo();
+    frames(&mut r, 6);
+    assert!(r.says("shape=ElbowBulge_L"), "{}", r.said());
+}
+
+#[test]
+fn a_copy_is_sculpted_at_once_in_place_of_what_it_is_a_copy_of() {
+    let mut r = on_its_way();
+    r.command("studio.shape.duplicate");
+    frames(&mut r, 10);
+    assert!(r.says("held=yes") && r.says("hidden=1"), "{}", r.said());
+    assert!(!r.said().contains("too_little"), "{}", r.said());
+    r.settle();
+    assert!(r.begin(PEN), "{}", r.said());
+    r.drag(PEN, Vec2::new(740.0, 400.0));
+    r.end(PEN);
+    frames(&mut r, 6);
+    assert!(moves(&mut r)
+        .iter()
+        .any(|(name, n)| name == "ElbowBulge_L_copy" && *n > 0));
+    // Let go of, both are as the rig has them.
+    r.command("studio.shape.hold off");
+    frames(&mut r, 4);
+    assert!(r.says("held=no") && r.says("hidden=0"), "{}", r.said());
+    r.command("studio.shape.hold on");
+    frames(&mut r, 4);
+    assert!(r.says("hidden=1"), "{}", r.said());
+    r.command("studio.shape.select ElbowBulge_L");
+    frames(&mut r, 4);
+    assert!(r.says("hidden=0"), "{}", r.said());
+}

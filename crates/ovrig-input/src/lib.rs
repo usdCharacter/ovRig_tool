@@ -10,6 +10,57 @@
 use ovrig_types::{Buttons, Modifiers, PointerDevice, PointerPhase, PointerSample, Vec2};
 use std::collections::BTreeMap;
 
+/// How long a contact has been at something, by the frames that saw it: the
+/// one clock for a tap, a press that is held and all else that is told apart
+/// by how long it takes.
+///
+/// The system hands over what a hand did during a frame once the frame is
+/// over, and then says it was now. A frame that hung says nothing of when a
+/// finger went up or moved on, so it counts for no more than
+/// [`Dwell::FRAME`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Dwell {
+    /// Up to the last frame.
+    held: f64,
+    /// When that was, or when it began.
+    seen: f64,
+}
+
+impl Dwell {
+    /// The most seconds one frame counts for.
+    pub const FRAME: f64 = 1.0 / 15.0;
+
+    /// One that begins at a time.
+    pub fn new(time: f64) -> Dwell {
+        Dwell {
+            held: 0.0,
+            seen: time,
+        }
+    }
+
+    /// A frame at `now` sees it still going on. Called once a frame, after
+    /// the input that came before the frame.
+    pub fn pass(&mut self, now: f64) {
+        self.held = self.at(now);
+        self.seen = self.seen.max(now);
+    }
+
+    /// The seconds it has gone on for at a time after the last frame.
+    pub fn at(&self, time: f64) -> f64 {
+        self.held + (time - self.seen).clamp(0.0, Dwell::FRAME)
+    }
+
+    /// The seconds the frames have seen of it.
+    pub fn seconds(&self) -> f64 {
+        self.held
+    }
+
+    /// From nothing again: what was held has gone elsewhere.
+    pub fn again(&mut self) {
+        self.held = 0.0;
+    }
+}
+
 /// Tunables for the recognizer, in pixels and seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GestureConfig {
@@ -19,9 +70,6 @@ pub struct GestureConfig {
     pub tap_time: f64,
     /// A still contact held this long opens the marking menu.
     pub long_press_time: f64,
-    /// The most of that one frame counts for. A frame that hung for longer
-    /// says nothing of what the hand did meanwhile.
-    pub hold_step: f64,
     /// Touch slop is larger: fingers wobble more than pen tips.
     pub touch_slop_scale: f32,
     /// A second finger this soon after a finger's drag began can take the
@@ -38,7 +86,6 @@ impl Default for GestureConfig {
             tap_slop: 6.0,
             tap_time: 0.3,
             long_press_time: 0.45,
-            hold_step: 0.05,
             touch_slop_scale: 2.0,
             take_back_time: 0.25,
             rest_slop: 3.0,
@@ -213,16 +260,18 @@ struct Contact {
     modifiers: Modifiers,
     buttons: Buttons,
     dragging: bool,
-    /// When the drag began.
-    begun: f64,
+    /// Since the drag began.
+    drawn: Dwell,
     menu: bool,
     /// A tool has it: it is no finger of a pinch and holds no menu open.
     claimed: bool,
     /// Draws since it came down ([`GestureRecognizer::draw`]) and has not
     /// gone far yet: where it last rested.
     resting: Option<Vec2>,
-    /// How long it has been held, by the frames that saw it so.
-    held: f64,
+    /// Since it came down.
+    down_for: Dwell,
+    /// Since it came to rest where it is.
+    rests: Dwell,
 }
 
 impl Contact {
@@ -244,8 +293,6 @@ pub struct GestureRecognizer {
     max_touch_fingers: u32,
     touch_moved: bool,
     takes_back: bool,
-    /// When [`GestureRecognizer::tick`] was last called.
-    ticked: f64,
 }
 
 fn key(sample: &PointerSample) -> (u8, u32) {
@@ -311,11 +358,12 @@ impl GestureRecognizer {
                 modifiers: sample.modifiers,
                 buttons: sample.buttons,
                 dragging: false,
-                begun: 0.0,
+                drawn: Dwell::default(),
                 menu: false,
                 claimed: true,
                 resting: None,
-                held: 0.0,
+                down_for: Dwell::new(sample.time),
+                rests: Dwell::new(sample.time),
             },
         );
         out.push(Gesture::Press {
@@ -341,7 +389,7 @@ impl GestureRecognizer {
             return out;
         }
         contact.dragging = true;
-        contact.begun = sample.time;
+        contact.drawn = Dwell::new(sample.time);
         contact.resting = Some(sample.position);
         out.push(Gesture::DragBegin {
             device: contact.device,
@@ -399,7 +447,7 @@ impl GestureRecognizer {
                             // that was meant.
                             let rested = contact.resting.take().is_some();
                             let early = self.takes_back
-                                && sample.time - contact.begun <= self.config.take_back_time;
+                                && contact.drawn.at(sample.time) <= self.config.take_back_time;
                             out.push(match alone {
                                 true if rested || early => Gesture::Cancel,
                                 false if rested => Gesture::DragLost { device, point },
@@ -422,11 +470,12 @@ impl GestureRecognizer {
                         modifiers: sample.modifiers,
                         buttons: sample.buttons,
                         dragging: false,
-                        begun: 0.0,
+                        drawn: Dwell::default(),
                         menu,
                         claimed: false,
                         resting: None,
-                        held: 0.0,
+                        down_for: Dwell::new(sample.time),
+                        rests: Dwell::new(sample.time),
                     },
                 );
                 if sample.device == PointerDevice::Touch {
@@ -536,12 +585,12 @@ impl GestureRecognizer {
                 self.touch_moved |= contact.device == PointerDevice::Touch;
             } else if point.position.distance(at) > self.config.rest_slop {
                 contact.resting = Some(point.position);
-                contact.held = 0.0;
+                contact.rests.again();
             }
         }
         if !contact.dragging && far {
             contact.dragging = true;
-            contact.begun = sample.time;
+            contact.drawn = Dwell::new(sample.time);
             if contact.device == PointerDevice::Touch {
                 self.touch_moved = true;
             }
@@ -605,7 +654,7 @@ impl GestureRecognizer {
                 device: contact.device,
                 point,
             });
-        } else if point.time - contact.down.time <= self.config.tap_time {
+        } else if contact.down_for.at(point.time) <= self.config.tap_time {
             out.push(Gesture::Tap {
                 device: contact.device,
                 position: point.position,
@@ -621,18 +670,21 @@ impl GestureRecognizer {
     /// it drags it.
     pub fn tick(&mut self, now: f64, opens: impl Fn(Vec2) -> bool) -> Vec<Gesture> {
         let mut out = Vec::new();
-        let ticked = std::mem::replace(&mut self.ticked, now);
         let single_touch = self.touches().len() <= 1;
         let drags = self.contacts.values().filter(|c| c.dragging || c.menu);
         let alone = drags.count() <= 1;
         for contact in self.contacts.values_mut() {
-            // Where the app hung, the hand may have moved on long ago.
-            let since = now - ticked.max(contact.down.time);
-            contact.held += since.clamp(0.0, self.config.hold_step);
+            for dwell in [
+                &mut contact.down_for,
+                &mut contact.rests,
+                &mut contact.drawn,
+            ] {
+                dwell.pass(now);
+            }
             if contact.resting.is_some() {
                 if contact.device == PointerDevice::Touch
                     && single_touch
-                    && contact.held >= self.config.long_press_time
+                    && contact.rests.seconds() >= self.config.long_press_time
                     && opens(contact.last.position)
                 {
                     contact.resting = None;
@@ -656,7 +708,7 @@ impl GestureRecognizer {
                 && !contact.menu
                 && !contact.claimed
                 && !contact.dragging
-                && contact.held >= self.config.long_press_time
+                && contact.rests.seconds() >= self.config.long_press_time
                 && opens(contact.last.position)
             {
                 contact.menu = true;
@@ -1086,6 +1138,43 @@ mod tests {
                 );
                 assert!(frames(&mut rec, 3.0, 4.0).is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn a_tap_is_one_and_a_pinch_takes_back_over_a_frame_that_hangs() {
+        let at = |phase, contact, time| {
+            PointerSample::new(PointerDevice::Touch, phase, contact, time, 10.0, 10.0)
+        };
+        for hangs in [true, false] {
+            let end = 1.02;
+            let mut rec = GestureRecognizer::default();
+            let wait = |rec: &mut GestureRecognizer| {
+                let out = match hangs {
+                    true => [0.01, 0.01, 1.01]
+                        .map(|now| rec.tick(now, |_| false))
+                        .concat(),
+                    false => (1..=61)
+                        .flat_map(|n| rec.tick(f64::from(n) / 60.0, |_| false))
+                        .collect(),
+                };
+                assert!(out.is_empty(), "{out:?}");
+            };
+            rec.feed(&at(PointerPhase::Down, 1, 0.0));
+            wait(&mut rec);
+            let up = rec.feed(&at(PointerPhase::Up, 1, end));
+            assert_eq!(up.len(), usize::from(hangs), "{up:?}");
+            assert!(up.iter().all(|g| matches!(g, Gesture::Tap { .. })));
+            // The second finger of a pinch, which came at once.
+            let mut rec = GestureRecognizer::default();
+            rec.takes_back(true);
+            rec.feed(&at(PointerPhase::Down, 1, 0.0));
+            let on =
+                PointerSample::new(PointerDevice::Touch, PointerPhase::Move, 1, 0.0, 60.0, 10.0);
+            rec.feed(&on);
+            wait(&mut rec);
+            let pinch = rec.feed(&at(PointerPhase::Down, 2, end));
+            assert_eq!(pinch.contains(&Gesture::Cancel), hangs, "{pinch:?}");
         }
     }
 
@@ -1599,6 +1688,11 @@ mod tests {
             let drawn = rec.feed(&of(device, PointerPhase::Move, 1, 1.0, 50.0));
             assert!(matches!(drawn[0], Gesture::DragBegin { .. }));
             rec.takes_back(takes_back);
+            let mut now = 1.0;
+            while now < at {
+                rec.tick(now, |_| false);
+                now += 1.0 / 60.0;
+            }
             let out = rec.feed(&of(Touch, PointerPhase::Down, 2, at, 150.0));
             (rec, out)
         };

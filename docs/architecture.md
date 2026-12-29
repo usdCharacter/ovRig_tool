@@ -1745,9 +1745,16 @@ scene for anything.
   after the answer: turning off and deleting are said in one frame and shown on
   the mesh in the one after (`Scene::shapes_off`), and an undo or a redo is
   named as it is asked for (`Session::turning`), with the mesh as it stood
-  there if it was seen there (`recall.rs`). While a rig compiles, strokes
-  that have landed stay in front of the pose from before them, and a shape just
+  there if it was seen there (`recall.rs`): a shape's points, or a skin's
+  weights and the points they pose (`ViewState::points`). Of a step only the
+  points it changed are kept, 32 steps and 16 MB each of weights and of points
+  at most; what is not kept is shown when the stage has it. While a rig
+  compiles, strokes that have landed stay in front of the pose from before them, and a shape just
   made or turned on is getting ready rather than too little on to sculpt.
+- What an act that makes shapes takes from the hand is kept with what it puts
+  there (`handed.rs`), so its undo has the one in hand again and a redo the
+  other. A copy is driven by nothing: it is held on, and its original hidden,
+  until it is let go of or something else is taken.
 - A stroke on several shapes gives each the same change, shared so that the
   mesh ends as it was drawn, one that is off here included; those that a
   stroke cannot go into are named. Erase, Smooth shape and Amplify work on
@@ -2025,6 +2032,10 @@ several fingers or a long press, so one hand can hold a button while the other
 draws. Two fingers going to pinch seldom land together. A second one ends what
 the first draws, and a tool can ask that a stroke of its own is taken back
 instead when that comes within a quarter second of it (`Tool::takes_back`).
+Whatever is told by how long a contact is down (a long press, a tap, a held
+row or button, a finger's first quarter second) is told by a
+`ovrig_input::Dwell`: a frame counts for a fifteenth of a second at most, so
+one that hangs makes no hold of a tap or of a slide that had begun.
 A tool that draws keeps the samples it is given until the frame and lays them
 down together, so none of a fast pen's is lost and they cost one pass.
 

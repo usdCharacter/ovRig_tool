@@ -31,6 +31,10 @@ pub(super) struct Making {
     pub(super) said: Option<Said>,
     /// The shape it gives another name, which is another prim.
     pub(super) renames: Option<PathId>,
+    /// What was in hand when it was asked for.
+    before: Option<Last>,
+    /// The shapes it copies.
+    copied: Vec<PathId>,
     /// The shapes, or the skin mover, that it changes.
     pub(super) alters: Vec<PathId>,
     /// It is of a skin.
@@ -220,6 +224,7 @@ impl Studio {
             },
             take,
             label,
+            before: self.in_hand(),
             ..Making::default()
         };
         self.send(ctx, making, edits.into_iter().map(Command::Shape), &wait);
@@ -380,10 +385,22 @@ impl Studio {
                 0 | 1 => shapes.prim.into_iter().collect(),
                 _ => shapes.items.iter().filter_map(|item| item.prim).collect(),
             };
-            let mut new = several;
+            let mut new = several.clone();
             new.retain(|prim| there.iter().any(|s| s.prim == *prim));
+            let undone = new.is_empty() && making.taken_back;
+            // A new name is told of above, and is the same shape.
+            if making.renames.is_none() && (undone || !new.is_empty()) {
+                self.note_handed(Handed {
+                    mesh,
+                    new: several,
+                    before: making.before.clone(),
+                    copied: making.copied.clone(),
+                    undone,
+                });
+            }
             if !new.is_empty() {
                 self.hold_shapes(ctx, mesh, &new);
+                self.hold_copies(ctx, &making.copied);
                 if self.hold.kind.task() != Task::Sculpt {
                     self.hold.take(Kind::Grab);
                 }
@@ -450,6 +467,7 @@ impl Studio {
     /// Shows what an undo or a redo comes to in the frame that it is asked
     /// for, where the mesh was seen at that step.
     pub(super) fn foresee(&mut self, ctx: &mut ToolContext<'_>) {
+        self.foresee_skin(ctx);
         let before = self.before();
         let Some(Work::Sculpt(sculpt)) = self.work.as_mut().filter(|_| !before) else {
             self.recall = Recall::default();
@@ -457,8 +475,8 @@ impl Studio {
         };
         let asked = ctx.session.asked();
         if ctx.session.unsettled() {
-            if let Some(points) = self.recall.ahead(asked) {
-                sculpt.foresee(ctx.session, points);
+            if self.recall.ahead(asked).is_some() {
+                sculpt.foresee(ctx.session, self.recall.values());
             }
             return;
         }
@@ -466,9 +484,45 @@ impl Studio {
         // A hand on a control has the mesh elsewhere, and leaves a step.
         let held = ctx.scene.overriding() && pinned.is_empty();
         let at = (sculpt.mesh, ctx.session.time().to_bits(), pinned);
+        if held {
+            self.recall.doubt();
+        }
         let points = sculpt.as_staged().filter(|_| !held);
         let depth = ctx.session.history.undo_depth();
         self.recall.settled(at, depth, asked, points);
+    }
+
+    /// The same for a skin: its weights, and the mesh as they pose it.
+    fn foresee_skin(&mut self, ctx: &mut ToolContext<'_>) {
+        let Some(Work::Weights(paint)) = &mut self.work else {
+            self.skin_recall = SkinRecall::default();
+            return;
+        };
+        let recall = &mut self.skin_recall;
+        let asked = ctx.session.asked();
+        if ctx.session.unsettled() {
+            if paint.pen.stroking() {
+                return;
+            }
+            if let Some((weights, points)) = recall.ahead(asked) {
+                let table = (recall.table.wide(), recall.table.values());
+                paint.foresee(ctx, table, &weights);
+                paint.pose(ctx.session, recall.posed.values(), &points);
+            }
+            return;
+        }
+        let rest = (
+            asked,
+            ctx.session.history.undo_depth(),
+            ctx.scene.authored(),
+            ctx.session.structure_epoch,
+            ctx.session.time().to_bits(),
+            ctx.scene.overriding(),
+        );
+        let points = ctx.view.points.get(&paint.mesh).map(|p| p.as_slice());
+        let table = |least| paint.as_staged(least);
+        let of = (paint.mover, paint.mesh);
+        recall.settled(of, rest, ctx.scene.compiling(), table, points);
     }
 
     /// Takes back what the notice says was done.
@@ -661,6 +715,9 @@ impl Studio {
                     vec![ShapeEdit::Duplicate { shapes }],
                     Some(mesh),
                 );
+                if let Some(making) = &mut self.making {
+                    making.copied = hand.iter().map(|of| of.shape.prim).collect();
+                }
             }
             "copy" => {
                 let deltas = |(sample, name): &(PathId, String)| {

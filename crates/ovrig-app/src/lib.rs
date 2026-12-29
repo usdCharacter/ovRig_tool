@@ -1732,7 +1732,7 @@ impl App {
             .viewport
             .shown_points()
             .iter()
-            .map(|(id, points)| (*id, points.clone()))
+            .map(|(id, points)| (*id, points.to_vec()))
             .collect();
         meshes.sort_by_key(|(id, _)| id.0);
         meshes
@@ -2539,6 +2539,7 @@ impl App {
         let viewport = &self.viewport;
         let held = self.recognizer.tick(now, |at| !viewport.claimed_at(at));
         self.route(held)?;
+        self.see_panels(now);
         self.session.advance(dt);
         self.timeline.observe(now, &self.session);
         // The scene leaves at the end of a frame that was drawn with what

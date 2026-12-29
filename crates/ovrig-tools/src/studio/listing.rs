@@ -67,11 +67,13 @@ pub(super) struct Listing {
     /// The points under the brush where the hand last was.
     near: Vec<u32>,
     near_stamp: u64,
-    marks: u64,
+    pub(super) marks: u64,
     /// The groups, folded or not.
     folds: Vec<(u64, bool)>,
     /// Shapes that are held off only to look, and what holds their weight.
     pub(super) hidden: Vec<(PathId, PathId)>,
+    /// The scene does not hold those yet: the rows stay for that long.
+    pub(super) unpinned: bool,
     /// The row last taken, that a range goes from.
     anchor: Option<u64>,
     /// How long making the rows last took, in milliseconds.
@@ -115,6 +117,11 @@ impl Listing {
             self.near = points;
             self.near_stamp += 1;
         }
+    }
+
+    /// Weights are held at others than before: which are on is read again.
+    pub(super) fn repinned(&mut self) {
+        (self.fired, self.weighed) = (None, None);
     }
 
     /// Whether a shape is held off.
@@ -252,7 +259,11 @@ impl Listing {
                 let mut on = fired;
                 on.retain(|on| on.weight > 0.004 || self.hides(on.shape));
                 on.sort_by(|a, b| b.offset.total_cmp(&a.offset));
-                Some(on.iter().filter_map(|on| named(on.shape)).collect())
+                // One held off moves nothing, and is here to be shown again.
+                let off = self.hidden.iter().map(|(prim, _)| *prim);
+                let off = off.filter(|prim| on.iter().all(|on| on.shape != *prim));
+                let all = on.iter().map(|on| on.shape).chain(off);
+                Some(all.filter_map(named).collect())
             }
             CHOSEN => Some(sculpt.prims().into_iter().filter_map(named).collect()),
             ALL if self.find.is_none() => None,
@@ -430,7 +441,7 @@ impl Studio {
         };
         let sweeps = self.card.sweeps();
         // An edit has the scene: what shapes there are is read after it.
-        let away = !joints && ctx.session.landing;
+        let away = !joints && (ctx.session.landing || listing.unpinned);
         if listing.made.as_ref() == Some(&now) && (listing.settled || sweeps || away) {
             if !joints && !away {
                 self.weigh_rows(ctx);
