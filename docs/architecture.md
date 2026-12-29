@@ -832,7 +832,7 @@ curve stops the rig from evaluating, so it is not offered.
 ## File
 
 Open, Save and Save as are the File tool (`ovrig-tools/src/file.rs`), on
-the three rigging workspaces and not on Animate or the workspace ring. Save
+every workspace's menu and not on the workspace ring. Save
 labels itself with what is unsaved ("Save anim.usda", "Save 3 layers"),
 and the Edits badge has an `unsaved` row while anything is.
 

@@ -24,20 +24,15 @@ scratch $SHOTS
 
 wait 10
 
-# Animate has no File, so no Live session: the command does nothing there.
-command file.live
-wait 3
-expect tool file storage=off panel=closed live=closed client=off
-
 workspace rig.rig
 until tool file storage=ovstorage doc=simple_rig_anim.usd dirty=0
 
 menu 0.15 0.5
 wait 3
 expect tool menu title=Scene wedges=inspect,gizmo,file,playback,workspace
-click 0.1757 0.5704
+tap menu wedge:file
 wait 3
-click 0.1121 0.4565
+tap menu wedge:file.live
 wait 3
 expect tool menu closed
 require tool file live=open client=ovlive conn=off joined=none token=no
