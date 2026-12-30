@@ -312,12 +312,6 @@ struct Loan {
     cover: Option<Cover>,
     /// A question of theirs is out and not answered yet: no other is put.
     asking: bool,
-    /// A frame was drawn since the drag ended: what it asked and was not
-    /// told is with the stand-in now ([`Left::asked`]).
-    drawn: bool,
-    /// That frame's questions were answered, or given up on: no frame is
-    /// kept back for them from here.
-    told: bool,
     /// What the scene refused there, to be said when it is back.
     failed: Vec<String>,
     /// That thread panicked, and why. It caught it and gave the scene
@@ -488,6 +482,10 @@ pub struct CommitLog {
     /// a step needed the scene. A release that lands where the scene is,
     /// is none of them.
     pub called_home: u64,
+    /// Frames after a lent drag's release that were not put on screen
+    /// because the scene had not said yet where things are in the new
+    /// pose: the frame before stood for each.
+    pub kept_back: u64,
 }
 
 /// The end of a drag for a camera that is turned: it stays where it is, also
@@ -1433,31 +1431,27 @@ impl App {
                     panic!("asked to, after the release");
                 }
                 // What a frame asks once the drag has ended, it did not ask
-                // during it: the first such frame is waited for, not long, and
-                // told what the scene says in the last pose. It is not put on
-                // screen without ([`App::still`]).
-                let until = std::time::Instant::now() + std::time::Duration::from_millis(50);
-                let drawn = || home.loan.lock().map_or(true, |loan| loan.drawn);
-                while !drawn() && std::time::Instant::now() < until && !home.calls() {
-                    std::thread::sleep(std::time::Duration::from_micros(200));
-                }
+                // during it. One that has asked already is told what the
+                // scene says in the last pose; nothing waits for one that
+                // has not, as the commits would land that much later and a
+                // press right after the release wait for them. A frame
+                // that is not told is not put on screen ([`App::still`]).
                 let asked =
                     (home.left.lock()).map_or(Vec::new(), |mut l| std::mem::take(&mut l.asked));
-                if !asked.is_empty() {
+                if !asked.is_empty() && !home.calls() {
+                    let began = std::time::Instant::now();
                     let memo = Memo::default();
                     asked.iter().for_each(|ask| ask.answer(&mut *scene, &memo));
                     if let Ok(mut left) = home.left.lock() {
                         left.answers.get_or_insert_with(Memo::default).absorb(memo);
                     }
-                }
-                // The lock on what is left before that on the loan, as the
-                // frame that waits takes them one after the other and never
-                // both.
-                if let Ok(mut left) = home.left.lock() {
-                    left.answering = false;
-                }
-                if let Ok(mut loan) = home.loan.lock() {
-                    loan.told = true;
+                    if pose_log() {
+                        let took = began.elapsed().as_secs_f64() * 1e3;
+                        let count = asked.len();
+                        eprintln!(
+                            "ovrig: the lent scene answered {count} questions in {took:.2} ms"
+                        );
+                    }
                 }
                 // Taken only now, with nothing between this and their
                 // landing.
@@ -1612,8 +1606,6 @@ impl App {
         self.session.underway = leaves.collect();
         if let Ok(mut loan) = flying.loan.lock() {
             loan.after = Some(commits);
-            loan.drawn = false;
-            loan.told = false;
         }
         if let Ok(mut left) = flying.left.lock() {
             left.answering = true;
@@ -4399,23 +4391,31 @@ impl App {
         }
         self.viewport.clock = now;
         self.session.undocked.docked.clear();
+        // What this frame asks of a scene whose drag has ended, and is not
+        // told: only its own questions count.
+        let released = self.flight.as_ref().filter(|f| f.released);
+        if let Some(mut left) = released.and_then(|f| f.left.lock().ok()) {
+            left.asked.clear();
+        }
         let drawn = self
             .host
             .draw(&mut self.session, self.scene.as_mut(), &mut self.viewport);
         // Values a tool put up as it drew are a drag's too.
         self.number_left();
         self.pass_cover();
-        // The first frames after a drag that ended while lent ask what the
-        // drag's frames did not. The thread that has the scene answers;
-        // until it has, the frame before stands, as it does while a scene
-        // comes home.
+        // The frames after a drag that ended while lent ask what the
+        // drag's frames did not: where the handles are in the pose it left.
+        // The thread that has the scene tells what it was asked before the
+        // commits land; a frame with a question still open is not put on
+        // screen, and the one before stands, with the handles where the
+        // hand left them, until the scene is home.
         if let Some(flying) = self.flight.as_ref().filter(|f| f.released) {
-            let told = flying.loan.lock().map_or(true, |mut loan| {
-                loan.drawn = true;
-                loan.told
-            });
-            let asks = || flying.left.lock().is_ok_and(|left| !left.asked.is_empty());
-            if drawn.is_ok() && !told && asks() {
+            let open = flying.left.lock().is_ok_and(|left| !left.asked.is_empty());
+            if drawn.is_ok() && open {
+                self.commits.kept_back += 1;
+                if pose_log() {
+                    eprintln!("ovrig: a frame after the release is kept back");
+                }
                 return self.viewport.hold();
             }
         }
