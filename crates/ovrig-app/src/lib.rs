@@ -6376,6 +6376,8 @@ mod tests {
             app.frame(app.clock + 0.016, 0.016).unwrap();
             app.wait_for_commits().unwrap();
         }
+        // What those landed may have had the mesh opened anew, on a thread.
+        until_ready(&mut app);
         for _ in 0..strokes {
             stroke(&mut app, true);
         }
