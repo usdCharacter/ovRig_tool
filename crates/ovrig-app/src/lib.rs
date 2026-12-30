@@ -5623,7 +5623,7 @@ mod tests {
         fn fetch_pick(
             &mut self,
             ticket: ovrig_render::PickTicket,
-        ) -> Result<Vec<ovrig_types::PickHit>> {
+        ) -> Result<Vec<ovrig_render::PickHit>> {
             self.0.fetch_pick(ticket)
         }
         fn frame(&mut self) -> Result<()> {
