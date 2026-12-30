@@ -450,6 +450,8 @@ pub struct GraphEditor {
     // left for the scene: once it has landed they are selected.
     reselect: Option<(Reselect, u64)>,
     drag: Option<Drag>,
+    // The contact whose drag that is: no other moves or ends it.
+    device: Option<ovrig_types::PointerDevice>,
     note: Option<String>,
     // A handle drag turns the handle only, and leaves its length alone.
     fixed_length: bool,
@@ -2470,6 +2472,23 @@ impl Tool for GraphEditor {
             return Ok(false);
         }
         let (pane, plot) = self.layout(ctx.view.rect);
+        // A drag in hand is its contact's. Another one, a finger or the
+        // palm beside the pen, neither moves nor ends it, and a drag it
+        // begins in the pane begins nothing: it would take the place of
+        // the one in hand, whose edit would be lost.
+        if let Some(held) = self.device.filter(|_| self.drag.is_some()) {
+            match gesture {
+                Gesture::DragBegin { device, point, .. } if *device != held => {
+                    return Ok(pane.contains(point.position));
+                }
+                Gesture::Drag { device, .. } | Gesture::DragEnd { device, .. }
+                    if *device != held =>
+                {
+                    return Ok(false);
+                }
+                _ => {}
+            }
+        }
         // Nothing but this drag changes the curves while it lasts, so the
         // scene is not asked for them again on every move of the pen.
         let moving = self.drag.is_some() && matches!(gesture, Gesture::Drag { .. });
@@ -2603,6 +2622,7 @@ impl Tool for GraphEditor {
                         mode: picker::select_mode(*device, *modifiers),
                     }
                 });
+                self.device = Some(*device);
                 Ok(true)
             }
             Gesture::Drag { point, .. } | Gesture::DragEnd { point, .. } => {

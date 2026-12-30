@@ -607,6 +607,8 @@ pub struct OnionSkinTool {
     handles: Vec<Shown>,
     drag: Option<Drag>,
     tangent: Option<TangentDrag>,
+    // The contact whose drag that is: no other moves or ends it.
+    device: Option<ovrig_types::PointerDevice>,
     // The selection the knot in `Session::edit_frame` was picked on.
     picked_on: Vec<PathId>,
     // The picked knot's frame as last drawn, for `describe`.
@@ -640,6 +642,13 @@ impl OnionSkinTool {
             .filter(|(distance, _)| *distance <= REACH)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, d)| *d)
+    }
+
+    /// Whether a drag is in hand and `device` is not the contact that
+    /// began it.
+    fn others(&self, device: ovrig_types::PointerDevice) -> bool {
+        let in_hand = self.drag.is_some() || self.tangent.is_some();
+        in_hand && self.device.is_some_and(|held| held != device)
     }
 
     fn nearest_handle(&self, position: Vec2) -> Option<Shown> {
@@ -1281,11 +1290,29 @@ impl Tool for OnionSkinTool {
             // The gizmo's handle over a dot or a tangent's end is what the
             // drag is for.
             Gesture::DragBegin { .. } if ctx.session.over_handle => Ok(false),
+            // A drag in hand is its contact's. Another one, a finger or the
+            // palm beside the pen, neither moves nor ends it, and a drag it
+            // begins on a dot or a handle begins nothing: it would take the
+            // place of the one in hand, whose edit would be lost.
             Gesture::DragBegin {
+                device,
+                point,
+                buttons,
+                ..
+            } if buttons.primary && self.others(*device) => {
+                Ok(self.nearest_handle(point.position).is_some()
+                    || self.nearest(point.position).is_some())
+            }
+            Gesture::Drag { device, .. } | Gesture::DragEnd { device, .. }
+                if self.others(*device) =>
+            {
+                Ok(false)
+            }
+            Gesture::DragBegin {
+                device,
                 point,
                 buttons,
                 modifiers,
-                ..
             } if buttons.primary => {
                 if let Some(shown) = self.nearest_handle(point.position) {
                     self.begin_tangent(
@@ -1295,12 +1322,14 @@ impl Tool for OnionSkinTool {
                         modifiers.shift,
                         !modifiers.ctrl,
                     );
+                    self.device = Some(*device);
                     return Ok(true);
                 }
                 let Some(dot) = self.nearest(point.position) else {
                     return Ok(false);
                 };
                 self.begin(ctx, dot, point.position)?;
+                self.device = Some(*device);
                 Ok(true)
             }
             Gesture::Drag { point, .. } if self.tangent.is_some() => {
