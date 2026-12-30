@@ -1156,7 +1156,7 @@ def Xform "Shot" (
                 TokenKind::Number
             ]
         );
-        let mut leaves = |line, state| lex_line(line, state, false, &mut Vec::new());
+        let leaves = |line, state| lex_line(line, state, false, &mut Vec::new());
         let (normal, comment) = (LineState::Normal, LineState::BlockComment);
         assert_eq!(leaves("a /* open", normal), comment);
         assert_eq!(leaves("closed */ def", comment), normal);
