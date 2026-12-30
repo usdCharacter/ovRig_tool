@@ -467,8 +467,11 @@ has a mesh in hand (`Tool::brushes`).
 
 ### Strokes that stay in the hand
 
-A stroke on a shape in Shape Studio is no commit. It stays with the mesh in
-hand, in the session's run (`Session::stroke`, `ovrig-core/src/run.rs`), and
+A stroke in Shape Studio on a shape, or on the own points of a mesh that the
+rig leaves as it is, is no commit. (Where the rig deforms the mesh, its own
+points go to the stage at pen up: only the rig can tell what they come to, and
+the next stroke begins on that.) It stays with the mesh in hand, in the
+session's run (`Session::stroke`, `ovrig-core/src/run.rs`), and
 its undo and redo move the points in the hand and nothing else. The history
 has its label at once.
 
@@ -498,8 +501,11 @@ written without it, and so they are when a refusal only shows at the write.
 A Save then says what it is without. When a run is refused for something that
 is no stroke's fault, such as a locked layer, all of it is kept and Save stops.
 
-Painted weights, a mesh's own points, and the brushes that work on the offsets
-of several shapes at once still commit at the end of each stroke.
+Strokes on points are not asked about ahead: they are written as they are.
+Painted weights still commit at the end of each stroke, because the rig takes
+no weights but the stage's and the character would not follow the brush. So do
+the brushes that work on the offsets of several shapes at once, and the brush
+of the property editor.
 
 `ovrig-app/src/tests/walk.rs` does random work twice, once with the strokes in
 the hand and once with each written at pen up, and the two stages must agree.

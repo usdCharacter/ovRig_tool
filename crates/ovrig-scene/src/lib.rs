@@ -5454,7 +5454,16 @@ impl Scene for NullScene {
         if !self.is_demo_mesh(mesh) {
             return Vec::new();
         }
-        (0..DEMO_POINTS).map(|i| [i as f32, 0.0, 0.0]).collect()
+        let path = self.path_text(mesh).unwrap_or_default();
+        let own = self.ids.get(&format!("{path}.points")).copied();
+        let own = own.and_then(|points| self.numbers(points));
+        match own {
+            Some(own) if own.len() == DEMO_POINTS * 3 => {
+                let own = own.as_chunks::<3>().0.iter();
+                own.map(|at| at.map(|v| v as f32)).collect()
+            }
+            _ => (0..DEMO_POINTS).map(|i| [i as f32, 0.0, 0.0]).collect(),
+        }
     }
 
     fn mesh_materials(&mut self, mesh: PathId) -> MeshMaterials {

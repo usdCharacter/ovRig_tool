@@ -1165,8 +1165,9 @@ impl App {
         if let Some(kept) = run.filter(|_| whole) {
             // What is to have everything would be without them.
             let why = format!(
-                "strokes on {} could not be written: {}",
-                kept.name, kept.why
+                "Strokes on {} could not be written: {}",
+                kept.name,
+                kept.reason()
             );
             self.session.stage.answer(ask, Err(why));
             return Ok(());
@@ -4830,7 +4831,8 @@ mod tests {
             // What the stroke came to, held until it lands.
             app.lag = std::time::Duration::from_millis(20);
             let mut now = shown(&app);
-            while app.session.history.undo_depth() == 0 {
+            while app.session.history.undo_depth() == 0 || app.session.unwritten() > 0 {
+                app.session.write_run();
                 now = shown(&app).or(now);
                 let said = app.host.describe("studio");
                 assert!(began.elapsed().as_secs() < 10, "it never landed: {said:?}");

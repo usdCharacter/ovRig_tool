@@ -10,7 +10,7 @@
 //! The brushes are the engine's ([`ovrig_scene::Sculpt`]). What a stroke
 //! moves is held ahead of the stage in [`ovrig_core::LivePoints`], of which
 //! the viewport sends on what moved, and a finished stroke is one
-//! [`Command::Sculpt`] written away from the thread that draws. A mesh a rig
+//! `Command::Sculpt` written away from the thread that draws. A mesh a rig
 //! moves is sculpted where it is seen and written where it is authored.
 
 use super::handed::Copies;
@@ -18,11 +18,12 @@ use super::paint::{Began, Ended};
 use super::pen::Pen;
 use super::points::Points;
 use super::seen_now;
-use crate::mesh_in_hand::HandState;
+use crate::mesh_in_hand::{HandState, Trials};
 use crate::ToolContext;
 use ovrig_core::{Command, LivePoints, Session, Transaction};
 use ovrig_overlay::studio::strip::weight_said;
 use ovrig_types::math::{self, Vec3};
+use ovrig_types::SculptStroke;
 use ovrig_types::{
     Brush, Matrix4, PathId, Result, SculptResult, SculptTarget, Shape, ShapeSample, Vec2, IDENTITY,
 };
@@ -102,7 +103,7 @@ pub struct Sculpt {
     measuring: Option<JoinHandle<()>>,
     /// What asks whether the stage will take a stroke, off this thread, and
     /// the stroke's number.
-    trying: Option<(u64, JoinHandle<Result<()>>)>,
+    trying: Trials,
     /// A rig is being compiled: the pose is from before what has landed.
     compiling: bool,
     stamp: u64,
@@ -154,7 +155,7 @@ impl Sculpt {
             stretched: 1.0,
             stretched_on: Arc::default(),
             measuring: None,
-            trying: None,
+            trying: Trials::default(),
             compiling: false,
             seen: None,
             looked: None,
@@ -341,7 +342,7 @@ impl Sculpt {
         self.compiling = ctx.scene.compiling();
         // Whatever is on its way to the stage, the worker may be done.
         self.pen.hand.ready();
-        self.try_strokes(ctx.session);
+        self.trying.go_on(&mut self.pen.hand, ctx.session);
         self.turn_strokes(ctx.session);
         if self.pen.hand.posed() {
             // They were made in the pose before.
@@ -385,7 +386,8 @@ impl Sculpt {
         } else if self.of.is_none() || stands || at_once {
             let target = self.target(ctx.session);
             let run = ctx.session.run().map(|run| run.target());
-            if run.is_some_and(|run| Some(run) != target.as_ref()) {
+            let same = |run: &SculptTarget| target.as_ref().is_some_and(|its| its.same(run));
+            if run.is_some_and(|run| !same(run)) {
                 ctx.session.write_run();
             }
             self.pen.hand.sync(ctx.scene, ctx.session);
@@ -542,33 +544,6 @@ impl Sculpt {
         Ok(())
     }
 
-    /// Asks of each stroke in the hand whether the stage will take it, one
-    /// after the other. One it will not take is told of and off the mesh in
-    /// the frame after the answer.
-    fn try_strokes(&mut self, session: &mut Session) {
-        if self.pen.stroking() {
-            return; // what it began on stays under it
-        }
-        if let Some((number, asked)) = self.trying.take_if(|(_, asked)| asked.is_finished()) {
-            // Without an answer it is the write that says.
-            let answer = asked.join().unwrap_or(Ok(()));
-            session.tried(number, answer.map_err(|error| error.message));
-        }
-        if self.trying.is_some() || session.landing {
-            return;
-        }
-        let Some(next) = session.untried() else {
-            return;
-        };
-        let mesh = self.pen.hand.ready();
-        let Some(work) = mesh.and_then(|mesh| mesh.trial(&next.stroke, next.n)) else {
-            return;
-        };
-        let thread = std::thread::Builder::new().name("ovrig-try".into());
-        // With no thread to be had it is tried again.
-        self.trying = thread.spawn(work).ok().map(|asked| (next.number, asked));
-    }
-
     /// Takes back or puts back in the hand the strokes that an undo or a
     /// redo was asked of.
     fn turn_strokes(&mut self, session: &mut Session) {
@@ -587,9 +562,9 @@ impl Sculpt {
         }
     }
 
-    /// Ends the stroke, which is one step. One on a shape stays in the hand
-    /// ([`Session::stroke`]), any other goes to the stage. The session goes on
-    /// showing it until the stage does.
+    /// Ends the stroke, which is one step and stays in the hand
+    /// ([`Session::stroke`]). The session goes on showing it until the stage
+    /// does.
     pub fn end(&mut self, session: &mut Session, did: &str) -> Result<Ended> {
         self.lay(session)?;
         if !self.pen.lift() {
@@ -606,13 +581,22 @@ impl Sculpt {
             return Ok(Ended::Same);
         }
         let label = format!("{did} {}", self.called());
-        if self.of.is_some() {
-            session.stroke(label, &self.called(), stroke);
-        } else {
-            let commands = vec![Command::Sculpt(stroke.into())];
+        if self.rig_has_the_say(&stroke) {
+            let commands = vec![Command::Sculpt(Arc::new(stroke))];
             session.commit(Transaction { label, commands }, false);
+        } else {
+            session.stroke(label, &self.called(), stroke);
         }
         Ok(Ended::Sent)
+    }
+
+    /// Whether it is only the rig that can tell what a stroke comes to. One
+    /// on the own points of a mesh that the rig deforms goes back to where
+    /// they are at rest about right, and the next is to begin on what the rig
+    /// makes of that, not on what was drawn.
+    fn rig_has_the_say(&self, stroke: &SculptStroke) -> bool {
+        matches!(stroke.target, SculptTarget::Points { .. })
+            && self.pen.hand.get().is_some_and(|mesh| mesh.info().deformed)
     }
 
     /// Drops the stroke: every point goes back. Returns whether there was

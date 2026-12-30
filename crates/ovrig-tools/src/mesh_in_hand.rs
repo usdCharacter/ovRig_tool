@@ -17,6 +17,7 @@ use ovrig_types::{
     SculptStroke, SculptTarget, Status, Vec2,
 };
 use ovrig_viewport::ViewState;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// How long a frame lays samples for. A dab of 5,000 points along a surface
@@ -70,15 +71,8 @@ pub struct MeshInHand {
     clock: f64,
 }
 
-/// Whether two targets are one. The default time is no number, which is not
-/// equal to itself.
 fn same(a: &SculptTarget, b: &SculptTarget) -> bool {
-    match (a, b) {
-        (SculptTarget::Points { mesh: m, time: t }, SculptTarget::Points { mesh, time }) => {
-            m == mesh && t.to_bits() == time.to_bits()
-        }
-        _ => a == b,
-    }
+    a.same(b)
 }
 
 impl MeshInHand {
@@ -431,6 +425,9 @@ impl MeshInHand {
             true => (&stroke.after, &stroke.before),
             false => (&stroke.before, &stroke.after),
         };
+        // A mesh's own points go by where they are at rest, and what is shown
+        // may be the rig's. They are turned back in order, so they are there.
+        let shown = matches!(stroke.target, SculptTarget::Shape { .. });
         let mesh = self.now()?;
         let now = mesh.values();
         let mut places = Vec::with_capacity(to.len());
@@ -439,7 +436,9 @@ impl MeshInHand {
             for k in 0..3 {
                 let (from, to) = (from[3 * n + k], to[3 * n + k]);
                 places.push(match is.map(|is| is[k]) {
-                    Some(is) if is != from => f64::from(is) + f64::from(to) - f64::from(from),
+                    Some(is) if shown && is != from => {
+                        f64::from(is) + f64::from(to) - f64::from(from)
+                    }
                     _ => f64::from(to),
                 });
             }
@@ -457,6 +456,44 @@ impl MeshInHand {
             return None;
         }
         self.now().ok()?.cancel().ok()
+    }
+}
+
+/// Asks of each stroke in the hand whether the stage will take it, one after
+/// the other and away from the thread that draws.
+#[derive(Debug, Default)]
+pub struct Trials(Option<(u64, JoinHandle<Result<()>>)>);
+
+impl Trials {
+    /// Notes the answer that has come and asks about the next, in every frame
+    /// without a stroke under way: what that began on stays under it. One the
+    /// stage will not take is told of and off the mesh in the frame after.
+    pub fn go_on(&mut self, hand: &mut MeshInHand, session: &mut Session) {
+        if hand.stroking {
+            return;
+        }
+        if let Some((number, asked)) = self.0.take_if(|(_, asked)| asked.is_finished()) {
+            // Without an answer it is the write that says.
+            let answer = asked.join().unwrap_or(Ok(()));
+            session.tried(number, answer.map_err(|error| error.message));
+        }
+        if self.0.is_some() || session.landing {
+            return;
+        }
+        let (Some(next), Some(mesh)) = (session.untried(), hand.ready()) else {
+            return;
+        };
+        let Some(work) = mesh.trial(&next.stroke, next.n) else {
+            // A shape may yet be asked about, once its pose is found. Of the
+            // others it is the write that says.
+            if !matches!(next.stroke.target, SculptTarget::Shape { .. }) {
+                session.tried(next.number, Ok(()));
+            }
+            return;
+        };
+        let thread = std::thread::Builder::new().name("ovrig-try".into());
+        // With no thread to be had it is tried again.
+        self.0 = thread.spawn(work).ok().map(|asked| (next.number, asked));
     }
 }
 

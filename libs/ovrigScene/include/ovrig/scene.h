@@ -2745,13 +2745,14 @@ OVRIG_API ovrig_status_t ovrig_sculpt_scaled(ovrig_sculpt_t *sculpt,
 OVRIG_API ovrig_status_t ovrig_edit_sculpt(ovrig_edit_t *edit,
                                            const ovrig_stroke_t *stroke);
 
-/* The edit is a run of strokes on one shape, made one after the other in one
- * pose with nothing written in between: as many ovrig_edit_sculpt ops, and
- * nothing else, as there are labels. The stage gets what they come to
- * together, in one change, and an undo step for each with its label. The last
- * `undone` of them were taken back before any of it was written: the stage is
- * as without them, and they are what ovrig_scene_redo puts back next. The
- * commit takes all of them or none (ovrig_scene_run_refused). */
+/* The edit is a run of strokes on one shape, or on one mesh's own points, made
+ * one after the other in one pose with nothing written in between: as many
+ * ovrig_edit_sculpt ops, and nothing else, as there are labels. The stage gets
+ * what they come to together, in one change, and an undo step for each with its
+ * label. The last `undone` of them were taken back before any of it was
+ * written: the stage is as without them, and they are what ovrig_scene_redo
+ * puts back next. The commit takes all of them or none
+ * (ovrig_scene_run_refused). */
 OVRIG_API ovrig_status_t ovrig_edit_run(ovrig_edit_t *edit,
                                         const ovrig_str_t *labels,
                                         uint32_t count, uint32_t undone);

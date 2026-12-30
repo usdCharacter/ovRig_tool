@@ -233,7 +233,9 @@ fn strokes_on(kept: &ovrig_core::Kept) -> String {
 /// nothing wrong with any of it.
 fn refused_strokes(kept: &[ovrig_core::Kept], goes: &'static str) -> Question {
     let strokes = kept.iter().map(|kept| kept.strokes.len()).sum();
-    let why = kept.iter().map(|k| format!("{}: {}", strokes_on(k), k.why));
+    let why = kept
+        .iter()
+        .map(|k| format!("{}: {}", strokes_on(k), k.reason()));
     let first = match kept.iter().all(|kept| kept.alone) {
         true => "Leave out",
         false => "Try again",
@@ -670,7 +672,7 @@ impl File {
             let why = format!(
                 "Not saved: {} could not be written: {}",
                 strokes_on(kept),
-                kept.why
+                kept.reason()
             );
             return self.fail(ctx.session, &why);
         }
@@ -933,7 +935,7 @@ impl File {
                     ctx.session.saves += 1;
                     let without = match ctx.session.kept.as_slice() {
                         [] => String::new(),
-                        [one] => format!(", without {}: {}", strokes_on(one), one.why),
+                        [one] => format!(", without {}: {}", strokes_on(one), one.reason()),
                         some => format!(", without {} strokes that were refused", some.len()),
                     };
                     let what = count(saved, "layer");
