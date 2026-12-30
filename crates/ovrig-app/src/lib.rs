@@ -3709,6 +3709,30 @@ mod tests {
     }
 
     #[test]
+    fn a_rig_that_does_not_evaluate_is_told_from_a_skin_left_out() {
+        let mut scene = NullScene::new();
+        let mesh = scene.path_id("/Shot/HeroArm").unwrap();
+        let said = |stands| {
+            let bad = BadRig {
+                rig: mesh,
+                stands,
+                fault: RigFault::SkinWeights { mesh, points: 3 },
+                reason: String::new(),
+            };
+            bad_rig_text(&scene, &bad)
+        };
+        let why = "HeroArm: 3 points have invalid skin weights, so";
+        assert_eq!(
+            said(true),
+            format!("{why} the rig can't move until they are fixed")
+        );
+        assert_eq!(
+            said(false),
+            format!("{why} the mesh doesn't follow the rig until they are fixed")
+        );
+    }
+
+    #[test]
     fn a_notice_is_the_reason_without_the_plumbing() {
         assert_eq!(
             notice_text(
