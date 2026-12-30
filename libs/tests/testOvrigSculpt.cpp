@@ -6,6 +6,7 @@
 #include "ovrig/scene.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -2963,6 +2964,108 @@ CheckBeside(const std::string &file)
     ovrig_scene_close(scene);
 }
 
+// Scenes of one file close one after the other on a thread, while another of
+// that file is edited, undone and saved. The last of what closing frees is
+// freed without the lock, so it may touch nothing the layers have. They close
+// as they are, while their rig compiles, with a shape in hand and a stroke
+// tried on it, and while their frames are being made.
+void
+CheckCloses(const std::string &file)
+{
+    ovrig_scene_t *stays = Open(file);
+    if (!stays) {
+        Check(false, "the strip opens to stay");
+        return;
+    }
+    const std::string untouched = LayerText(stays, file);
+    const ovrig_path_id_t turned = Id(stays, "/Asset/Rig/Elbow.avars:rz");
+    std::string layer = file;
+    std::replace(layer.begin(), layer.end(), '\\', '/');
+    const ovrig_str_t saved = Str(layer);
+    double angle = 0;
+    int compiling = 0, inHand = 0, warmed = 0, beside = 0;
+    bool landed = true;
+    for (int round = 0; round < 200; ++round) {
+        ovrig_scene_t *goes = Open(file);
+        ovrig_pose_packet_t pose;
+        if (!goes || ovrig_scene_acquire_pose(goes, &pose) != OVRIG_OK) {
+            Check(false, "one opens to go");
+            break;
+        }
+        ovrig_sculpt_t *sculpt = nullptr;
+        switch (round % 4) {
+        case 1: {
+            bool started = false;
+            ovrig_scene_evaluate_later(goes);
+            EditShape(goes, ShapeEdit(OVRIG_SHAPE_CREATE,
+                                      Id(goes, "/Asset/Strip"), "Made"));
+            ovrig_scene_undo(goes);
+            ovrig_scene_compile(goes, &started);
+            compiling += started;
+            break;
+        }
+        case 2: {
+            sculpt = Ready(goes,
+                           Target(OVRIG_SCULPT_SHAPE, Id(goes, "/Asset/Strip"),
+                                  Id(goes, "/Asset/Rig/Shapes/Bend/Full")));
+            KeptStroke stroke(Stroke(sculpt, Brush(OVRIG_BRUSH_INFLATE, 0.8f),
+                                     {At(3, 1.1, 1)}));
+            ovrig_trial_t *trial = nullptr;
+            ovrig_sculpt_trial(sculpt, &stroke.Told(), 0, &trial);
+            inHand += ovrig_trial_find(trial) == OVRIG_OK;
+            ovrig_trial_close(trial);
+            break;
+        }
+        case 3: {
+            uint64_t made = 0;
+            for (int turn = 0; turn < 200 && !made; ++turn) {
+                uint8_t due = 0;
+                ovrig_scene_warm(goes, 1, 48, 4, &made);
+                ovrig_scene_warm_due(goes, &due);
+                if (due) {
+                    ovrig_scene_prepare_warm(goes);
+                } else {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
+            warmed += made > 0;
+            break;
+        }
+        default:
+            break;
+        }
+        std::atomic<bool> closed{false};
+        std::thread closing([&] {
+            ovrig_scene_close(goes);
+            closed = true;
+        });
+        do {
+            ovrig_edit_t *edit = nullptr;
+            angle += 0.5;
+            landed &= ovrig_scene_begin_edit(stays, Str("Turn"), &edit) ==
+                          OVRIG_OK &&
+                      ovrig_edit_set_doubles(edit, turned, kNan, &angle, 1) ==
+                          OVRIG_OK &&
+                      ovrig_edit_commit(edit) == OVRIG_OK;
+            beside += !closed;
+            if (round % 8 == 0) {
+                landed &=
+                    ovrig_scene_save_layers(stays, &saved, 1) == OVRIG_OK;
+            }
+            landed &= ovrig_scene_undo(stays) == OVRIG_OK;
+        } while (!closed);
+        closing.join();
+        ovrig_sculpt_close(sculpt);
+    }
+    Check(compiling == 50 && inHand == 50 && warmed == 50,
+          "they close compiling, with a stroke in hand and warm");
+    Check(landed && beside > 0, "and the edits beside them land");
+    Check(LayerText(stays, file) == untouched, "which leave nothing undone");
+    Check(ovrig_scene_save_layers(stays, &saved, 1) == OVRIG_OK,
+          "the file is as it was");
+    ovrig_scene_close(stays);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3041,6 +3144,7 @@ main(int argc, char **argv)
     CheckMany(strip);
     CheckLater(strip);
     CheckBeside(strip);
+    CheckCloses(strip);
     if (gFailures) {
         std::fprintf(stderr, "%d failure(s)\n", gFailures);
         return 1;

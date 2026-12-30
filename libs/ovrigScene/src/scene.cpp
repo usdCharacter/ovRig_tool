@@ -134,6 +134,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -6580,6 +6581,37 @@ try {
 }
 OVRIG_GUARD
 
+extern "C++" {
+namespace {
+
+// The LayerLock for work that is long and can be left between its steps.
+// Whoever waits for the lock meanwhile has it after a few milliseconds.
+class LockInTurns {
+public:
+    // Between two steps: lets others have it if they may have waited a while.
+    void Turn()
+    {
+        using namespace std::chrono;
+        if (steady_clock::now() - _since < milliseconds(5)) {
+            return;
+        }
+        _lock.reset();
+        // To yield is not enough: this thread would have it again before one
+        // that waits has woken.
+        std::this_thread::sleep_for(milliseconds(1));
+        _lock.emplace();
+        _since = steady_clock::now();
+    }
+
+private:
+    std::optional<ovrig::LayerLock> _lock{std::in_place};
+    std::chrono::steady_clock::time_point _since =
+        std::chrono::steady_clock::now();
+};
+
+} // namespace
+} // extern "C++"
+
 void
 ovrig_scene_close(ovrig_scene_t *scene)
 try {
@@ -6591,10 +6623,41 @@ try {
         owned->compile.reset();
         TfNotice::Revoke(owned->noticeKey);
         TfNotice::Revoke(owned->layersKey);
-        const ovrig::LayerLock lock;
-        ovrig::LeaveLive(owned->stage, owned->live);
-        owned.reset();
-        ovrig::CloseShapes(); // its private stage among them
+        // Freeing the rigs' programs and the frames kept of them is most of
+        // what closing a character takes. They go last, once the lock is let
+        // go: what the rigs have of the stage they let go of under it, and
+        // frames have nothing of it. All else closes under the lock, and so
+        // does what comes to be part of a scene unless it is named here.
+        std::vector<std::unique_ptr<rigExec::RigExecRigEvaluator>> rigs;
+        std::vector<rigExec::RigExecSharedFrame> frames;
+        std::unique_ptr<ovrig_scene::Compile> compiled;
+        std::optional<ovrig::Warmer> warmed;
+        {
+            LockInTurns lock;
+            ovrig::LeaveLive(owned->stage, owned->live);
+            for (Rig &rig : owned->rigs) {
+                if (rig.evaluator) {
+                    rig.evaluator->ReleaseStage();
+                    rigs.push_back(std::move(rig.evaluator));
+                }
+                frames.push_back(std::move(rig.frame));
+            }
+            compiled = std::move(owned->compiled);
+            warmed.emplace(std::move(owned->warmer));
+            lock.Turn();
+            owned->keptEdit.reset();
+            lock.Turn();
+            // The layers outlast the stage here, to go one by one.
+            owned->stage.Reset();
+            lock.Turn();
+            for (ovrig_scene::LayerEntry &entry : owned->layerTree) {
+                entry.layer.Reset();
+                lock.Turn();
+            }
+            owned.reset();
+            lock.Turn();
+            ovrig::CloseShapes(); // its private stage among them
+        }
     }
 }
 OVRIG_GUARD_VOID

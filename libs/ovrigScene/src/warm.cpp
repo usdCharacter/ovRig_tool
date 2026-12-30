@@ -486,9 +486,13 @@ Warmer::Warmer() : _impl(std::make_unique<Impl>())
     }
 }
 
+Warmer::Warmer(Warmer &&other) noexcept = default;
+
 Warmer::~Warmer()
 {
-    Stop();
+    if (_impl) {
+        Stop();
+    }
 }
 
 void

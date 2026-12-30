@@ -29,6 +29,8 @@ class Warmer {
 public:
     Warmer();
     ~Warmer();
+    // One that was moved from can only be destroyed.
+    Warmer(Warmer &&other) noexcept;
     Warmer(const Warmer &) = delete;
     Warmer &operator=(const Warmer &) = delete;
 
