@@ -9,7 +9,9 @@
 //! none. [`App::run_headless`]
 //! drives frames without a window, which is what CI and the tests use.
 
-use ovrig_core::{Leave, Session, StageAsk, StageRequest, Step, TextReply, TextRequest};
+use ovrig_core::{
+    Leave, Reading, Session, StageAsk, StageRequest, Stamp, Stamps, Step, TextReply, TextRequest,
+};
 use ovrig_input::{Action, Gesture, GestureRecognizer, InputMap, KeyChord, TextInput, QUIT};
 use ovrig_overlay::DrawList;
 use ovrig_render::{raster, Backend, Image, NativeWindow, PresentApi, PresentOptions};
@@ -184,6 +186,8 @@ struct Errand {
     landed: Vec<Landed>,
     /// How the File menu's request went, when that was the errand.
     stage: Option<(StageAsk, std::result::Result<(), String>)>,
+    /// The stage's files as they are after that.
+    stamps: Option<Stamps>,
     /// What the text editor asked and how it went, when that was.
     text: Option<(TextRequest, TextReply)>,
     /// The errand was leaving a live session.
@@ -205,6 +209,7 @@ struct Arrival {
     layer: String,
     since: std::time::Instant,
     asked: Option<StageAsk>,
+    stamps: Stamps,
 }
 
 /// Drops from what waits the undos of steps that are gone without them, and
@@ -270,13 +275,30 @@ struct Opened {
     /// It shares layers with the stage on show, and has the unsaved edits
     /// in them which the user let go of. It is not made ready then.
     edited: bool,
+    /// The files it was read from.
+    stamps: Stamps,
+}
+
+/// Opens the stage in `layer`, and notes the files it was read from. `shown`
+/// are those of the stage on show.
+fn open_noted(
+    opener: Opener,
+    layer: &str,
+    shown: &Stamps,
+) -> Result<(Box<dyn Scene + Send>, Stamps)> {
+    let reading = Reading::begin(layer);
+    let mut scene = opener(layer)?;
+    let files = scene.file_layers();
+    let files = files.iter().map(|l| (l.path.as_str(), l.root));
+    let stamps = reading.end(files, shown);
+    Ok((scene, stamps))
 }
 
 impl Opened {
     /// Begins the rigs' compile and reads the lists, on the thread the
     /// stage was opened on: the first question about them would do it on
     /// the one that draws.
-    fn ready(mut scene: Box<dyn Scene + Send>) -> Opened {
+    fn ready(mut scene: Box<dyn Scene + Send>, stamps: Stamps) -> Opened {
         scene.settle(&|| false);
         let bounds = scene.bounds();
         // The meshes stand at rest until the rig is compiled.
@@ -285,6 +307,7 @@ impl Opened {
             scene,
             bounds,
             edited: false,
+            stamps,
         }
     }
 }
@@ -632,7 +655,15 @@ impl App {
     /// Builds the app with its stage open.
     pub fn new(options: &Options) -> Result<App> {
         let layer = options.layer.as_deref();
-        App::with(options, open_scene(layer)?, layer.unwrap_or(""))
+        let opener: Opener = match layer {
+            Some(_) => |layer| open_scene(Some(layer)),
+            None => |_| open_scene(None),
+        };
+        let layer = layer.unwrap_or("");
+        let (scene, stamps) = open_noted(opener, layer, &Stamps::default())?;
+        let mut app = App::with(options, scene, layer)?;
+        app.session.stamps = stamps;
+        Ok(app)
     }
 
     /// Builds the app with nothing on show yet and its stage on the way, on a
@@ -1179,11 +1210,22 @@ impl App {
             }
             return self.open_beside(layer, Some((ask, agreed)));
         }
+        let mut stamps = self.session.stamps.clone();
         self.send("ovrig-save", memo, move |scene, _| {
             let done = match &request {
-                StageRequest::Save { layers } => scene.save_layers(layers),
+                StageRequest::Save { layers } => {
+                    let done = scene.save_layers(layers);
+                    ovrig_scene::stamp_saved(scene, &mut stamps, layers);
+                    done
+                }
                 StageRequest::Export { to, anchor } => scene.export_root(to, anchor),
-                StageRequest::Adopt { path } => scene.adopt_root(path),
+                StageRequest::Adopt { path } => {
+                    let done = scene.adopt_root(path);
+                    if done.is_ok() {
+                        ovrig_scene::stamp_adopted(scene, &mut stamps);
+                    }
+                    done
+                }
                 StageRequest::Open { .. } => Ok(()),
                 // Opening a session's layer waits for the service.
                 StageRequest::JoinLive { layer_uri, create } => {
@@ -1199,6 +1241,7 @@ impl App {
             Errand {
                 stage: Some((ask, done.map_err(|e| e.message))),
                 left_live: request == StageRequest::LeaveLive,
+                stamps: Some(stamps),
                 ..Errand::default()
             }
         })?;
@@ -1308,12 +1351,13 @@ impl App {
     fn open_beside(&mut self, layer: String, asked: Option<(StageAsk, u64)>) -> Result<()> {
         let (opener, path) = (self.opener, layer.clone());
         let beside = asked.is_some();
+        let shown = self.session.stamps.clone();
         let handle = std::thread::Builder::new()
             .name("ovrig-open".into())
             .spawn(move || {
-                let mut scene = opener(&path)?;
+                let (mut scene, stamps) = open_noted(opener, &path, &shown)?;
                 if !beside || !scene.file_layers().iter().any(|l| l.dirty) {
-                    return Ok(Opened::ready(scene));
+                    return Ok(Opened::ready(scene, stamps));
                 }
                 // While the stage on show can still stay.
                 scene.revert_layers(true)?;
@@ -1321,6 +1365,7 @@ impl App {
                     scene,
                     bounds: None,
                     edited: true,
+                    stamps,
                 })
             })
             .map_err(|e| Error::new(Status::Error, format!("no thread for the stage: {e}")))?;
@@ -1376,7 +1421,7 @@ impl App {
         };
         let asked = asked.map(|(ask, _)| ask);
         if opened.edited {
-            return self.reopen_as_saved(opened.scene, layer, since, asked);
+            return self.reopen_as_saved(opened, layer, since, asked);
         }
         self.authored = self.authored_here();
         let arrival = Arrival {
@@ -1384,6 +1429,7 @@ impl App {
             layer,
             since,
             asked,
+            stamps: opened.stamps,
         };
         self.show(opened.scene, arrival)
     }
@@ -1394,25 +1440,35 @@ impl App {
     /// back; the last picture of it stays.
     fn reopen_as_saved(
         &mut self,
-        mut edited: Box<dyn Scene + Send>,
+        edited: Opened,
         layer: String,
         since: std::time::Instant,
         asked: Option<StageAsk>,
     ) -> Result<()> {
         let opener = self.opener;
+        let Opened {
+            scene: mut edited,
+            mut stamps,
+            ..
+        } = edited;
         self.send_whole("ovrig-reopen", None, move |old, _| {
             drop(old);
+            let files = edited.file_layers().into_iter().filter(|l| l.dirty);
+            let files: Vec<_> = files.map(|l| (Stamp::of(&l.path), l.path)).collect();
             let mut why = edited.revert_layers(false).err().map(|e| e.message);
+            for (before, path) in files {
+                stamps.read(&path, before);
+            }
             // Should the file have gone since, the stage already open on it
             // is the one there is.
-            let opened = match opener(&layer) {
-                Ok(scene) => {
+            let opened = match open_noted(opener, &layer, &stamps) {
+                Ok((scene, stamps)) => {
                     drop(edited);
-                    Opened::ready(scene)
+                    Opened::ready(scene, stamps)
                 }
                 Err(error) => {
                     why.get_or_insert(error.message);
-                    Opened::ready(edited)
+                    Opened::ready(edited, stamps)
                 }
             };
             let arrival = Arrival {
@@ -1420,6 +1476,7 @@ impl App {
                 layer,
                 since,
                 asked,
+                stamps: opened.stamps,
             };
             let errand = Errand {
                 opened: Some((arrival, why)),
@@ -1446,6 +1503,7 @@ impl App {
             layer,
             since,
             asked,
+            stamps,
         } = arrival;
         let loaded = since.elapsed().as_secs_f64();
         let swap = std::time::Instant::now();
@@ -1493,6 +1551,7 @@ impl App {
         // What was asked of the files goes on, and this one is answered.
         session.stage = std::mem::take(&mut self.session.stage);
         session.closing = self.session.closing;
+        session.stamps = stamps;
         if let Some(ask) = asked {
             session.stage.answer(ask, Ok(()));
         }
@@ -1562,6 +1621,9 @@ impl App {
         if errand.left_live {
             // The scene dropped its steps with the session's layer.
             self.session.history.clear();
+        }
+        if let Some(stamps) = errand.stamps {
+            self.session.stamps = stamps;
         }
         if let Some((ask, reply)) = errand.stage {
             self.session.stage.answer(ask, reply);
@@ -6247,6 +6309,9 @@ mod tests {
         let mut app = null_app("rig.rig");
         let mut scene = NullScene::new();
         scene.keep_files(&dir).unwrap();
+        for file in scene.file_layers() {
+            app.session.stamps.written(&file.path);
+        }
         app.scene = Box::new(scene);
         app.opener = |_| Ok(Box::new(NullScene::new()));
         (app, dir)
@@ -6305,11 +6370,25 @@ mod tests {
         })
     }
 
+    /// The stage's files, not just written: one that is while the stage is
+    /// read may be somebody else's.
+    fn written_long_ago(dir: &std::path::Path) {
+        NullScene::new().keep_files(dir).unwrap();
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for file in std::fs::read_dir(dir).unwrap() {
+            let file = std::fs::File::options()
+                .write(true)
+                .open(file.unwrap().path());
+            file.unwrap().set_modified(then).unwrap();
+        }
+    }
+
     fn started_app_by(name: &str, opener: Opener) -> (App, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("ovrig_app_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("next.usda"), "#usda 1.0\n").unwrap();
+        written_long_ago(&dir);
         let options = Options {
             layer: Some(dir.join("shot.usda").to_string_lossy().replace('\\', "/")),
             backend: Backend::Null,
@@ -6933,6 +7012,42 @@ mod tests {
             0,
             "the steps go with the session's layer, as the scene's do"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Somebody else saves the file as soon as the stage has read it, long
+    /// before the storage is up.
+    #[test]
+    fn a_file_saved_by_another_right_after_it_was_opened_is_asked_about() {
+        const THEIRS: &str = "#usda 1.0\n# theirs, and longer than it was\n";
+        let (mut app, dir) = started_app_by("just_opened", |layer| {
+            let mut scene = NullScene::new();
+            scene.keep_files(std::path::Path::new(layer).parent().unwrap())?;
+            std::fs::write(layer, THEIRS).unwrap();
+            Ok(Box::new(scene))
+        });
+        let theirs = |dir: &std::path::Path| {
+            std::fs::read_to_string(dir.join("shot.usda")).unwrap() == THEIRS
+        };
+        edit(&mut app);
+        app.wait_for_commits().unwrap();
+        app.command("file.save").unwrap();
+        go_until(&mut app, "asked", |app| {
+            assert!(theirs(&dir), "it is written over");
+            file_says(app, "question=changed")
+        });
+        let overwrite = app.target("file", "answer:0").unwrap();
+        tap(&mut app, overwrite).unwrap();
+        go_until(&mut app, "saved", |app| app.session.saves == 1);
+        assert!(!theirs(&dir));
+        // Its own save is not another's.
+        edit(&mut app);
+        app.wait_for_commits().unwrap();
+        app.command("file.save").unwrap();
+        go_until(&mut app, "saved again", |app| {
+            assert!(!file_says(app, "question=changed"));
+            app.session.saves == 2
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

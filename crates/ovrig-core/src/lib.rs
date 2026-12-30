@@ -15,9 +15,11 @@ use std::sync::Arc;
 
 pub mod onion;
 mod run;
+mod stamps;
 pub use onion::{OnionSkin, PoseCache};
 use run::Shelves;
 pub use run::{Kept, LeftOut, Run, RunStroke, Untried};
+pub use stamps::{Reading, Stamp, Stamps};
 
 /// What is selected, in pick order. The first entry is the lead.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1158,6 +1160,8 @@ pub struct Session {
     /// How many times the File menu has saved layers. What shows which
     /// layers have unsaved edits reads them again when it moves.
     pub saves: u64,
+    /// The stage's files as it has them.
+    pub stamps: Stamps,
     /// The node graph frames the selection when it next draws: set by a
     /// tool that sends the user there to wire what is selected.
     pub graph_frame: bool,
@@ -1253,6 +1257,7 @@ impl Session {
             refused: None,
             notice: None,
             saves: 0,
+            stamps: Stamps::default(),
             closing: Closing::default(),
             graph_frame: false,
             heat: None,

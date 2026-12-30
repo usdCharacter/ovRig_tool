@@ -222,12 +222,11 @@ impl File {
             return;
         }
         let root = self.layers.iter().find(|l| l.root).map(|l| l.path.clone());
-        let known = self.doc.known && self.doc.stats.is_empty();
-        if !matches!(self.desk, Desk::Open(_)) || root.is_some() && !known {
+        if !matches!(self.desk, Desk::Open(_)) || root.is_some() && !self.doc.known {
             return;
         }
-        let etag = root.as_ref().and_then(|path| self.doc.etags.get(path));
-        let homeless = root.is_none() || etag.is_some_and(String::is_empty);
+        let stamps = &ctx.session.stamps;
+        let homeless = root.is_none_or(|path| stamps.get(&path) == Some(&Stamp::Gone));
         self.way_out.sent = Some(Sent {
             saves: ctx.session.saves,
             root_only: homeless || self.doc.remote,

@@ -15,7 +15,7 @@
 //! does it away from the thread that draws.
 //!
 //! A save first asks the storage whether each file is still the one that
-//! was opened, by its etag, and asks before it overwrites another's work.
+//! was opened, by its stamp, and asks before it overwrites another's work.
 //! Save as writes a copy through the storage with `no_overwrite`, asks
 //! when something is already there, and then makes the new file the root
 //! layer's. A stage opened from a URL is read-only: its file is a
@@ -40,13 +40,12 @@ pub mod text_editor;
 
 use crate::{Tool, ToolContext, ToolInfo};
 use browser::{Act, Browser, Focus, Kind, Listing, Purpose, Question, Row, Typed};
-use ovrig_core::{Leave, Panel, Session, StageAsk, StageRequest};
+use ovrig_core::{Leave, Panel, Session, StageAsk, StageRequest, Stamp};
 use ovrig_input::{Gesture, KeyChord, TextInput};
 use ovrig_overlay::{grip, layers, Closer, MenuItem, TextField};
 use ovrig_storage::{address, Detail, Dirs, Poll, Reply, Storage, Ticket};
 use ovrig_types::{FileLayer, Rect, Result, Vec2};
 use ovrig_viewport::Viewport;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::thread::JoinHandle;
 
@@ -98,10 +97,42 @@ struct Doc {
     lease: Option<Ticket>,
     /// The directory holding a downloaded stage's file under its own name.
     named: Option<PathBuf>,
-    /// Each layer file's etag as of the open or the last save.
-    etags: HashMap<String, String>,
-    stats: Vec<(Ticket, String)>,
 }
+
+/// What is found of a file that a save is to write over.
+#[derive(Clone, Copy, PartialEq)]
+enum Found {
+    /// It is the one the stage has.
+    Ours,
+    /// Somebody else has saved it.
+    Changed,
+    /// Whether somebody has cannot be told.
+    Unsure,
+}
+
+/// The files a save is to write over, being looked at on a thread of their
+/// own: a disk or a network may take its time.
+struct Check(JoinHandle<Vec<(String, Found)>>);
+
+impl Check {
+    fn begin(files: Vec<(String, Option<Stamp>)>, look: Look) -> std::io::Result<Check> {
+        let find = move |(path, ours): (String, Option<Stamp>)| {
+            let found = match (ours, look(&path)) {
+                (Some(ours), Some(now)) if ours == now => Found::Ours,
+                (Some(_), Some(_)) => Found::Changed,
+                _ => Found::Unsure,
+            };
+            (path, found)
+        };
+        std::thread::Builder::new()
+            .name("ovrig-check".into())
+            .spawn(move || files.into_iter().map(find).collect())
+            .map(Check)
+    }
+}
+
+/// How the state of a file is found out.
+type Look = fn(&str) -> Option<Stamp>;
 
 /// What to do once no edit is on its way to the stage.
 enum Next {
@@ -114,9 +145,8 @@ enum Next {
 enum Job {
     None,
     SaveCheck {
-        stats: Vec<(Ticket, String)>,
+        check: Check,
         layers: Vec<String>,
-        changed: Vec<String>,
         then: Option<String>,
     },
     /// Edits are still on their way to the stage: what is unsaved is known
@@ -207,6 +237,8 @@ pub struct File {
     ask: Option<Ask>,
     layers: Vec<FileLayer>,
     deferred: Option<&'static str>,
+    /// How a save looks at the files it is to write over.
+    look_at: Look,
     looked: u32,
     serial: u32,
     text: text_editor::TextPanel,
@@ -279,6 +311,7 @@ impl File {
             ask: None,
             layers: Vec::new(),
             deferred: None,
+            look_at: Stamp::of,
             looked: 0,
             serial: 0,
             text: text_editor::TextPanel::new(),
@@ -404,8 +437,7 @@ impl File {
         }
     }
 
-    /// Reads which files the stage now open is made of and asks the
-    /// storage for the etag of each.
+    /// Reads which files the stage now open is made of.
     fn sync_doc(&mut self, ctx: &mut ToolContext<'_>) {
         if self.doc.known {
             return;
@@ -422,18 +454,6 @@ impl File {
             self.doc.remote = false;
         }
         self.doc.name = address::name(&self.doc.address);
-        for (ticket, _) in self.doc.stats.drain(..) {
-            store.release(ticket);
-        }
-        self.doc.etags.clear();
-        for layer in &layers {
-            let asked = store
-                .normalize(&layer.path, "")
-                .and_then(|address| store.stat(&address));
-            if let Ok(ticket) = asked {
-                self.doc.stats.push((ticket, layer.path.clone()));
-            }
-        }
         self.doc.known = true;
         self.layers = layers;
         if self.homing {
@@ -444,29 +464,6 @@ impl File {
             }
             self.unlisted = true;
         }
-    }
-
-    fn poll_stats(&mut self) {
-        let Desk::Open(store) = &mut self.desk else {
-            return;
-        };
-        let etags = &mut self.doc.etags;
-        self.doc.stats.retain(|(ticket, path)| {
-            let poll = store.poll(*ticket);
-            if poll == Poll::Pending {
-                return true;
-            }
-            if let Poll::Done(Reply::Info(info)) = poll {
-                let etag = if info.exists {
-                    info.etag
-                } else {
-                    String::new()
-                };
-                etags.insert(path.clone(), etag);
-            }
-            store.release(*ticket);
-            false
-        });
     }
 
     fn poll_listing(&mut self) {
@@ -708,23 +705,18 @@ impl File {
             let locked: Vec<String> = dirty.iter().map(|l| l.path.clone()).collect();
             return self.fail(ctx.session, &format!("{} is read-only", names(&locked)));
         }
-        let Some(store) = self.store() else {
-            return;
-        };
-        let mut stats = Vec::new();
-        for path in &paths {
-            let asked = store
-                .normalize(path, "")
-                .and_then(|address| store.stat(&address));
-            if let Ok(ticket) = asked {
-                stats.push((ticket, path.clone()));
+        let stamps = &ctx.session.stamps;
+        let files = paths.iter().map(|p| (p.clone(), stamps.get(p).cloned()));
+        self.job = match Check::begin(files.collect(), self.look_at) {
+            Ok(check) => Job::SaveCheck {
+                check,
+                layers: paths,
+                then,
+            },
+            Err(why) => {
+                let why = format!("Not saved: no thread to look at the files: {why}");
+                return self.fail(ctx.session, &why);
             }
-        }
-        self.job = Job::SaveCheck {
-            stats,
-            layers: paths,
-            changed: Vec::new(),
-            then,
         };
     }
 
@@ -858,51 +850,50 @@ impl File {
         match std::mem::replace(&mut self.job, Job::None) {
             Job::None => {}
             Job::SaveCheck {
-                mut stats,
+                check,
                 layers,
-                mut changed,
                 then,
             } => {
-                let Desk::Open(store) = &mut self.desk else {
-                    return;
-                };
-                let etags = &self.doc.etags;
-                stats.retain(|(ticket, path)| {
-                    let poll = store.poll(*ticket);
-                    if poll == Poll::Pending {
-                        return true;
-                    }
-                    if let Poll::Done(Reply::Info(info)) = poll {
-                        let now = if info.exists {
-                            info.etag
-                        } else {
-                            String::new()
-                        };
-                        if etags.get(path).is_some_and(|opened| *opened != now) {
-                            changed.push(path.clone());
-                        }
-                    }
-                    store.release(*ticket);
-                    false
-                });
-                if !stats.is_empty() {
+                if !check.0.is_finished() {
                     self.job = Job::SaveCheck {
-                        stats,
+                        check,
                         layers,
-                        changed,
                         then,
                     };
-                } else if changed.is_empty() {
-                    self.send_save(ctx.session, layers, then);
-                } else {
-                    let question = Question {
-                        kind: "changed",
-                        text: format!("{} changed on disk since it was opened", names(&changed)),
-                        detail: "Saving replaces what is there now with this stage's layer.".into(),
-                        answers: vec!["Overwrite", "Cancel"],
-                    };
-                    self.ask(Ask::Changed { layers, then }, question);
+                    return;
                 }
+                let found = check.0.join().unwrap_or_else(|_| {
+                    let unsure = |path: &String| (path.clone(), Found::Unsure);
+                    layers.iter().map(unsure).collect()
+                });
+                let all = |what| -> Vec<String> {
+                    let of = found.iter().filter(|(_, found)| *found == what);
+                    of.map(|(path, _)| path.clone()).collect()
+                };
+                let (changed, unsure) = (all(Found::Changed), all(Found::Unsure));
+                if changed.is_empty() && unsure.is_empty() {
+                    return self.send_save(ctx.session, layers, then);
+                }
+                let mut said = Vec::new();
+                if !changed.is_empty() {
+                    said.push(format!(
+                        "{} changed on disk since it was opened",
+                        names(&changed)
+                    ));
+                }
+                if !unsure.is_empty() {
+                    said.push(format!(
+                        "{} may have changed on disk since it was opened",
+                        names(&unsure)
+                    ));
+                }
+                let question = Question {
+                    kind: "changed",
+                    text: said.join(", "),
+                    detail: "Saving replaces what is there now with this stage's layer.".into(),
+                    answers: vec!["Overwrite", "Cancel"],
+                };
+                self.ask(Ask::Changed { layers, then }, question);
             }
             Job::Settling(next) => {
                 if ctx.session.unsettled() {
@@ -1170,7 +1161,6 @@ impl File {
         if !landing {
             self.sync_doc(ctx);
         }
-        self.poll_stats();
         self.poll_listing();
         self.advance(ctx);
         if !landing {
@@ -1804,6 +1794,8 @@ mod tests {
         refuse_join: Option<String>,
         /// Whether the scene joins as a session that cannot carry curves.
         without_curves: bool,
+        /// A look at the files is held back, and not waited for.
+        stalls: bool,
     }
 
     impl Bench {
@@ -1838,6 +1830,9 @@ mod tests {
             std::fs::write(dir.join("shot/notes.txt"), "not a layer").unwrap();
             let mut session = Session::new(TimeRange::default());
             session.workspace = "rig.rig";
+            for file in scene.file_layers() {
+                session.stamps.written(&file.path);
+            }
             let tool =
                 File::with_storage(Box::new(FsStorage::inline()), Dirs::under(&dir.join("app")));
             let tool = match live {
@@ -1854,6 +1849,7 @@ mod tests {
                 requests: Vec::new(),
                 refuse_join: None,
                 without_curves: false,
+                stalls: false,
             };
             bench.frames(2);
             bench
@@ -1877,13 +1873,18 @@ mod tests {
                         .map(|_| ())
                         .map_err(|e| e.to_string()),
                     StageRequest::Save { layers } => {
-                        self.scene.save_layers(layers).map_err(|e| e.message)
+                        let done = self.scene.save_layers(layers);
+                        let stamps = &mut self.session.stamps;
+                        ovrig_scene::stamp_saved(&mut self.scene, stamps, layers);
+                        done.map_err(|e| e.message)
                     }
                     StageRequest::Export { to, anchor } => {
                         self.scene.export_root(to, anchor).map_err(|e| e.message)
                     }
                     StageRequest::Adopt { path } => {
-                        self.scene.adopt_root(path).map_err(|e| e.message)
+                        let done = self.scene.adopt_root(path);
+                        ovrig_scene::stamp_adopted(&mut self.scene, &mut self.session.stamps);
+                        done.map_err(|e| e.message)
                     }
                     StageRequest::JoinLive { layer_uri, create } => match &self.refuse_join {
                         Some(why) => Err(why.clone()),
@@ -1907,6 +1908,11 @@ mod tests {
         fn frames(&mut self, count: usize) {
             for _ in 0..count {
                 self.frame();
+                while matches!(&self.tool.job, Job::SaveCheck { check, .. } if !check.0.is_finished())
+                    && !self.stalls
+                {
+                    std::thread::yield_now();
+                }
             }
         }
 
@@ -2528,6 +2534,51 @@ mod tests {
         bench.tap("row:rig.usda");
         bench.tap("answer:1");
         assert_eq!(opens(&bench), 1);
+    }
+
+    /// The files are looked at beside the frames, which go on.
+    #[test]
+    fn a_save_waits_for_a_look_that_takes_its_time() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static LOOKS: AtomicBool = AtomicBool::new(false);
+        let mut bench = Bench::new("slow_look");
+        bench.edit();
+        bench.stalls = true;
+        bench.tool.look_at = |path| {
+            while !LOOKS.load(Ordering::Relaxed) {
+                std::thread::yield_now();
+            }
+            Stamp::of(path)
+        };
+        bench.command("file.save").unwrap();
+        bench.frames(100);
+        assert!(bench.has("job=save_check"), "{}", bench.line());
+        assert!(bench.requests.is_empty(), "nothing is written yet");
+        LOOKS.store(true, Ordering::Relaxed);
+        bench.stalls = false;
+        bench.frames(4);
+        assert_eq!(bench.said(), "Saved 1 layer");
+        assert!(bench.dirty().is_empty());
+    }
+
+    #[test]
+    fn a_save_asks_when_it_cannot_tell_whether_a_file_changed() {
+        let mut bench = Bench::new("no_look");
+        bench.edit();
+        // Of the file as it is, and of the one that was opened.
+        bench.tool.look_at = |_| None;
+        bench.command("file.save").unwrap();
+        assert!(bench.has("question=changed panel=ask"), "{}", bench.line());
+        bench.tap("answer:1");
+        bench.tool.look_at = Stamp::of;
+        let known = std::mem::take(&mut bench.session.stamps);
+        bench.command("file.save").unwrap();
+        assert!(bench.has("question=changed panel=ask"), "{}", bench.line());
+        bench.tap("answer:1");
+        assert!(bench.requests.is_empty(), "nothing is written unasked");
+        bench.session.stamps = known;
+        bench.command("file.save").unwrap();
+        assert_eq!(bench.said(), "Saved 1 layer");
     }
 
     #[test]
