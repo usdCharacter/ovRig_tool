@@ -289,7 +289,8 @@ impl ControlWires {
             let cover = session.cover.as_ref().filter(|cover| {
                 let of = match exact {
                     true => cover.number == view.pose_of,
-                    false => taken.map_or(true, |taken| cover.number > taken),
+                    // MSRV 1.75: no Option::is_none_or.
+                    false => !taken.is_some_and(|taken| cover.number <= taken),
                 };
                 of && cover.eye == eye && cover.hidden.len() == middles.len()
             });

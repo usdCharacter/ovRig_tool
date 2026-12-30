@@ -442,7 +442,7 @@ impl Away {
     fn say<T: Answer>(&self, name: &'static str, arguments: &[&dyn Ask]) -> T {
         let asked = asked(arguments);
         let can = Asked::of(name, arguments).is_some();
-        let renewed = can && self.left.lock().map_or(false, |left| left.renewed);
+        let renewed = can && self.left.lock().is_ok_and(|left| left.renewed);
         if !renewed {
             if let Some(said) = self.memo.recall(name, asked) {
                 return said;
