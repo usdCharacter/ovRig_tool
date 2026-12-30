@@ -2966,6 +2966,169 @@ CheckBeside(const std::string &file)
     ovrig_scene_close(scene);
 }
 
+// An edit that comes while a mesh's shapes are made ready has that dropped and
+// does not wait for it. The edit is whole, and so are the shapes after.
+void
+CheckDropped(const std::string &file)
+{
+    using Clock = std::chrono::steady_clock;
+    ovrig_scene_t *scene = Open(file);
+    if (!scene) {
+        Check(false, "the strip opens to be edited beside a compile");
+        return;
+    }
+    const std::string untouched = LayerText(scene, file);
+    const ovrig_path_id_t mesh = Id(scene, "/Asset/Strip"),
+                          turned = Id(scene, "/Asset/Rig/Elbow.avars:rz"),
+                          full = Id(scene, "/Asset/Rig/Shapes/Bend/Full");
+    const auto sculpted = [&] {
+        ovrig_sculpt_t *sculpt =
+            Ready(scene, Target(OVRIG_SCULPT_SHAPE, mesh, full));
+        Stroke(sculpt, Brush(OVRIG_BRUSH_INFLATE, 0.8f), {At(3, 1.1, 1)});
+        const std::vector<float> made = Values(sculpt);
+        ovrig_sculpt_close(sculpt);
+        return made;
+    };
+    // How long it takes when nobody comes, at best.
+    double whole = 1e9;
+    for (int i = 0; i < 3; ++i) {
+        const auto t = Clock::now();
+        Check(ReadyAhead(scene, mesh), "the shapes are made ready");
+        whole = std::min(whole, Ms(t));
+        DoneWithShapes(scene);
+    }
+    const std::vector<float> first = sculpted();
+    DoneWithShapes(scene);
+    bool landed = true;
+    double angle = 0;
+    std::vector<double> waits;
+    const auto middle = [](std::vector<double> all) {
+        std::sort(all.begin(), all.end());
+        return all[all.size() / 2];
+    };
+    for (int round = 0; round < 60; ++round) {
+        ovrig_standing_t *standing = nullptr;
+        ovrig_scene_shapes_ahead(scene, mesh, &standing);
+        std::thread ahead([standing] {
+            if (standing) {
+                ovrig_standing_find(standing);
+                ovrig_standing_close(standing);
+            }
+        });
+        // From before it has begun to when it is all but done.
+        std::this_thread::sleep_for(
+            std::chrono::duration<double, std::milli>(whole * round / 60));
+        angle += 0.5;
+        ovrig_edit_t *edit = nullptr;
+        const auto t = Clock::now();
+        landed &= ovrig_scene_begin_edit(scene, Str("Turn"), &edit) == OVRIG_OK &&
+                  ovrig_edit_set_doubles(edit, turned, kNan, &angle, 1) ==
+                      OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK;
+        if (round >= 6 && round < 30) {
+            // The rest took most of it still.
+            waits.push_back(Ms(t));
+        }
+        landed &= ovrig_scene_undo(scene) == OVRIG_OK;
+        ahead.join();
+        DoneWithShapes(scene);
+    }
+    const double wait = middle(waits);
+    std::printf("made ready in %.1f ms, an edit beside it takes %.1f\n", whole,
+                wait);
+    Check(landed, "edits land while the shapes are made ready");
+    Check(wait < whole / 3, "and do not wait for them");
+    Check(ReadyAhead(scene, mesh), "what was dropped is there to do");
+    const std::vector<float> after = sculpted();
+    Check(!first.empty() && after.size() == first.size() &&
+              Apart(after, first) < 1e-6,
+          "and a shape stands as if none had been");
+    // The same with a shape in hand, whose own worker compiles: it begins
+    // again after each edit. A stroke is drawn meanwhile, and one that lands
+    // does not have what it waits for dropped.
+    const auto turn = [&] {
+        angle += 0.5;
+        ovrig_edit_t *edit = nullptr;
+        return ovrig_scene_begin_edit(scene, Str("Turn"), &edit) == OVRIG_OK &&
+               ovrig_edit_set_doubles(edit, turned, kNan, &angle, 1) ==
+                   OVRIG_OK &&
+               ovrig_edit_commit(edit) == OVRIG_OK &&
+               ovrig_scene_undo(scene) == OVRIG_OK;
+    };
+    bool found = true, same = true;
+    std::vector<double> held;
+    for (int round = 0; round < 12; ++round) {
+        DoneWithShapes(scene);
+        const ovrig_sculpt_desc_t of = Target(OVRIG_SCULPT_SHAPE, mesh, full);
+        ovrig_sculpt_t *sculpt = nullptr;
+        landed &= ovrig_scene_sculpt_open(scene, &of, &sculpt) == OVRIG_OK;
+        std::thread([sculpt] { ovrig_sculpt_prepare(sculpt); }).join();
+        std::thread finding([sculpt] { FindStanding(sculpt); });
+        std::this_thread::sleep_for(
+            std::chrono::duration<double, std::milli>(whole * round / 24));
+        if (round % 2 == 0) {
+            const auto t = Clock::now();
+            landed &= turn();
+            held.push_back(Ms(t));
+        }
+        const ovrig_stroke_t stroke =
+            Stroke(sculpt, Brush(OVRIG_BRUSH_INFLATE, 0.8f), {At(3, 1.1, 1)});
+        const std::vector<float> made = Values(sculpt);
+        same &= made.size() == first.size() && Apart(made, first) < 1e-6;
+        landed &= Land(scene, stroke) == OVRIG_OK &&
+                  ovrig_scene_undo(scene) == OVRIG_OK;
+        finding.join();
+        ovrig_sculpt_pose_t pose;
+        found &= ovrig_sculpt_pose(sculpt, &pose) == OVRIG_OK;
+        ovrig_sculpt_close(sculpt);
+    }
+    std::printf("a turn and its undo beside a shape taken in hand: %.1f ms\n",
+                middle(held));
+    Check(middle(held) < whole / 3, "neither waits for the brush's compile");
+    Check(landed && same, "a stroke lands whatever came between");
+    Check(found, "and how the shape stands is found all the same");
+    Check(LayerText(scene, file) == untouched, "with nothing left behind");
+    ovrig_scene_close(scene);
+    // Nor do a save and the close of the file, which also ends the search.
+    std::vector<double> saves, closes;
+    bool saved = true;
+    for (int round = 0; round < 9; ++round) {
+        ovrig_scene_t *again = Open(file);
+        const ovrig_sculpt_desc_t of =
+            Target(OVRIG_SCULPT_SHAPE, Id(again, "/Asset/Strip"),
+                   Id(again, "/Asset/Rig/Shapes/Bend/Full"));
+        ovrig_sculpt_t *sculpt = nullptr;
+        ovrig_standing_t *standing = nullptr;
+        saved &= ovrig_scene_sculpt_open(again, &of, &sculpt) == OVRIG_OK;
+        std::thread([sculpt] { ovrig_sculpt_prepare(sculpt); }).join();
+        ovrig_sculpt_standing(sculpt, &standing);
+        std::thread finding([standing] {
+            ovrig_standing_find(standing);
+            ovrig_standing_close(standing);
+        });
+        std::this_thread::sleep_for(
+            std::chrono::duration<double, std::milli>(whole / 4));
+        auto t = Clock::now();
+        if (round % 2 == 0) {
+            const std::string copy = file + ".beside.usda";
+            saved &= ovrig_scene_export_root(again, Str(copy), Str(file)) ==
+                     OVRIG_OK;
+            saves.push_back(Ms(t));
+            std::remove(copy.c_str());
+            t = Clock::now();
+        }
+        ovrig_sculpt_close(sculpt);
+        ovrig_scene_close(again);
+        if (round % 2) {
+            closes.push_back(Ms(t));
+        }
+        finding.join();
+    }
+    std::printf("beside it a save takes %.1f ms and closing the file %.1f\n",
+                middle(saves), middle(closes));
+    Check(saved, "a file is saved and closed while a brush's rig compiles");
+}
+
 // A shape is put down after a stroke that landed, and its rig let go of on a
 // thread while the scene is edited and undone. What it held is freed beside
 // that. Another is taken in hand at once and stands as the first one did.
@@ -3794,6 +3957,9 @@ main(int argc, char **argv)
     CheckBeside(strip);
     CheckPutDown(strip);
     CheckCloses(strip);
+    const std::string fine = (folder / "fine.usda").u8string();
+    std::ofstream(fine, std::ios::binary) << ShapeRig(301, 201);
+    CheckDropped(fine);
     if (gFailures) {
         std::fprintf(stderr, "%d failure(s)\n", gFailures);
         return 1;

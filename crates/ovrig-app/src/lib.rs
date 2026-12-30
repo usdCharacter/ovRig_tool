@@ -535,8 +535,9 @@ fn ended(gesture: Gesture) -> Gesture {
     }
 }
 
-/// How long shapes are kept ready once their mesh is no longer selected, in
-/// seconds: the rig they are on is as large as the scene's.
+/// How long shapes are kept ready once the brush for them is away and their
+/// mesh no longer selected, in seconds: the rig they are on is as large as the
+/// scene's.
 const KEEP_SHAPES: f64 = 30.0;
 
 /// The most a frame spends sampling inputs for the background workers that
@@ -754,11 +755,10 @@ pub struct App {
     transport: Option<(ovrig_types::PointerDevice, u32)>,
     /// How far the keys a drag on the timeline has in hand are shown gone.
     key_preview: Option<f64>,
-    /// What was selected, and the scene's count of writes, when its shapes
-    /// were last looked at, and the thread that has them ready.
-    ahead: Option<(ovrig_types::PathId, u64)>,
-    readying: Option<std::thread::JoinHandle<()>>,
-    /// What is selected when it has shapes, and when it last was.
+    /// The thread that frees the rig shapes were sculpted on.
+    freeing: Option<std::thread::JoinHandle<()>>,
+    /// What was selected when a brush for points was last up, and when that
+    /// was, or it still was selected.
     shapes_of: Option<ovrig_types::PathId>,
     shapes_seen: f64,
     /// The workspaces and tools.
@@ -1017,8 +1017,7 @@ impl App {
             timeline,
             key_lane: Default::default(),
             key_preview: None,
-            ahead: None,
-            readying: None,
+            freeing: None,
             shapes_of: None,
             shapes_seen: 0.0,
             host,
@@ -1091,49 +1090,30 @@ impl App {
             || self.panels_in_hand()
     }
 
-    /// Has the shapes of the mesh that is selected, or whose operator is,
-    /// ready to be sculpted, away from this thread: in a rigging workspace,
-    /// where they may be next, and again after each edit. That compiles the
-    /// rig a second time and keeps it, so it is let go of some time after.
-    /// A commit waits for that, so it is not begun while the hand is on its
-    /// way to a brush for weights, or has one, which need none of it.
-    fn look_ahead(&mut self, now: f64) {
-        if self.away() || self.readying.as_ref().is_some_and(|t| !t.is_finished()) {
+    /// Lets go of the rig that sculpted shapes are measured on, some time
+    /// after the last brush for one. A brush has it compiled when it is picked
+    /// up, on a thread of its own, and nothing does before: that takes seconds
+    /// on a character, and a commit that comes meanwhile waits until it could
+    /// be stopped and cleared away.
+    fn let_go_of_shapes(&mut self, now: f64) {
+        if self.away() || self.freeing.as_ref().is_some_and(|t| !t.is_finished()) {
             return;
         }
-        let rigs = self.session.workspace.starts_with("rig.");
-        let next = match self.host.brushes(&self.session) {
-            Some(brushed) => brushed == Brushed::Points,
-            None => self.is_still() && !self.viewport.menu_open(),
-        };
-        let work = match self.session.selection.lead().filter(|_| rigs) {
-            Some(lead) if next && self.ahead != Some((lead, self.scene.authored())) => {
-                self.ahead = Some((lead, self.scene.authored()));
-                let operators = self.scene.deformers();
-                let mesh = operators.iter().find(|d| d.mover == lead);
-                let mesh = mesh.map_or(lead, |d| d.mesh);
-                self.shapes_of = self.scene.shape_mover(mesh).map(|_| lead);
-                self.scene.shapes_ahead(mesh)
-            }
-            Some(lead) if self.shapes_of == Some(lead) => {
-                self.shapes_seen = now;
-                None
-            }
-            _ if now - self.shapes_seen > KEEP_SHAPES => {
-                let freed = self.scene.shapes_done();
-                if freed.is_some() {
-                    self.ahead = None;
-                }
-                freed
-            }
-            _ => None,
-        };
-        // Without a thread the first shape has it done.
-        self.readying = work.and_then(|work| {
-            (std::thread::Builder::new().name("ovrig-shapes".into()))
-                .spawn(work)
-                .ok()
-        });
+        self.freeing = None;
+        let lead = self.session.selection.lead();
+        if self.host.brushes(&self.session) == Some(Brushed::Points) {
+            self.shapes_of = lead;
+            self.shapes_seen = now;
+        } else if lead.is_some() && self.shapes_of == lead {
+            self.shapes_seen = now;
+        } else if now - self.shapes_seen > KEEP_SHAPES {
+            // Without a thread it is freed here.
+            self.freeing = self.scene.shapes_done().and_then(|work| {
+                (std::thread::Builder::new().name("ovrig-shapes".into()))
+                    .spawn(work)
+                    .ok()
+            });
+        }
     }
 
     /// Whether something waits for the scene to be sent away with it.
@@ -1271,7 +1251,7 @@ impl App {
             && self.scene.overriding()
             && !self.scene.live_joined()
             && !self.errands()
-            && !self.readying.as_ref().is_some_and(|t| !t.is_finished())
+            && !self.freeing.as_ref().is_some_and(|t| !t.is_finished())
     }
 
     /// Whether a drag is in hand for which the scene may be away with a
@@ -2362,7 +2342,7 @@ impl App {
         self.timeline = Timeline::new(timeline_rect(width, height));
         self.key_lane = Default::default();
         self.key_preview = None;
-        self.ahead = None;
+        self.shapes_of = None;
         self.recognizer = GestureRecognizer::default();
         self.going = None;
         self.claimed.clear();
@@ -4475,7 +4455,7 @@ impl App {
             return self.launch_pose(memo);
         }
         if !leaves {
-            self.look_ahead(now);
+            self.let_go_of_shapes(now);
             return Ok(());
         }
         // One errand at a time: the commits, then what waited behind them.
@@ -7810,79 +7790,35 @@ mod tests {
         }));
     }
 
+    /// A mesh that is only selected has no rig compiled for its shapes, which
+    /// the next commit would wait for. One a brush had compiled is kept while
+    /// the mesh is selected, and a while after.
     #[test]
-    fn the_shapes_of_a_mesh_are_made_ready_once_it_is_selected() {
-        for (workspace, ready) in [("animate", false), ("rig.rig", true)] {
-            let (mut app, body) = app_over_the_body(workspace);
-            app.frame(0.1, 0.016).unwrap();
-            assert!(app.readying.is_none());
-            let select = ovrig_core::SelectMode::Replace;
-            app.session.selection.apply(select, &[body]);
-            app.touched_at = 0.1;
-            app.frame(0.2, 0.016).unwrap();
-            assert!(app.readying.is_none(), "the hand is on its way");
-            let still = 0.1 + STILL_SECONDS;
-            app.frame(still, 0.016).unwrap();
-            assert_eq!(app.readying.is_some(), ready, "{workspace}");
-            if let Some(thread) = app.readying.take() {
-                thread.join().unwrap();
-                assert!(app.scene.shapes_ahead(body).is_none());
-                app.frame(still + 0.1, 0.016).unwrap();
-                // Let go of, but not at once.
-                app.session.selection = Default::default();
-                app.frame(20.0, 0.016).unwrap();
-                assert!(app.readying.is_none());
-                app.frame(still + 0.2 + KEEP_SHAPES, 0.016).unwrap();
-                app.readying.take().unwrap().join().unwrap();
-                assert!(app.scene.shapes_ahead(body).is_some());
-            }
-        }
-    }
-
-    #[test]
-    fn a_weights_brush_has_no_shapes_made_ready() {
-        let mut app = app_painting();
-        let body = app.scene.path_id("/Model/Body").unwrap();
+    fn a_rig_for_shapes_is_not_made_for_a_selection_and_is_kept_after_a_brush() {
+        let (mut app, body) = app_over_the_body("rig.rig");
         let select = ovrig_core::SelectMode::Replace;
         app.session.selection.apply(select, &[body]);
-        app.ahead = None;
-        for _ in 0..2 {
-            app.frame(app.clock + 2.0 * STILL_SECONDS, 0.02).unwrap();
+        for _ in 0..4 {
+            app.frame(app.clock + 10.0, 0.016).unwrap();
+            assert!(app.freeing.is_none());
         }
-        assert!(app.host.brushes(&app.session) == Some(Brushed::Weights));
-        assert!(app.readying.is_none() && app.ahead.is_none());
-        let at = app.target("weights", "close").unwrap();
-        tap(&mut app, at).unwrap();
-        for _ in 0..2 {
-            app.frame(app.clock + 2.0 * STILL_SECONDS, 0.02).unwrap();
+        let compile = app.scene.shapes_ahead(body).expect("nothing made it ready");
+        compile();
+        // As a brush that was put away leaves it.
+        (app.shapes_of, app.shapes_seen) = (Some(body), app.clock);
+        for _ in 0..4 {
+            app.frame(app.clock + 10.0, 0.016).unwrap();
         }
-        assert!(app.ahead.is_some(), "the brush is down");
-    }
-
-    /// Nor while a worker still makes the mesh ready for the brush: the
-    /// first stroke's commit would wait for the rig to be compiled again.
-    #[test]
-    fn a_weights_brush_whose_mesh_is_to_come_has_no_shapes_made_ready() {
-        let mut scene = ovrig_scene::NullScene::new();
-        let slow = std::time::Duration::from_secs(2);
-        scene.set_slow_sculpt(slow);
-        let (mut app, body) = app_with_the_body("rig.rig", scene);
-        let began = std::time::Instant::now();
-        app.command("weights.open.0").unwrap();
-        app.frame(app.clock + 0.02, 0.02).unwrap();
-        let at = app.target("weights", "add:painted").unwrap();
-        tap(&mut app, at).unwrap();
-        app.frame(app.clock + 0.02, 0.02).unwrap();
-        app.wait_for_commits().unwrap();
-        let select = ovrig_core::SelectMode::Replace;
-        app.session.selection.apply(select, &[body]);
-        app.ahead = None;
-        for _ in 0..3 {
-            app.frame(app.clock + 2.0 * STILL_SECONDS, 0.02).unwrap();
-        }
-        assert!(says(&app, "paint=on"));
-        assert!(app.readying.is_none() && app.ahead.is_none());
-        assert!(began.elapsed() < slow, "the mesh was ready by then");
+        assert!(
+            app.scene.shapes_ahead(body).is_none(),
+            "kept while selected"
+        );
+        app.session.selection = Default::default();
+        app.frame(app.clock + KEEP_SHAPES - 1.0, 0.016).unwrap();
+        assert!(app.freeing.is_none(), "and a while after");
+        app.frame(app.clock + 2.0, 0.016).unwrap();
+        app.freeing.take().unwrap().join().unwrap();
+        assert!(app.scene.shapes_ahead(body).is_some(), "then it is freed");
     }
 
     #[test]

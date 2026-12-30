@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -34,6 +35,11 @@ namespace ovrig {
 class LayerLock {
 public:
     LayerLock();
+
+    // For what somebody waits for: a commit, a save. A compile ahead of time
+    // that has the lock (RigSession::Warm) is dropped for it.
+    struct Now {};
+    explicit LayerLock(Now);
 
     // Without waiting, for what the thread that draws can do a frame later.
     explicit LayerLock(std::try_to_lock_t);
@@ -66,8 +72,13 @@ public:
     {
         return _seen.load() != _edits->load();
     }
-    // Opens it, or takes in what was written since, ahead of time.
+    // Opens it, or takes in what was written since, ahead of time. Whoever
+    // wants the lock Now has it dropped, and then it is Due as before.
     void Warm();
+    // Warms it for a hand that is on a shape, again after each time that was
+    // dropped and a rest, which gets longer. Returns once a shape can be
+    // measured without a compile, or `left` says that nobody waits any more.
+    void WarmBetween(const std::function<bool()> &left);
 
     // The rest is for whoever holds the LayerLock.
     //
@@ -103,6 +114,9 @@ public:
     }
 
 private:
+    // Lets go of a session left half way through an edit or a compile.
+    void _Drop();
+
     UsdStageRefPtr _stage;
     SdfPath _rig;
     std::shared_ptr<const std::atomic<uint64_t>> _edits;
@@ -191,6 +205,10 @@ public:
 
     // What it was made for, and since the first Stand what of that is
     // sculpted and what is not.
+    const std::shared_ptr<RigSession> &Rig() const
+    {
+        return _rig;
+    }
     const SdfPathVector &Samples() const
     {
         return _samples;

@@ -2508,8 +2508,8 @@ OVRIG_API ovrig_status_t ovrig_sculpt_info(const ovrig_sculpt_t *sculpt,
  * from ovrig_sculpt_prepare: a stroke is made on the points as they are shown
  * and does not wait for it, its landing does. Finding it evaluates the rig on
  * a stage of its own and compiles it there if nothing has before
- * (ovrig_scene_shapes_ahead), which can take seconds; an edit waits for as
- * long.
+ * (ovrig_scene_shapes_ahead), which can take seconds. An edit that comes
+ * meanwhile has that dropped and begun again; a stroke on a shape waits.
  *
  * A standing may be found on any thread while the mesh is in use on another,
  * and closed after it. OVRIG_UNAVAILABLE for what is no shape. */
@@ -2945,8 +2945,9 @@ OVRIG_API ovrig_status_t ovrig_scene_shape_movers(ovrig_scene_t *scene,
 /* Has a mesh's shapes ready to be sculpted before one is: its rig is compiled
  * on the stage of its own that all the rig's shapes share, or what was written
  * since is taken in there. *out_standing is to be found on another thread and
- * closed, and an edit waits for as long; it is null for a mesh without shapes
- * and when there is nothing to do, which costs next to nothing to ask. */
+ * closed. An edit that comes meanwhile does not wait: the work is dropped, and
+ * there is as much to do as before. It is null for a mesh without shapes and
+ * when there is nothing to do, which costs next to nothing to ask. */
 OVRIG_API ovrig_status_t
 ovrig_scene_shapes_ahead(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                          ovrig_standing_t **out_standing);

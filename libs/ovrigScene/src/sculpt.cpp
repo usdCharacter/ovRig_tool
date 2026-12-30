@@ -1073,6 +1073,11 @@ try {
         found.state.store(OVRIG_SCULPT_REFUSED, std::memory_order_release);
         return SceneFail(OVRIG_INVALID_ARGUMENT, found.reason);
     };
+    if (state == OVRIG_SCULPT_PREPARING) {
+        // The rig's compile, which gives way to an edit.
+        const std::shared_ptr<ovrig::RigSession> rig = found.pose->sample->Rig();
+        rig->WarmBetween([&] { return standing->found.use_count() == 1; });
+    }
     // Held until it is read: a stroke that lands may stand it elsewhere.
     const ovrig::LayerLock lock;
     if (standing->found.use_count() == 1) {

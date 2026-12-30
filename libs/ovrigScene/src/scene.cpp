@@ -3739,7 +3739,7 @@ Prove(ovrig_scene &scene)
         scene.Evaluate();
     }
     while (unproven() && broken()) {
-        const ovrig::LayerLock lock;
+        const ovrig::LayerLock lock(ovrig::LayerLock::Now{});
         ovrig::ClaimLive(scene.live);
         const Step step = std::move(scene.undo.back());
         scene.undo.pop_back();
@@ -6936,12 +6936,12 @@ public:
         // To yield is not enough: this thread would have it again before one
         // that waits has woken.
         std::this_thread::sleep_for(milliseconds(1));
-        _lock.emplace();
+        _lock.emplace(ovrig::LayerLock::Now{});
         _since = steady_clock::now();
     }
 
 private:
-    std::optional<ovrig::LayerLock> _lock{std::in_place};
+    std::optional<ovrig::LayerLock> _lock{ovrig::LayerLock::Now{}};
     std::chrono::steady_clock::time_point _since =
         std::chrono::steady_clock::now();
 };
@@ -7007,7 +7007,7 @@ try {
     if (!scene) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_ready_edits: null");
     }
-    const ovrig::LayerLock lock;
+    const ovrig::LayerLock lock(ovrig::LayerLock::Now{});
     scene->keptEdit->Ready();
     return OVRIG_OK;
 }
@@ -8688,7 +8688,7 @@ try {
     }
     bool taken = true;
     {
-        const ovrig::LayerLock lock;
+        const ovrig::LayerLock lock(ovrig::LayerLock::Now{});
         for (const Rig &rig : scene->rigs) {
             taken = rig.evaluator->TakeUpEdits() && taken;
         }
@@ -8718,7 +8718,7 @@ try {
              session = scene->rigSession, frames = compile->frames.data(),
              done = &compile->done]() mutable {
                 {
-                    const ovrig::LayerLock lock;
+                    const ovrig::LayerLock lock(ovrig::LayerLock::Now{});
                     // The shape in hand is most often one the edit made.
                     const ovrig::WarmingBeside beside(std::move(session));
                     for (size_t i = 0; i < rigs.size(); ++i) {
@@ -9539,7 +9539,7 @@ try {
         }
     }
     FinishCompile(*scene);
-    const ovrig::LayerLock lock;
+    const ovrig::LayerLock lock(ovrig::LayerLock::Now{});
     UsdEditContext context(scene->stage, scene->stage->GetSessionLayer());
     SdfChangeBlock block;
     for (UsdAttribute &attr : attrs) {
@@ -9719,7 +9719,7 @@ try {
     }
     const SdfLayerHandle session = scene->stage->GetSessionLayer();
     FinishCompile(*scene);
-    const ovrig::LayerLock lock;
+    const ovrig::LayerLock lock(ovrig::LayerLock::Now{});
     SdfChangeBlock block;
     for (uint32_t i = 0; i < count; ++i) {
         const SdfPrimSpecHandle prim = SdfCreatePrimInLayer(session, paths[i]);
@@ -9755,7 +9755,7 @@ try {
     const SdfLayerHandle session = scene->stage->GetSessionLayer();
     const std::vector<ovrig_scene::Deformer> found = scene->FindDeformers();
     FinishCompile(*scene);
-    const ovrig::LayerLock lock;
+    const ovrig::LayerLock lock(ovrig::LayerLock::Now{});
     SdfChangeBlock block;
     for (const ovrig_scene::Deformer &entry : found) {
         const SdfPath path = entry.mover.GetPath();
@@ -11557,7 +11557,7 @@ try {
     // Closing a layer is an edit of it, and the shape in hand is to be found
     // in the pose anew.
     FinishCompile(*scene);
-    const ovrig::LayerLock lock;
+    const ovrig::LayerLock lock(ovrig::LayerLock::Now{});
     scene->sculptPose.reset();
     if (muted) {
         std::vector<SdfLayerRefPtr> held;
@@ -11625,7 +11625,7 @@ try {
         return held;
     }
     FinishCompile(*scene);
-    const ovrig::LayerLock lock;
+    const ovrig::LayerLock lock(ovrig::LayerLock::Now{});
     std::string error;
     if (!ovrig::SaveLayers(scene->stage, wanted, &error)) {
         return Fail(OVRIG_ERROR, "ovrig_scene_save_layers: " + error);
@@ -11646,7 +11646,7 @@ try {
         return held;
     }
     FinishCompile(*scene);
-    const ovrig::LayerLock lock;
+    const ovrig::LayerLock lock(ovrig::LayerLock::Now{});
     std::string error;
     if (!ovrig::RevertLayers(scene->stage, check, &error)) {
         return Fail(OVRIG_ERROR, "ovrig_scene_revert_layers: " + error);
@@ -11680,7 +11680,7 @@ try {
         return held;
     }
     FinishCompile(*scene);
-    const ovrig::LayerLock lock;
+    const ovrig::LayerLock lock(ovrig::LayerLock::Now{});
     std::string error;
     if (!ovrig::ExportRoot(scene->stage->GetRootLayer(), Text(to), Text(anchor),
                            &error)) {
@@ -11700,7 +11700,7 @@ try {
         return held;
     }
     FinishCompile(*scene);
-    const ovrig::LayerLock lock;
+    const ovrig::LayerLock lock(ovrig::LayerLock::Now{});
     std::string error;
     const bool adopted =
         ovrig::AdoptRoot(scene->stage->GetRootLayer(), Text(path), &error);
@@ -13818,7 +13818,17 @@ try {
     ovrig_scene &scene = *owned->scene;
     // Waits for a shape that is being prepared.
     FinishCompile(scene);
-    const ovrig::LayerLock lock;
+    // A stroke on a shape needs the compile that others have dropped.
+    const bool shapes =
+        std::any_of(owned->ops.begin(), owned->ops.end(), [](const PendingOp &op) {
+            return op.kind == PendingOp::Sculpt && op.pose != 0;
+        });
+    std::optional<ovrig::LayerLock> lock;
+    if (shapes) {
+        lock.emplace();
+    } else {
+        lock.emplace(ovrig::LayerLock::Now{});
+    }
     ovrig::CloseShapes();
     ovrig::ClaimLive(scene.live);
     scene.runRefused = -1;
@@ -14161,7 +14171,7 @@ TakeStep(ovrig_scene &scene, std::vector<Step> *from, std::vector<Step> *to,
          bool redo)
 {
     FinishCompile(scene);
-    const ovrig::LayerLock lock;
+    const ovrig::LayerLock lock(ovrig::LayerLock::Now{});
     ovrig::ClaimLive(scene.live);
     if (from->empty()) {
         // It went with what the rig did not evaluate with.
@@ -14260,7 +14270,7 @@ try {
     wanted.withoutCurves = join->stand_in_without_curves;
     wanted.timeoutMs = join->timeout_ms;
     FinishCompile(*scene);
-    const ovrig::LayerLock lock;
+    const ovrig::LayerLock lock(ovrig::LayerLock::Now{});
     std::string error;
     const ovrig_status_t status =
         ovrig::JoinLive(scene->stage, wanted, &scene->live, &error);
@@ -14287,7 +14297,7 @@ try {
     scene->undo.clear();
     scene->redo.clear();
     FinishCompile(*scene);
-    const ovrig::LayerLock lock;
+    const ovrig::LayerLock lock(ovrig::LayerLock::Now{});
     ovrig::LiveLink *link = scene->live;
     scene->live = nullptr;
     ovrig::LeaveLive(scene->stage, link);
@@ -14338,7 +14348,7 @@ try {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_live_inject: null");
     }
     FinishCompile(*scene);
-    const ovrig::LayerLock lock;
+    const ovrig::LayerLock lock(ovrig::LayerLock::Now{});
     std::string error;
     const ovrig_status_t status =
         ovrig::InjectLive(scene->live, Text(usda), &error);
@@ -14640,7 +14650,7 @@ try {
         return Fail(OVRIG_ERROR, entry->name + " is read-only");
     }
     FinishCompile(*scene);
-    const ovrig::LayerLock lock;
+    const ovrig::LayerLock lock(ovrig::LayerLock::Now{});
     ovrig::ClaimLive(scene->live);
     const SdfLayerHandle live = entry->layer;
     ovrig::TextError error;
