@@ -514,7 +514,7 @@ impl Sculpt {
         if let Err(error) = self.pen.hand.now() {
             let met = self.meets(ctx, at);
             return Ok(if met {
-                Began::Refused(error.message)
+                Began::failed(error)
             } else {
                 Began::Missed
             });
@@ -530,7 +530,7 @@ impl Sculpt {
         self.show(ctx.session);
         if let Err(error) = self.pen.begin(ctx, at, hit, &brush, pulls, press) {
             self.let_go(ctx.session);
-            return Ok(Began::Refused(error.message));
+            return Ok(Began::failed(error));
         }
         self.lay(ctx.session)?;
         Ok(Began::Yes)

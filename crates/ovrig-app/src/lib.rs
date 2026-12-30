@@ -485,6 +485,10 @@ pub struct App {
     /// How much longer every errand of the scene's takes than it has to, for
     /// a test or a script to stand in for a heavy stage.
     pub lag: std::time::Duration,
+    /// For a test: the next gesture is let through to a tool that is not
+    /// ready for it, as when that changes right after it was asked.
+    #[cfg(test)]
+    let_through: bool,
     /// Frames the scene's background workers have delivered.
     warmed: u64,
     commits: CommitLog,
@@ -740,6 +744,8 @@ impl App {
             backend: options.backend,
             window: None,
             lag: std::time::Duration::ZERO,
+            #[cfg(test)]
+            let_through: false,
             warmed: 0,
             commits: CommitLog::default(),
             session,
@@ -1130,6 +1136,13 @@ impl App {
     /// Whether a gesture begins work on the scene that an undo or a redo
     /// still on its way has to come before, or that a tool is not ready for.
     fn too_soon(&mut self, gesture: &Gesture) -> bool {
+        let soon = self.asks_too_soon(gesture);
+        #[cfg(test)]
+        let soon = soon && !std::mem::take(&mut self.let_through);
+        soon
+    }
+
+    fn asks_too_soon(&mut self, gesture: &Gesture) -> bool {
         self.viewport.leaves(gesture)
             && self.input_map.action_for_gesture(gesture).is_none()
             && (self.session.reverting()
@@ -2920,10 +2933,11 @@ impl App {
             self.scene.as_mut(),
             self.viewport.view(),
         );
-        if begins.is_some() && !matches!(taken, Ok(true)) {
+        let off = self.host.put_off(gesture);
+        if begins.is_some() && (off || !matches!(taken, Ok(true))) {
             self.going = None;
         }
-        taken
+        taken.map(|taken| taken && !off)
     }
 
     /// A gesture made while the scene is away: one that moves the camera
@@ -3204,6 +3218,10 @@ impl App {
             )?;
             for gesture in &declined {
                 self.viewport.decline(gesture, &self.session)?;
+            }
+            if self.host.put_off(&gesture) {
+                // Back to wait, with all that comes after it.
+                self.wait_gesture(gesture);
             }
             if self.viewport.menu_stale() {
                 let content = if self.viewport.menu_of_tool() {
@@ -4915,7 +4933,9 @@ mod tests {
     fn a_stroke_on_a_mesh_not_yet_ready_is_held_and_no_frame_waits_for_it() {
         let slow = std::time::Duration::from_millis(500);
         let mut made = Vec::new();
-        for slow in [Default::default(), slow] {
+        // The last is let through to the brush all the same: it was asked
+        // whether the mesh is ready just before that was to be read again.
+        for (slow, through) in [(Default::default(), false), (slow, false), (slow, true)] {
             let mut app = null_app("rig.rig");
             let mut scene = ovrig_scene::NullScene::new();
             let body = scene.path_id("/Model/Body").unwrap();
@@ -4943,7 +4963,9 @@ mod tests {
                 }
             }
             app.command("studio.mirror on").unwrap();
+            app.let_through = through;
             stroke(&mut app, true);
+            assert!(!app.let_through, "it was asked");
             if !slow.is_zero() {
                 assert!(began.elapsed() < slow, "it was drawn meanwhile");
                 assert!(!app.held.is_empty(), "and is held");
@@ -4959,12 +4981,85 @@ mod tests {
                 app.frame(app.clock + 0.016, 0.016).unwrap();
             }
             assert!(now.is_some(), "it moved nothing");
+            assert_eq!(app.session.history.undo_depth(), 1, "it landed once");
             made.push(now);
             // The stand-in's body has no other side, and says so.
             let said = app.host.describe("studio").unwrap();
             assert!(said.contains(" mirror=off "), "{said}");
         }
         assert_eq!(made[0], made[1], "nothing of the stroke is lost");
+        assert_eq!(made[0], made[2], "nor of one let through too soon");
+    }
+
+    /// A press that a brush is given before its mesh is ready goes back to
+    /// wait for it. The stroke goes on under a pen that is still down, and a
+    /// short one the pen has lifted from is drawn all the same.
+    #[test]
+    fn a_press_let_through_to_a_mesh_not_ready_waits_for_it_after_all() {
+        for lifts in [false, true] {
+            let mut scene = ovrig_scene::NullScene::new();
+            scene.set_slow_sculpt(std::time::Duration::from_millis(300));
+            let (mut app, _) = app_with_the_body("rig.rig", scene);
+            open_menu(&mut app, ovrig_types::Vec2::new(900.0, 200.0));
+            app.command("studio.shape.select ElbowBulge_L").unwrap();
+            app.viewport.close_menu();
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+            app.let_through = true;
+            let up = lifts.then_some((PointerPhase::Up, 220.0));
+            let down = [(PointerPhase::Down, 200.0), (PointerPhase::Move, 220.0)];
+            for (phase, y) in down.into_iter().chain(up) {
+                let mut sample =
+                    PointerSample::new(PointerDevice::Pen, phase, 0, app.clock, 900.0, y);
+                sample.buttons.primary = phase != PointerPhase::Up;
+                app.pointer(&sample).unwrap();
+            }
+            assert!(!app.let_through, "it was asked");
+            assert!(app.queued(), "it waits");
+            let began = std::time::Instant::now();
+            let said = |app: &App| app.host.describe("studio").unwrap();
+            while app.session.unwritten() == 0 && !said(&app).contains("stroke=yes") {
+                assert!(began.elapsed().as_secs() < 5, "{lifts}: {}", said(&app));
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+            }
+            let made = usize::from(lifts);
+            assert_eq!(app.session.unwritten(), made, "{}", said(&app));
+            assert!(!app.queued(), "all of it was played");
+            for _ in 0..40 {
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+            }
+            assert_eq!(app.session.unwritten(), made, "and once");
+        }
+    }
+
+    /// What is refused for a reason that stays is said, and does not wait.
+    #[test]
+    fn a_press_refused_for_good_says_why_and_is_not_held() {
+        let mut scene = ovrig_scene::NullScene::new();
+        let mesh = scene.path_id("/Model/Body").unwrap();
+        let mover = scene.shape_movers(mesh)[0];
+        let shape = scene.shapes(mover).remove(0);
+        assert_eq!(shape.name, "ElbowBulge_L");
+        let commands = vec![ovrig_core::Command::SetValues {
+            attribute: shape.weight_attr,
+            time: f64::NAN,
+            values: vec![0.01],
+        }];
+        let label = "Weigh".into();
+        scene
+            .apply(&ovrig_core::Transaction { label, commands })
+            .unwrap();
+        let (mut app, _) = app_with_the_body("rig.rig", scene);
+        open_menu(&mut app, ovrig_types::Vec2::new(900.0, 200.0));
+        app.command("studio.shape.select ElbowBulge_L").unwrap();
+        app.viewport.close_menu();
+        until_ready(&mut app);
+        stroke(&mut app, true);
+        let said = app.host.describe("studio").unwrap();
+        assert!(
+            said.contains("refused=\"ElbowBulge_L_is_at_0.01_here"),
+            "{said}"
+        );
+        assert!(!app.queued() && app.session.unwritten() == 0);
     }
 
     /// A stroke begun while the rig is shown on its way to a pose does not

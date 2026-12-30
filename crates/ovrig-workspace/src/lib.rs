@@ -928,6 +928,20 @@ impl Host {
         false
     }
 
+    /// Whether a tool turned out not to be ready for the gesture it was just
+    /// given ([`Tool::put_off`]). The drag it begins is nobody's until it is
+    /// given again.
+    pub fn put_off(&mut self, gesture: &Gesture) -> bool {
+        let mut off = false;
+        for tool in &mut self.tools {
+            off |= tool.put_off();
+        }
+        if off {
+            self.drags_with(None, gesture);
+        }
+        off
+    }
+
     /// Has the active tools finish what a hand has let go of
     /// ([`Tool::settle`]).
     pub fn settle(

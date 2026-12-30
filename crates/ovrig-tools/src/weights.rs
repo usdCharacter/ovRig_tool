@@ -711,6 +711,8 @@ struct Weights {
     /// The mesh, with what the brush paints.
     mesh: MeshInHand,
     stroke: Option<Stroke>,
+    /// The gesture just given came before the mesh was ready.
+    put_off: bool,
     /// A stroke's colours stand until its commit has been taken.
     held: bool,
     drag: Option<PanelDrag>,
@@ -1741,8 +1743,9 @@ impl Weights {
             .painted_target()
             .filter(|_| self.paints())
             .and_then(|target| self.sculpt_target(target));
-        self.mesh.aim(ctx.scene, ctx.session, target);
+        // What cannot be read again is opened anew.
         self.mesh.sync(ctx.scene, ctx.session);
+        self.mesh.aim(ctx.scene, ctx.session, target);
     }
 
     /// Lays down what the stroke has gone over since the last frame, or as
@@ -2182,9 +2185,12 @@ impl Weights {
             let mesh = self.subject.as_ref().map(|s| s.mesh);
             let (origin, direction) = ctx.view.ray(at);
             let met = ctx.scene.mesh_cast(origin, direction).map(|hit| hit.mesh);
-            return if met == mesh { Err(error) } else { Ok(false) };
+            if met != mesh {
+                return Ok(false);
+            }
+            self.put_off = error.status == Status::Pending;
+            return if self.put_off { Ok(true) } else { Err(error) };
         }
-        self.mesh.sync(ctx.scene, ctx.session);
         if self.mesh.under(ctx, at).is_none() {
             return Ok(false);
         }
@@ -2717,6 +2723,10 @@ impl Tool for Weights {
         }
         self.take_in_hand(ctx);
         self.mesh.not_yet(ctx, mesh, at)
+    }
+
+    fn put_off(&mut self) -> bool {
+        std::mem::take(&mut self.put_off)
     }
 
     fn settle(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
@@ -3263,6 +3273,28 @@ mod tests {
         assert_eq!(falloff(1.0), 0.0);
         assert_eq!(falloff(1.5), 0.0);
         assert!(falloff(0.25) > falloff(0.5) && falloff(0.5) > falloff(0.75));
+    }
+
+    #[test]
+    fn a_press_on_a_mesh_not_ready_after_all_is_put_off_and_not_refused() {
+        let mut r = Rig::open();
+        r.tap("add:painted");
+        r.aim(3.0);
+        r.scene
+            .set_slow_sculpt(std::time::Duration::from_millis(100));
+        r.tool.mesh = MeshInHand::default();
+        let begin = Gesture::DragBegin {
+            device: PointerDevice::Pen,
+            point: Rig::point(ON_MESH, 1.0),
+            modifiers: Modifiers::default(),
+            buttons: Default::default(),
+        };
+        let (mut ctx, tool) = r.ctx();
+        assert!(tool.on_gesture(&mut ctx, &begin).unwrap());
+        assert!(tool.put_off() && tool.stroke.is_none());
+        assert!(!tool.put_off(), "it says so once");
+        assert!(r.gesture(begin) && r.tool.stroke.is_some());
+        assert!(!r.tool.put_off());
     }
 
     #[test]

@@ -60,6 +60,8 @@ pub struct MeshInHand {
     /// The rig has been put in another pose since, which a stroke is to
     /// begin on and not on the one before.
     posed: bool,
+    /// It was to be read again for that, and a worker still had it.
+    unread: bool,
     /// No hand is to be on it yet, and maybe none ever.
     early: bool,
     stroking: bool,
@@ -193,7 +195,8 @@ impl MeshInHand {
             self.posed = false;
             return None;
         }
-        let sculpt = self.hand.as_mut()?.ready()?;
+        self.unread = self.hand.as_mut()?.ready().is_none();
+        let sculpt = self.hand.as_mut()?.get_mut()?;
         let news = scene.sculpt_sync(sculpt);
         if matches!(&news, Err(error) if error.status == Status::Pending) {
             return None;
@@ -290,9 +293,12 @@ impl MeshInHand {
 
     /// Whether a pane position is on `mesh`, which is to be in hand and a
     /// worker still has, or which is still in hand as it was in another
-    /// pose: what a hand begins there is to be held.
+    /// pose: what a hand begins there is to be held. So is it if the worker
+    /// was done only after [`MeshInHand::sync`] had asked: the mesh is still
+    /// to be read again, and may be opened anew for that.
     pub fn not_yet(&mut self, ctx: &mut ToolContext<'_>, mesh: PathId, at: Vec2) -> bool {
-        if self.state() != HandState::Preparing && !self.posed {
+        let due = self.unread && ctx.session.run().is_none() && !ctx.session.unsettled();
+        if self.state() != HandState::Preparing && !self.posed && !due {
             return false;
         }
         let (origin, direction) = ctx.view.ray(at);
@@ -560,6 +566,52 @@ mod tests {
         turn(&mut hand, 1.0);
         assert_eq!(hand.state(), HandState::Ready);
         hand.begin(&brush).unwrap();
+    }
+
+    /// The worker is done between the reading that found it was not and the
+    /// question whether a stroke can begin: what it made is of the pose
+    /// before, and the next reading has it opened anew.
+    #[test]
+    fn a_mesh_ready_just_after_it_was_to_be_read_again_is_not_ready_for_a_stroke() {
+        let mut scene = NullScene::new();
+        let mesh = scene.path_id("/Model/Body").unwrap();
+        scene.set_mesh_under(Some(ovrig_types::MeshHit {
+            mesh,
+            face: 0,
+            point: 0,
+            edge: [0, 1],
+            position: [0.0; 3],
+            distance: 1.0,
+        }));
+        let mut session = Session::new(scene.time_range());
+        let mover = scene.shape_mover(mesh).unwrap();
+        let shape = scene.shapes(mover).remove(0);
+        let target = Some(SculptTarget::Shape {
+            mesh,
+            samples: vec![shape.samples[0].prim],
+        });
+        scene.set_slow_sculpt(Duration::from_millis(100));
+        let mut hand = MeshInHand::default();
+        hand.aim(&mut scene, &session, target.clone());
+        let held = [(shape.weight_attr, vec![0.5])];
+        scene.set_overrides(&held).unwrap();
+        hand.stage_moved();
+        assert_eq!(hand.sync(&mut scene, &session), None, "a worker has it");
+        hand.wait().unwrap();
+        let view = ViewState::default();
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(hand.not_yet(&mut ctx, mesh, Vec2::default()));
+        // As a stroke begins: it would have been refused.
+        hand.sync(ctx.scene, ctx.session);
+        hand.aim(ctx.scene, ctx.session, target);
+        assert!(hand.now().is_err_and(|e| e.status == Status::Pending));
+        assert!(hand.not_yet(&mut ctx, mesh, Vec2::default()));
+        hand.wait().unwrap();
+        assert!(!hand.not_yet(&mut ctx, mesh, Vec2::default()));
     }
 
     #[test]

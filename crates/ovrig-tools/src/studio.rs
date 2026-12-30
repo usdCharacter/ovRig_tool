@@ -363,6 +363,8 @@ struct Studio {
     pointer: Option<Vec2>,
     /// The skin says no to a stroke here.
     refused: bool,
+    /// The gesture just given came before what it is on was ready.
+    put_off: bool,
     /// A pen has been seen: fingers only turn the camera from then on.
     pen_seen: bool,
     /// The names beside the bead have been shown.
@@ -1408,6 +1410,7 @@ impl Studio {
         match began {
             Began::Missed => return Ok(false),
             Began::Refused(why) => self.refuse(&why),
+            Began::NotYet => self.put_off = true,
             Began::TooLittle(why) => {
                 self.notice.say(&why, true);
                 self.refused = true;
@@ -2729,6 +2732,10 @@ impl Tool for Studio {
             && (self.waits()
                 || self.after_landing(ctx)
                 || self.work.as_mut().is_some_and(|w| w.not_yet(ctx, at)))
+    }
+
+    fn put_off(&mut self) -> bool {
+        std::mem::take(&mut self.put_off)
     }
 
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
