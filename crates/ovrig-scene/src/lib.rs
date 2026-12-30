@@ -1086,10 +1086,11 @@ pub trait Scene {
     }
 
     /// A mesh's texture coordinates by a primvar's name, one for each corner
-    /// of each face in turn. Empty when it has none that fit.
-    fn mesh_st(&mut self, mesh: PathId, name: &str) -> Vec<[f32; 2]> {
+    /// of each face in turn, and whether they may be others at another time.
+    /// Empty when it has none that fit.
+    fn mesh_st(&mut self, mesh: PathId, name: &str) -> (Vec<[f32; 2]>, bool) {
         let _ = (mesh, name);
-        Vec::new()
+        Default::default()
     }
 
     /// The reading of a material's picture, no side of it longer than `most`,
@@ -5502,9 +5503,12 @@ impl Scene for NullScene {
         bound
     }
 
-    fn mesh_st(&mut self, mesh: PathId, name: &str) -> Vec<[f32; 2]> {
+    fn mesh_st(&mut self, mesh: PathId, name: &str) -> (Vec<[f32; 2]>, bool) {
         let key = (mesh, name.to_string());
-        self.coordinates.get(&key).cloned().unwrap_or_default()
+        (
+            self.coordinates.get(&key).cloned().unwrap_or_default(),
+            false,
+        )
     }
 
     fn picture(&self, file: &PictureFile, _most: usize) -> Option<PictureJob> {

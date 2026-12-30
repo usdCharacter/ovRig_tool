@@ -40,7 +40,32 @@ struct Kept {
     /// materials.
     solid: Solid,
     world: Matrix4,
+    bound: Bound,
+}
+
+/// What the materials bound to a mesh say, for its skin.
+#[derive(Clone, Debug, Default)]
+struct Bound {
     materials: Vec<Material>,
+    /// The material of each face, or none if one has them all.
+    faces: Arc<Vec<u32>>,
+    /// Its texture coordinates may be others at another time.
+    st_varies: bool,
+}
+
+impl Bound {
+    /// The mesh's coordinates the pictures are read by. A mesh is given one
+    /// set: a material's inputs share it, and so do its parts' in all but
+    /// rare cases.
+    fn st(&self) -> Option<&str> {
+        let map = self.materials.iter().flat_map(maps).flatten().next();
+        map.map(|map| map.st.as_str())
+    }
+
+    /// Whether they may be others at another time.
+    fn varies(&self) -> bool {
+        self.st_varies || self.materials.iter().any(|m| m.varies)
+    }
 }
 
 /// What was last handed over.
@@ -719,8 +744,8 @@ impl LiveScene {
                     solid.skin = None;
                 }
                 if let Some(skin) = &mut solid.skin {
-                    hold(skin, &kept.materials, &live.values);
-                    let shape = kept.materials.iter().find_map(|m| m.eye);
+                    hold(skin, &kept.bound.materials, &live.values);
+                    let shape = kept.bound.materials.iter().find_map(|m| m.eye);
                     let gaze = self.gazes.get(&kept.mesh).copied().unwrap_or_default();
                     let world = live.worlds.iter().find(|(m, _)| *m == kept.mesh);
                     let world = world.map_or(&kept.world, |(_, world)| world);
@@ -734,7 +759,18 @@ impl LiveScene {
 
     /// Notes edits that the meshes' materials are to be read again for.
     pub(crate) fn rebind(&mut self, scene: &mut dyn Scene, changes: &[Change]) {
-        self.rebound |= changes.iter().any(|change| rebinds(scene, change));
+        self.rebound |=
+            (changes.iter()).any(|change| rebinds(scene, change) || self.lays_out(scene, change));
+    }
+
+    /// Whether a change may give a mesh other texture coordinates.
+    fn lays_out(&self, scene: &dyn Scene, change: &Change) -> bool {
+        let Ok(path) = scene.path_text(change.prim) else {
+            return false;
+        };
+        let name = path.split_once(".primvars:").map(|(_, name)| name);
+        let name = name.map(|name| name.strip_suffix(":indices").unwrap_or(name));
+        name.is_some() && self.kept.iter().any(|kept| kept.bound.st() == name)
     }
 
     /// Puts the pictures that have been read since the last frame on the kept
@@ -747,7 +783,7 @@ impl LiveScene {
             let Some(skin) = &mut kept.solid.skin else {
                 continue;
             };
-            let paints = paints(&kept.materials, &self.pictures);
+            let paints = paints(&kept.bound.materials, &self.pictures);
             if skin.materials != paints {
                 Arc::make_mut(skin).materials = paints;
             }
@@ -788,11 +824,15 @@ impl LiveScene {
             let same = old.filter(|k| {
                 !rebound
                     && Arc::ptr_eq(&k.solid.triangles, &triangles)
-                    && !(later && k.materials.iter().any(|m| m.varies))
+                    && !(later && k.bound.varies())
             });
-            let (materials, skin) = match same {
-                Some(kept) => (kept.materials.clone(), kept.solid.skin.clone()),
-                None => skin(scene, mesh, triangles.len(), old, &mut self.pictures),
+            let (bound, skin) = match same {
+                Some(k) => (k.bound.clone(), k.solid.skin.clone()),
+                None => {
+                    let old =
+                        old.map(|k| (k, !rebound && Arc::ptr_eq(&k.solid.triangles, &triangles)));
+                    skin(scene, mesh, triangles.len(), old, &mut self.pictures)
+                }
             };
             // The same points stay the same allocation, so the renderer
             // keeps their normals.
@@ -810,33 +850,60 @@ impl LiveScene {
                     eye: None,
                 },
                 world: scene.prim_world(mesh, &[]).unwrap_or(IDENTITY),
-                materials,
+                bound,
             });
         }
     }
 }
 
-/// A mesh's materials, and what is drawn of them on its triangles. What has
-/// not changed since `old` stays the same allocation, for the renderer to
-/// see that it has it.
+/// What is bound to a mesh, and what is drawn of it on its triangles. What
+/// has not changed since `old` stays the same allocation, for the renderer to
+/// see that it has it. With `old` comes whether only the time has moved: a
+/// keyed colour costs no frame of play the mesh's faces and coordinates.
 fn skin(
     scene: &mut dyn Scene,
     mesh: PathId,
     triangles: usize,
-    old: Option<&Kept>,
+    old: Option<(&Kept, bool)>,
     pictures: &mut Pictures,
-) -> (Vec<Material>, Option<Arc<Skin>>) {
-    let bound = scene.mesh_materials(mesh);
-    if bound.materials.is_empty() {
-        return (Vec::new(), None);
+) -> (Bound, Option<Arc<Skin>>) {
+    let read = scene.mesh_materials(mesh);
+    if read.materials.is_empty() {
+        return Default::default();
     }
-    for map in bound.materials.iter().flat_map(maps).flatten() {
+    for map in read.materials.iter().flat_map(maps).flatten() {
         pictures.ask(scene, &map.picture);
     }
-    // A mesh is given one set of coordinates: a material's inputs share it,
-    // and so do its parts' in all but rare cases.
-    let name = (bound.materials.iter().flat_map(maps).flatten().next()).map(|map| map.st.clone());
-    let corners = name.map_or(Vec::new(), |name| scene.mesh_st(mesh, &name));
+    let mut bound = Bound {
+        materials: read.materials,
+        faces: Arc::new(read.faces),
+        st_varies: false,
+    };
+    let materials = paints(&bound.materials, pictures);
+    if let Some((
+        Kept {
+            bound: was, solid, ..
+        },
+        true,
+    )) = old
+    {
+        let same = !was.st_varies && was.faces == bound.faces && was.st() == bound.st();
+        if let Some(skin) = solid.skin.as_ref().filter(|_| same) {
+            bound.faces = was.faces.clone();
+            let skin = match skin.materials == materials {
+                true => skin.clone(),
+                false => Arc::new(Skin {
+                    materials,
+                    of: skin.of.clone(),
+                    st: skin.st.clone(),
+                }),
+            };
+            return (bound, Some(skin));
+        }
+    }
+    let corners;
+    (corners, bound.st_varies) =
+        (bound.st()).map_or_else(Default::default, |name| scene.mesh_st(mesh, name));
     let mut of: Vec<u32> = Vec::new();
     let mut counts = Vec::new();
     if !bound.faces.is_empty() || !corners.is_empty() {
@@ -845,13 +912,12 @@ fn skin(
     let st = on_triangles(&counts, &corners);
     if !bound.faces.is_empty() {
         of.reserve(triangles);
-        for (count, material) in counts.iter().zip(&bound.faces) {
+        for (count, material) in counts.iter().zip(&*bound.faces) {
             let fan = (*count as usize).saturating_sub(2);
             of.extend(std::iter::repeat_n(*material, fan));
         }
     }
-    let materials = paints(&bound.materials, pictures);
-    let old = old.and_then(|kept| kept.solid.skin.as_ref());
+    let old = old.and_then(|(kept, _)| kept.solid.skin.as_ref());
     let skin = match old.filter(|old| *old.of == of) {
         Some(old) if old.materials == materials && *old.st == st => old.clone(),
         same => Arc::new(Skin {
@@ -860,7 +926,7 @@ fn skin(
             st: Arc::new(st),
         }),
     };
-    (bound.materials, Some(skin))
+    (bound, Some(skin))
 }
 
 /// The pictures a material's inputs come from.
@@ -1686,6 +1752,148 @@ mod tests {
             let red = red.solid.skin.as_ref().unwrap().materials[0].colour;
             assert_eq!(red == Some([1.0, 0.0, 0.0]), varies);
         }
+    }
+
+    #[test]
+    fn a_keyed_material_has_no_faces_or_coordinates_read_again_for_it() {
+        let mut scene = NullScene::new();
+        let topology = MeshTopology {
+            counts: vec![3, 3],
+            indices: vec![0, 1, 2, 3, 4, 5],
+        };
+        let mesh = scene.add_solid("/Set/Card", &[0.0; 18], topology);
+        let map = MapSource {
+            picture: PictureFile {
+                file: "none.png".into(),
+                space: 0,
+            },
+            st: "st".into(),
+            ..MapSource::default()
+        };
+        let bind = |scene: &mut NullScene, opacity, faces: [u32; 2], at: f32| {
+            let keyed = Material {
+                opacity,
+                varies: true,
+                colour_map: Some(map.clone()),
+                ..Material::default()
+            };
+            let materials = MeshMaterials {
+                materials: vec![keyed, Material::default()],
+                faces: faces.to_vec(),
+            };
+            scene.bind_materials(mesh, materials);
+            scene.place_texture(mesh, "st", vec![[at, 0.0]; 6]);
+        };
+        let mut session = Session::new(scene.time_range());
+        let mut null = NullRenderer::new(8, 8);
+        let (mut live, mut bound) = (LiveScene::default(), HashSet::new());
+        let mut at = |scene: &mut NullScene, live: &mut LiveScene, time| {
+            session.set_time(time);
+            let none = Posed::new();
+            live.update(scene, &session, &mut null, &mut bound, &none, true);
+            let kept = live.kept.iter().find(|k| k.mesh == mesh).unwrap();
+            kept.solid.skin.clone().unwrap()
+        };
+        bind(&mut scene, 1.0, [0, 1], 0.0);
+        let first = at(&mut scene, &mut live, 1.0);
+        bind(&mut scene, 0.5, [0, 1], 7.0);
+        let later = at(&mut scene, &mut live, 2.0);
+        assert_eq!(later.materials[0].opacity, 0.5);
+        assert!(Arc::ptr_eq(&later.st, &first.st) && Arc::ptr_eq(&later.of, &first.of));
+
+        // Keyed faces are others at another time.
+        bind(&mut scene, 0.5, [1, 0], 7.0);
+        assert_eq!(*at(&mut scene, &mut live, 3.0).of, [1, 0]);
+        // An edit of the coordinates has all of it read.
+        bind(&mut scene, 0.5, [1, 0], 9.0);
+        for (name, read) in [("other", 7.0), ("st:indices", 9.0)] {
+            let name = format!("/Set/Card.primvars:{name}");
+            let prim = scene.declare_numbers(&name, "int[]", vec![0.0]);
+            let kind = ChangeKind::Values;
+            live.rebind(&mut scene, &[Change { kind, prim }]);
+            assert_eq!(at(&mut scene, &mut live, 3.0).st[0][0], [read, 0.0]);
+        }
+    }
+
+    /// Colours, faces and coordinates that are keyed, each on a mesh of its
+    /// own and all on one, against a stage read whole for every frame.
+    #[cfg(feature = "native-scene")]
+    #[test]
+    fn keyed_materials_look_as_if_all_was_read_for_every_frame() {
+        let dir = std::env::temp_dir().join(format!("ovrig_keyed_look_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Coordinates are read for a picture that is there, if not for its
+        // sake: this one is none.
+        std::fs::write(dir.join("card.png"), "no picture").unwrap();
+        let file = dir.join("look.usda");
+        let text = include_str!("keyed_look.usda");
+        std::fs::write(&file, text).unwrap();
+        let layer = file.to_string_lossy().replace('\\', "/");
+        let mut scene = ovrig_scene::NativeScene::open(&layer).unwrap();
+        let mut session = Session::new(scene.time_range());
+        let mut null = NullRenderer::new(8, 8);
+        let (mut live, mut seen) = (LiveScene::default(), Vec::new());
+        let mut go = |scene: &mut ovrig_scene::NativeScene, live: &mut LiveScene, what: &str| {
+            seen.clear();
+            let changes = scene.poll_changes();
+            live.rebind(scene, &changes);
+            for time in [1.0, 2.0, 3.0, 3.5, 2.0, 5.0, 1.0] {
+                session.set_time(time);
+                scene.set_time(time).unwrap();
+                let mut whole = LiveScene::default();
+                let mut look = |live: &mut LiveScene| {
+                    let mut bound = HashSet::new();
+                    live.update(scene, &session, &mut null, &mut bound, &Posed::new(), true);
+                    let of = |k: &Kept| (k.mesh, k.bound.materials.clone(), k.solid.skin.clone());
+                    live.kept.iter().map(of).collect::<Vec<_>>()
+                };
+                let (kept, read) = (look(live), look(&mut whole));
+                assert_eq!(kept.len(), 5, "{what}");
+                assert!(kept == read, "{what}, at {time}: {kept:?} is not {read:?}");
+                seen.push(kept);
+            }
+            seen.clone()
+        };
+        let first = go(&mut scene, &mut live, "as it was opened");
+        for mesh in 0..4 {
+            assert!(first[0][mesh] != first[2][mesh], "{mesh} is keyed");
+        }
+        assert!(first[0][4] == first[2][4], "the last is not");
+        let there =
+            |(_, _, skin): &(_, _, Option<Arc<Skin>>)| !skin.as_ref().unwrap().st.is_empty();
+        assert!(first[0].iter().all(there), "all have coordinates");
+
+        let edits = [
+            ("(9, 0)", "(7, 5)"),
+            (
+                "inputs:opacity.timeSamples = { 1: 1",
+                "inputs:opacity.timeSamples = { 1: 0.7",
+            ),
+            (
+                "indices.timeSamples = { 1: [0]",
+                "indices.timeSamples = { 1: [1]",
+            ),
+        ];
+        let mut now = text.to_string();
+        let mut before = first.clone();
+        for (from, to) in edits {
+            assert!(now.contains(from), "{from}");
+            now = now.replace(from, to);
+            scene.apply_layer_text(&layer, &now, "edit").unwrap();
+            let edited = go(&mut scene, &mut live, to);
+            assert!(edited != before, "{to}");
+            scene.undo().unwrap();
+            assert!(go(&mut scene, &mut live, "undone") == before, "{to}");
+            scene.redo().unwrap();
+            assert!(go(&mut scene, &mut live, "redone") == edited, "{to}");
+            before = edited;
+        }
+        // The file is another by now, and is read again.
+        std::fs::write(&file, text.replace("(9, 0)", "(4, 4)")).unwrap();
+        scene.revert_layers(false).unwrap();
+        assert!(go(&mut scene, &mut live, "from the disk") != first);
+        drop(scene);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

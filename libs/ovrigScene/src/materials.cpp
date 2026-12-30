@@ -340,11 +340,13 @@ ReadMaterial(const UsdShadeMaterial &material, UsdTimeCode time)
 } // namespace
 
 std::vector<std::array<float, 2>>
-ReadCoordinates(const UsdPrim &mesh, const std::string &name, UsdTimeCode time)
+ReadCoordinates(const UsdPrim &mesh, const std::string &name, UsdTimeCode time,
+                bool *varies)
 {
     std::vector<std::array<float, 2>> out;
     const UsdGeomPrimvar primvar =
         UsdGeomPrimvarsAPI(mesh).FindPrimvarWithInheritance(TfToken(name));
+    *varies = primvar && primvar.ValueMightBeTimeVarying();
     VtValue value;
     VtIntArray counts, indices;
     const UsdGeomMesh geometry(mesh);

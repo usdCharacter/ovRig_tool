@@ -3114,6 +3114,7 @@ extern "C" {
         out_st: *mut f32,
         capacity: u32,
         out_count: *mut u32,
+        out_varies: *mut bool,
     ) -> ovrig_status_t;
     pub fn ovrig_picture_read(
         file: ovrig_str_t,

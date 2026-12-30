@@ -78,10 +78,12 @@ struct MeshMaterials {
 MeshMaterials ReadMaterials(const UsdPrim &mesh, UsdTimeCode time);
 
 // A mesh's texture coordinates for each corner of each face, whatever they
-// were authored for. Empty when it has none of that name that fit.
+// were authored for. Empty when it has none of that name that fit. *varies:
+// they may be others at another time.
 std::vector<std::array<float, 2>> ReadCoordinates(const UsdPrim &mesh,
                                                   const std::string &name,
-                                                  UsdTimeCode time);
+                                                  UsdTimeCode time,
+                                                  bool *varies);
 
 struct Picture {
     uint32_t width = 0, height = 0;

@@ -364,8 +364,8 @@ main(int argc, char **argv)
         std::vector<float> out(24);
         uint32_t corners = 0;
         Check(ovrig_scene_mesh_st(scene.raw, scene.Id("/Set/painted"),
-                                  Str(name), out.data(), 12,
-                                  &corners) == OVRIG_OK,
+                                  Str(name), out.data(), 12, &corners,
+                                  nullptr) == OVRIG_OK,
               name + " answers");
         out.resize(corners * 2);
         return out;

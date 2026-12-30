@@ -1923,12 +1923,14 @@ OVRIG_API ovrig_status_t ovrig_scene_mesh_materials(
 
 /* A mesh's texture coordinates by a primvar's name, two for each corner of
  * each face in turn, whatever they are authored for. *out_count is the
- * corners, 0 when it has none that fit. */
+ * corners, 0 when it has none that fit. *out_varies may be NULL: whether they
+ * may be others at another time. */
 OVRIG_API ovrig_status_t ovrig_scene_mesh_st(ovrig_scene_t *scene,
                                              ovrig_path_id_t mesh,
                                              ovrig_str_t name, float *out_st,
                                              uint32_t capacity,
-                                             uint32_t *out_count);
+                                             uint32_t *out_count,
+                                             bool *out_varies);
 
 /* A picture, four bytes a texel (r, g, b, a) and row by row from the top. */
 typedef struct ovrig_picture_t ovrig_picture_t;

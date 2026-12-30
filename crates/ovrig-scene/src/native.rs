@@ -790,6 +790,9 @@ pub struct NativeScene {
     long: BTreeSet<&'static str>,
     /// Changes read while settling, for the next poll.
     polled: Vec<Change>,
+    /// The most faces a mesh with materials has had: a keyed material is read
+    /// in every frame of play, and no mesh twice over for want of room.
+    face_room: usize,
     /// The time last asked for.
     time: f64,
     /// The mover whose shapes were listed last.
@@ -1162,6 +1165,7 @@ impl NativeScene {
             foreseen_at: 0,
             long: BTreeSet::new(),
             polled: Vec::new(),
+            face_room: 0,
             time: f64::NAN,
             listed: None,
             movers: Default::default(),
@@ -4423,24 +4427,25 @@ impl Scene for NativeScene {
         }
     }
 
-    fn mesh_st(&mut self, mesh: PathId, name: &str) -> Vec<[f32; 2]> {
+    fn mesh_st(&mut self, mesh: PathId, name: &str) -> (Vec<[f32; 2]>, bool) {
         let mut st = vec![[0.0f32; 2]; 4096];
         loop {
             let capacity = u32::try_from(st.len()).unwrap_or(u32::MAX);
-            let mut count = 0;
-            // SAFETY: st holds capacity pairs; name and count outlive the
-            // call.
+            let (mut count, mut varies) = (0, false);
+            // SAFETY: st holds capacity pairs; the name and what is answered
+            // outlive the call.
             let status = unsafe {
                 let out = st.as_mut_ptr().cast::<f32>();
                 let name = sys::ovrig_str_t::borrowed(name);
-                sys::ovrig_scene_mesh_st(self.raw, mesh.0, name, out, capacity, &mut count)
+                let (count, varies) = (&mut count, &mut varies);
+                sys::ovrig_scene_mesh_st(self.raw, mesh.0, name, out, capacity, count, varies)
             };
             if status != 0 {
-                return Vec::new();
+                return Default::default();
             }
             st.resize(count as usize, [0.0; 2]);
             if count <= capacity {
-                return st;
+                return (st, varies);
             }
         }
     }
@@ -4482,7 +4487,7 @@ impl Scene for NativeScene {
             metallic_map: no_map,
         };
         let mut materials = vec![empty; 16];
-        let mut faces = vec![0u32; 4096];
+        let mut faces = vec![0u32; self.face_room.max(4096)];
         loop {
             let capacity = u32::try_from(materials.len()).unwrap_or(u32::MAX);
             let face_capacity = u32::try_from(faces.len()).unwrap_or(u32::MAX);
@@ -4533,6 +4538,7 @@ impl Scene for NativeScene {
             }
             materials.resize(count.max(capacity) as usize, empty);
             faces.resize(total.max(face_capacity) as usize, 0);
+            self.face_room = faces.len();
         }
     }
 

@@ -7457,7 +7457,7 @@ OVRIG_GUARD
 ovrig_status_t
 ovrig_scene_mesh_st(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                     ovrig_str_t name, float *out_st, uint32_t capacity,
-                    uint32_t *out_count)
+                    uint32_t *out_count, bool *out_varies)
 try {
     const char *const call = "ovrig_scene_mesh_st";
     SdfPath path;
@@ -7472,8 +7472,12 @@ try {
         return Fail(OVRIG_NOT_FOUND,
                     std::string(call) + ": no prim at " + path.GetString());
     }
-    const auto read = ovrig::ReadCoordinates(prim, Text(name),
-                                             UsdTimeCode(scene->time));
+    bool varies = false;
+    const auto read = ovrig::ReadCoordinates(
+        prim, Text(name), UsdTimeCode(scene->time), &varies);
+    if (out_varies) {
+        *out_varies = varies;
+    }
     *out_count = uint32_t(read.size());
     for (size_t i = 0; i < std::min<size_t>(read.size(), capacity); ++i) {
         out_st[i * 2] = read[i][0];

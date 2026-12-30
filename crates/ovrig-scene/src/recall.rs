@@ -451,7 +451,7 @@ questions! {
         fn mesh_points(self, mesh: PathId) -> Vec<[f32; 3]>;
         fn mesh_topology(self, mesh: PathId) -> Option<MeshTopology>;
         fn mesh_materials(self, mesh: PathId) -> MeshMaterials;
-        fn mesh_st(self, mesh: PathId, name: &str) -> Vec<[f32; 2]>;
+        fn mesh_st(self, mesh: PathId, name: &str) -> (Vec<[f32; 2]>, bool);
         fn mesh_ring(self, mesh: PathId, element: SubsetElement, indices: &[i32], shrink: bool) -> Vec<i32>;
         fn mesh_mirror(self, mesh: PathId, element: SubsetElement, axis: u32, indices: &[i32]) -> (Vec<i32>, usize);
         fn heat_layer(self, mesh: PathId, per_face: bool) -> Option<(String, u32, u32)>;
