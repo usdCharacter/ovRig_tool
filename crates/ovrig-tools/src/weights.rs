@@ -422,6 +422,8 @@ enum What {
     Wrap,
     Unwrap,
     Remove,
+    /// Works out again where along its curve a wire has each point.
+    Bind,
     Mode(&'static str),
     Field(Field),
     Paint,
@@ -535,6 +537,8 @@ struct Subject {
     mover: PathId,
     mesh: PathId,
     name: String,
+    /// It follows a curve, and can be bound to it again.
+    wire: bool,
 }
 
 /// What a stroke paints.
@@ -850,6 +854,7 @@ impl Weights {
                 mover: deformer.mover,
                 mesh: deformer.mesh,
                 name,
+                wire: deformer.type_name == "RigExecCurveMover",
             }),
             corner: self.corner,
             brush: Brush {
@@ -1153,7 +1158,9 @@ impl Weights {
         let Some(subject) = &self.subject else {
             return;
         };
-        let node = self.selected.filter(|_| !self.tree.is_empty());
+        let node = self
+            .selected
+            .filter(|_| !self.tree.is_empty() && edit != WeightEdit::Bind);
         ctx.session.commit(
             Transaction {
                 label,
@@ -1266,6 +1273,9 @@ impl Weights {
             cell(What::Add("sphere"), "+ Sphere", false),
             cell(What::Add("plane"), "+ Plane", false),
         ]);
+        if self.subject.as_ref().is_some_and(|s| s.wire) {
+            b.line(vec![cell(What::Bind, "Bind to curve again", false)]);
+        }
         if let Some(node) = self.node() {
             b.line(vec![
                 cell(What::Wrap, "Group", false),
@@ -1483,6 +1493,7 @@ impl Weights {
             What::Wrap => "group".into(),
             What::Unwrap => "ungroup".into(),
             What::Remove => "remove".into(),
+            What::Bind => "bind".into(),
             What::Mode(mode) => format!("mode:{mode}"),
             What::Field(field) => format!("field:{}", field.word()),
             What::Paint => "paint".into(),
@@ -1540,6 +1551,10 @@ impl Weights {
             What::Wrap => self.commit(ctx, format!("Group {name}"), WeightEdit::Wrap, false),
             What::Unwrap => self.commit(ctx, format!("Ungroup {name}"), WeightEdit::Unwrap, false),
             What::Remove => self.commit(ctx, format!("Remove {name}"), WeightEdit::Remove, false),
+            What::Bind => {
+                let of = self.subject.as_ref().map_or("", |s| &s.name);
+                self.commit(ctx, format!("Bind {of} again"), WeightEdit::Bind, false);
+            }
             What::Mode(mode) => self.commit(
                 ctx,
                 format!("Combine {name} by {mode}"),

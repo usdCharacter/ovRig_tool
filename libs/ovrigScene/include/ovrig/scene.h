@@ -83,14 +83,16 @@ typedef enum ovrig_rig_fault {
     OVRIG_RIG_FAULT_OTHER = 0,       /* what `reason` says */
     OVRIG_RIG_FAULT_SKIN_WEIGHTS = 1, /* negative, or no numbers */
     OVRIG_RIG_FAULT_SKIN_JOINTS = 2,  /* of joints the skin does not have */
-    OVRIG_RIG_FAULT_SKIN_COUNT = 3    /* not as many as the mesh's points */
+    OVRIG_RIG_FAULT_SKIN_COUNT = 3,   /* not as many as the mesh's points */
+    OVRIG_RIG_FAULT_MOVER = 4         /* another mover is left out: `reason` */
 } ovrig_rig_fault_t;
 
 /* A rig that does not evaluate, or one that does without a skin of its. */
 typedef struct ovrig_bad_rig {
     ovrig_path_id_t rig;
     ovrig_rig_fault_t fault;
-    ovrig_path_id_t mesh; /* the skin's; 0 for OVRIG_RIG_FAULT_OTHER */
+    ovrig_path_id_t mesh; /* the skin's; 0 for OVRIG_RIG_FAULT_OTHER, and the
+                             mover itself for OVRIG_RIG_FAULT_MOVER */
     uint32_t point_count; /* how many of its points are at fault, if some */
     bool stands;          /* the rig does not evaluate */
     ovrig_str_t reason;   /* as RigExec gives it; until the next evaluation */
@@ -98,7 +100,9 @@ typedef struct ovrig_bad_rig {
 
 /* The first rig that is not in the newest packet because it did not evaluate:
  * whoever draws the packets has it in the last pose it had. With none, the
- * first that had to leave a skin out. OVRIG_NOT_FOUND when all is well.
+ * first that had to leave a skin or another mover out, as it was opened or
+ * since: a mover made here is told of once it has run. OVRIG_NOT_FOUND when
+ * all is well.
  * Evaluates nothing, and looks for the fault once for each packet. */
 OVRIG_API ovrig_status_t ovrig_scene_bad_rig(ovrig_scene_t *scene,
                                              ovrig_bad_rig_t *out_rig);
@@ -1515,6 +1519,7 @@ typedef struct ovrig_value_info {
     bool array;
     bool has_low; /* the attribute's limits metadata, soft before hard */
     bool has_high;
+    bool strict; /* RigExec refuses a value past them */
     double low;
     double high;
 } ovrig_value_info_t;
@@ -1820,7 +1825,11 @@ typedef enum ovrig_weight_op_t {
     OVRIG_WEIGHT_SET_VALUES = 8,
     /* A static weight's values as (index, weight) pairs and after them
      * the weight of every other point: it becomes sparse. */
-    OVRIG_WEIGHT_SET_SPARSE = 9
+    OVRIG_WEIGHT_SET_SPARSE = 9,
+    /* Computes again where along its curve a wire (RigExecCurveMover) has
+     * each point its weight reaches, from the mesh and the curve at rest.
+     * Of the mover, without a node. */
+    OVRIG_WEIGHT_BIND = 10
 } ovrig_weight_op_t;
 
 /* Queues an edit of a mover's weight composite. Every object it authors
@@ -1828,7 +1837,7 @@ typedef enum ovrig_weight_op_t {
  * rig could not evaluate after is refused at commit with the reason:
  * OVRIG_INVALID_ARGUMENT. One op is one change of the edit's undo step.
  * `node` is OVRIG_INVALID_PATH_ID for an add with nothing to stand
- * beside. */
+ * beside, and for a bind. */
 OVRIG_API ovrig_status_t
 ovrig_edit_weight(ovrig_edit_t *edit, ovrig_path_id_t mover,
                   ovrig_path_id_t node, ovrig_weight_op_t op, ovrig_str_t text,

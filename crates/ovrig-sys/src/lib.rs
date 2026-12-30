@@ -432,6 +432,7 @@ pub struct ovrig_value_info_t {
     pub array: bool,
     pub has_low: bool,
     pub has_high: bool,
+    pub strict: bool,
     pub low: f64,
     pub high: f64,
 }
@@ -876,6 +877,7 @@ pub const OVRIG_WEIGHT_SET_FALLOFF: ovrig_weight_op_t = 7;
 pub const OVRIG_WEIGHT_SET_VALUES: ovrig_weight_op_t = 8;
 /// A static weight's sparse values.
 pub const OVRIG_WEIGHT_SET_SPARSE: ovrig_weight_op_t = 9;
+pub const OVRIG_WEIGHT_BIND: ovrig_weight_op_t = 10;
 
 /// The drawn mesh a ray met first (`ovrig_mesh_hit_t`).
 #[repr(C)]

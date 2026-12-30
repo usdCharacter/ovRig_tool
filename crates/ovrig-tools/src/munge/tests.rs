@@ -317,6 +317,42 @@ fn whole_numbers_and_limits_are_kept_to() {
 }
 
 #[test]
+fn a_typed_number_is_held_to_what_the_rig_takes_and_shows_it() {
+    for (strict, typed, kept) in [
+        (true, "-0.4", 0.0),
+        (true, "7", 1.0),
+        (true, "0.25", 0.25),
+        (false, "7", 7.0),
+    ] {
+        let mut b = Bench::new(|scene| {
+            let weight = scene.declare_numbers("/Prop.weight", "float", vec![0.5]);
+            scene.limit(weight, 0.0, 1.0);
+            if strict {
+                scene.be_strict(weight);
+            }
+        });
+        b.open("weight");
+        let at = b.find("type");
+        b.tap(PEN, at);
+        assert!(b.munge.wants_text());
+        let mut ctx = ToolContext {
+            session: &mut b.session,
+            scene: &mut b.scene,
+            view: &b.view,
+        };
+        for _ in 0..3 {
+            b.munge.on_text(&mut ctx, &TextInput::Backspace).unwrap();
+        }
+        for input in [TextInput::Insert(typed.into()), TextInput::Submit] {
+            b.munge.on_text(&mut ctx, &input).unwrap();
+        }
+        assert_eq!(b.munge.pad.as_ref().unwrap().numbers, [kept]);
+        b.settle();
+        assert_eq!(b.numbers("weight"), [kept]);
+    }
+}
+
+#[test]
 fn a_vector_moves_a_lane_at_a_time_or_all_by_its_name() {
     let mut b = with("xformOp:scale", "double3", &[1.0, 1.0, 1.0]);
     b.open("xformOp:scale");

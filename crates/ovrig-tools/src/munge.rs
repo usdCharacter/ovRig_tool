@@ -1200,7 +1200,8 @@ impl Munge {
         let text = typing.field.text().to_string();
         let edit = match typing.target {
             Target::Numbers => match outliner::parse_numbers(&text, pad.ty.stride as u32) {
-                Ok(numbers) => {
+                Ok(mut numbers) => {
+                    pad.info.hold(&mut numbers);
                     pad.numbers = numbers;
                     pad.numbers_edit()
                 }

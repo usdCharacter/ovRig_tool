@@ -717,6 +717,9 @@ pub enum WeightEdit {
         /// The weight of every other point.
         rest: f32,
     },
+    /// Computes a wire's bind coordinates again, from the mesh and the curve
+    /// at rest. Of the mover, without a node.
+    Bind,
 }
 
 /// What a brush reaches on a posed mesh, measured along its surface
@@ -3261,6 +3264,11 @@ pub enum RigFault {
     SkinCount {
         /// The skin's mesh.
         mesh: PathId,
+    },
+    /// The rig does without a mover, not a skin, that ran before.
+    Mover {
+        /// Its prim.
+        mover: PathId,
     },
     /// Anything else. Of a skin, if the rig does not stand, of this mesh.
     Other {

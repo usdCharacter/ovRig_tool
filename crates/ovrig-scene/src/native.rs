@@ -1348,6 +1348,7 @@ impl NativeScene {
                         values.push(f64::from(*rest));
                         (sys::OVRIG_WEIGHT_SET_SPARSE, "")
                     }
+                    WeightEdit::Bind => (sys::OVRIG_WEIGHT_BIND, ""),
                 };
                 let count = u32::try_from(values.len()).unwrap_or(u32::MAX);
                 // SAFETY: as above; the text and the values are borrowed
@@ -2586,6 +2587,7 @@ impl Scene for NativeScene {
                 1 => RigFault::SkinWeights { mesh, points },
                 2 => RigFault::SkinJoints { mesh, points },
                 3 => RigFault::SkinCount { mesh },
+                4 => RigFault::Mover { mover: mesh },
                 _ => RigFault::Other { mesh },
             },
             // SAFETY: a view of the scene's, which stays until it evaluates.
@@ -3437,6 +3439,7 @@ impl Scene for NativeScene {
             array: raw.array,
             low: raw.has_low.then_some(raw.low),
             high: raw.has_high.then_some(raw.high),
+            strict: raw.strict,
         })
     }
 

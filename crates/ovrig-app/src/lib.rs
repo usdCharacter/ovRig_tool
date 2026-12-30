@@ -478,6 +478,13 @@ fn bad_rig_text(scene: &dyn Scene, bad: &BadRig) -> String {
             let mesh = name(mesh);
             format!("{mesh}: the skin weights don't fit the number of points, so {what}")
         }
+        RigFault::Mover { mover } => {
+            let reason = bad.reason.trim_end_matches(';');
+            notice_text(&format!(
+                "{}: The rig does without it. {reason}",
+                name(mover)
+            ))
+        }
         RigFault::Other { mesh } => {
             let of = name(if mesh.0 == 0 { bad.rig } else { mesh });
             let reason = bad.reason.trim_end_matches(';');
@@ -3691,6 +3698,8 @@ mod tests {
     #[cfg(feature = "native-scene")]
     mod trees;
     mod walk;
+    #[cfg(feature = "native-scene")]
+    mod wire;
 
     #[test]
     fn the_strip_and_the_timeline_look_as_if_drawn_every_frame() {

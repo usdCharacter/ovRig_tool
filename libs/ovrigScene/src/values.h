@@ -72,7 +72,7 @@ std::vector<std::string> ChoicesOf(const UsdAttribute &attr, UsdTimeCode time);
 // The range an attribute's limits metadata gives it, soft before hard.
 // Either end can be missing; false when both are.
 bool LimitsOf(const UsdAttribute &attr, double *low, bool *hasLow, double *high,
-              bool *hasHigh);
+              bool *hasHigh, bool *strict);
 
 // A prim's local-to-world at a time, with these attributes reading the
 // numbers given in place of the stage's: where a transform op being dragged

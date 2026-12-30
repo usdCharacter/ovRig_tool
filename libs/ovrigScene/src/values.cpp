@@ -33,6 +33,8 @@
 #include "pxr/usd/usdGeom/xformOp.h"
 #include "pxr/usd/usdGeom/xformable.h"
 
+#include "rigExecSchema/schemaTokens.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -483,9 +485,9 @@ ChoicesOf(const UsdAttribute &attr, UsdTimeCode time)
 
 bool
 LimitsOf(const UsdAttribute &attr, double *low, bool *hasLow, double *high,
-         bool *hasHigh)
+         bool *hasHigh, bool *strict)
 {
-    *hasLow = *hasHigh = false;
+    *hasLow = *hasHigh = *strict = false;
     // A vector's limits are vectors: a slider takes the widest of them.
     const auto read = [](const VtValue &value, bool lowest, double *out) {
         std::vector<double> numbers;
@@ -510,6 +512,22 @@ LimitsOf(const UsdAttribute &attr, double *low, bool *hasLow, double *high,
     }
     if (*hasLow && *hasHigh && *low >= *high) {
         *hasLow = *hasHigh = false;
+    }
+    // What RigExec refuses a strict weight for, which its schema doesn't say.
+    static const TfToken kDefault(rigExec::SchemaAttrText::rigExecDefaultWeight),
+        kPolicy(rigExec::SchemaAttrText::rigExecRangePolicy);
+    if (attr.GetName() == kDefault) {
+        const UsdPrim prim = attr.GetPrim();
+        TfToken policy = rigExec::SchemaFallback::RangePolicyFor(
+            prim.GetTypeName());
+        if (const UsdAttribute of = prim.GetAttribute(kPolicy)) {
+            of.Get(&policy);
+        }
+        if (policy == rigExec::SchemaValueText::strict) {
+            *low = 0;
+            *high = 1;
+            *hasLow = *hasHigh = *strict = true;
+        }
     }
     return *hasLow || *hasHigh;
 }

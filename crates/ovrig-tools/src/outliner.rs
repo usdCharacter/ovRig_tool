@@ -39,7 +39,8 @@ use ovrig_overlay::{grip, layers, theme, Closer, FieldLook, Filter};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
-    font, PathId, PointerDevice, PrimInfo, PropertyInfo, Rect, Result, Rgba, ValueSource, Vec2,
+    font, PathId, PointerDevice, PrimInfo, PropertyInfo, Rect, Result, Rgba, ValueInfo,
+    ValueSource, Vec2,
 };
 use ovrig_viewport::Viewport;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -824,6 +825,8 @@ struct Scrub {
     start: Vec<f64>,
     values: Vec<f64>,
     fine: bool,
+    /// Its range, once it moved.
+    info: Option<ValueInfo>,
 }
 
 /// Prims being dragged to a new place among their siblings.
@@ -1250,6 +1253,7 @@ impl Outliner {
             values: start.clone(),
             start,
             fine,
+            info: None,
         });
         true
     }
@@ -1264,6 +1268,12 @@ impl Outliner {
         scrub.travel += f64::from(to.x - scrub.last_x) * gear;
         scrub.last_x = to.x;
         scrub.values[at] = scrubbed(scrub.start[at], scrub.travel, gear, scrub.fine, integer);
+        if scrub.info.is_none() {
+            scrub.info = ctx.scene.value_info(scrub.property.path);
+        }
+        if let Some(info) = &scrub.info {
+            info.hold(&mut scrub.values);
+        }
         self.ahead.numbers(ctx, &scrub.property, &scrub.values)
     }
 
@@ -1415,7 +1425,10 @@ impl Outliner {
         };
         match parse_numbers(typing.field.text(), typing.property.components) {
             Err(why) => typing.note = Some(why),
-            Ok(values) => {
+            Ok(mut values) => {
+                if let Some(info) = ctx.scene.value_info(typing.property.path) {
+                    info.hold(&mut values);
+                }
                 let label = format!("Set {}", typing.property.name);
                 let property = typing.property.clone();
                 let attribute = property.path;
@@ -2596,6 +2609,27 @@ mod tests {
         ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert_eq!(scene.attribute_value(tx), Some(vec![4.5]));
         assert_eq!(session.history.undo(), Some("Set avars:tx"));
+
+        // One the rig is strict about takes the end of its range.
+        scene.declare_numbers("/Rig/Root_ctl.avars:tx", "double", vec![4.5]);
+        scene.limit(tx, 0.0, 1.0);
+        scene.be_strict(tx);
+        // Not a double tap on the first.
+        std::thread::sleep(std::time::Duration::from_secs_f64(DOUBLE_TAP + 0.05));
+        draw(&mut tool, &mut scene, &mut session);
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool
+            .on_gesture(&mut ctx, &tap(at(2, value + 20.0)))
+            .unwrap());
+        for input in [TextInput::Insert("9".into()), TextInput::Submit] {
+            assert!(tool.on_text(&mut ctx, &input).unwrap());
+        }
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
+        assert_eq!(scene.attribute_value(tx), Some(vec![1.0]));
 
         // The box at the left deactivates the rig.
         let mut ctx = ToolContext {

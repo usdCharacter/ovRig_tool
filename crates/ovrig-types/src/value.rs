@@ -134,6 +134,20 @@ pub struct ValueInfo {
     pub low: Option<f64>,
     /// The most.
     pub high: Option<f64>,
+    /// The rig refuses a value past them.
+    pub strict: bool,
+}
+
+impl ValueInfo {
+    /// Holds what was typed or dragged to the range a rig is strict about;
+    /// other limits may be gone past. No number is the lower end.
+    pub fn hold(&self, values: &mut [f64]) {
+        if let (true, Some(low), Some(high)) = (self.strict, self.low, self.high) {
+            for value in values {
+                *value = value.max(low).min(high);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

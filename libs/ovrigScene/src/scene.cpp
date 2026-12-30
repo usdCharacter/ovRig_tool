@@ -573,6 +573,8 @@ struct Change {
     // before it and has not been with it.
     bool compiles = false;
     SdfPath unproven;
+    // What that rig did without already.
+    std::set<SdfPath> leftOut;
     // An order change: the children of primPath, or the root prims.
     bool order = false;
     std::vector<TfToken> orderBefore;
@@ -711,8 +713,9 @@ struct Step {
     std::vector<Change> changes;
     // It changes what a rig is compiled from.
     bool compiles = false;
-    // The rigs that evaluated before it and have not been with it.
-    std::set<SdfPath> unproven;
+    // The rigs that evaluated before it and have not been with it, and what
+    // each did without already.
+    std::map<SdfPath, std::set<SdfPath>> unproven;
 };
 
 // An operation as recorded before commit.
@@ -1759,8 +1762,8 @@ struct ovrig_scene : public TfWeakBase {
     uint64_t shapeWiringTurns = 0;
 
     // Whether a change is of the numbers a mover has for each of a mesh's
-    // points and no more: its joint weights, a painted weight, a shape's
-    // offsets. They say how points move. What the panels list, the order the
+    // points and no more: its joint weights, a painted weight, where a wire
+    // has them, a shape's offsets. They say how points move. What the panels list, the order the
     // rig runs in and where a control or a pose stands say nothing of them, so
     // none of that is read again after a stroke.
     bool IsMeshNumbers(const SdfPath &path) const
@@ -1781,6 +1784,10 @@ struct ovrig_scene : public TfWeakBase {
             return false;
         }
         const TfToken &name = path.GetNameToken();
+        static const TfToken kBind(rigExecBindCoordinates);
+        if (name == kBind) {
+            return true; // of a wire or of what holds them for it
+        }
         const bool skin = kSkin.count(name), painted = kPainted.count(name),
                    offsets = kOffsets.count(name);
         if (!skin && !painted && !offsets) {
@@ -2148,12 +2155,21 @@ struct ovrig_scene : public TfWeakBase {
                 }
             }
             if (!rig.frame || !rig.frame->IsValid()) {
+                // What stopped it goes before what a rig that runs may say
+                // too: a notice has room for the first alone.
+                std::string others, warnings;
                 rig.problems.clear();
                 const size_t n =
                     rig.frame ? rig.frame->GetDiagnosticCount() : 0;
                 for (size_t i = 0; i < n; ++i) {
-                    rig.problems += " " + rig.frame->GetDiagnostic(i) + ";";
+                    const std::string said = rig.frame->GetDiagnostic(i);
+                    std::string &to = said.rfind("warning:", 0) == 0 ? warnings
+                                      : said.find(" failed: ") == said.npos
+                                          ? others
+                                          : rig.problems;
+                    to += " " + said + ";";
                 }
+                rig.problems += others + warnings;
                 problems += rig.path.GetString() + ":" + rig.problems;
                 rig.frame.reset();
                 continue;
@@ -2248,6 +2264,9 @@ struct ovrig_scene : public TfWeakBase {
     ovrig_bad_rig_t badRig{};
     std::string badRigReason;
     ovrig_generation_t badRigOf = 0;
+    // The movers made here that never ran, as a new one may want more than its
+    // schema gives it: nothing is said of them.
+    std::set<SdfPath> neverRan;
 
     // Works out what of the touch index a changed object leaves standing.
     void TouchChanged(const SdfPath &path)
@@ -3613,25 +3632,61 @@ Runs(ovrig_scene &scene, const Rig &rig, bool posed = false)
     return bool(rig.frame);
 }
 
-// The rig has to evaluate with what an edit authored, or the edit is not
-// kept. `ran` is whether it did before, `compiles` whether it has to be
-// compiled for it.
+// What a rig does without: movers that are not right.
+std::set<SdfPath>
+LeftOut(const Rig &rig)
+{
+    std::set<SdfPath> out;
+    for (const auto &[path, reason] : rig.evaluator->GetSkippedOperations()) {
+        out.insert(path);
+    }
+    return out;
+}
+
+// Why an edit is not kept: the rig does not evaluate with it, or does without
+// a mover it had. Empty if it is.
+std::string
+Broken(const ovrig_scene &scene, const Rig &rig,
+       const std::set<SdfPath> &before)
+{
+    if (!rig.frame) {
+        return "edit: the rig does not evaluate with it:" + rig.problems;
+    }
+    for (const auto &[path, reason] : rig.evaluator->GetSkippedOperations()) {
+        // One made here is let be until it is whole.
+        if (!before.count(path) && !scene.neverRan.count(path)) {
+            return "edit: the rig would do without " + path.GetName() +
+                   " with it: " + reason;
+        }
+    }
+    return std::string();
+}
+
+// The rig has to evaluate with what an edit authored, and with every mover it
+// had, or the edit is not kept. `ran` is whether it did before, `compiles`
+// whether it has to be compiled for it.
 ovrig_status_t
 StillEvaluates(ovrig_scene &scene, const SdfPath &rigPath, bool ran,
                bool compiles, Change *out)
 {
     out->compiles = compiles;
+    // As the last compile left them: nothing has evaluated the edit yet.
+    std::set<SdfPath> before;
+    if (const Rig *const rig = scene.RigOf(rigPath)) {
+        before = LeftOut(*rig);
+    }
     if (scene.evaluatesLater) {
         scene.compileDue = scene.compileDue || compiles;
         out->unproven = ran ? rigPath : SdfPath();
+        out->leftOut = std::move(before);
         return OVRIG_OK;
     }
     scene.Evaluate();
-    const Rig *rig = scene.RigOf(rigPath);
-    if (ran && rig && !rig->frame) {
-        return Fail(OVRIG_INVALID_ARGUMENT,
-                    "edit: the rig does not evaluate with it:" +
-                        rig->problems);
+    if (const Rig *const rig = ran ? scene.RigOf(rigPath) : nullptr) {
+        const std::string why = Broken(scene, *rig, before);
+        if (!why.empty()) {
+            return Fail(OVRIG_INVALID_ARGUMENT, why);
+        }
     }
     return OVRIG_OK;
 }
@@ -3656,10 +3711,10 @@ Prove(ovrig_scene &scene)
     std::string why;
     const auto broken = [&] {
         for (const Step &step : scene.undo) {
-            for (const SdfPath &path : step.unproven) {
+            for (const auto &[path, before] : step.unproven) {
                 const Rig *const rig = scene.RigOf(path);
-                if (rig && !rig->frame) {
-                    why = rig->problems;
+                why = rig ? Broken(scene, *rig, before) : std::string();
+                if (!why.empty()) {
                     return true;
                 }
             }
@@ -3685,7 +3740,7 @@ Prove(ovrig_scene &scene)
         } catch (const std::exception &) {
         }
         ++scene.takenBack;
-        scene.takenWhy = "edit: the rig does not evaluate with it:" + why;
+        scene.takenWhy = why;
         scene.Evaluate();
     }
     for (Step &step : scene.undo) {
@@ -3727,9 +3782,10 @@ FinishCompile(ovrig_scene &scene)
     Prove(scene);
 }
 
-// A weight composite edit. The change is the node's own spec for a value
-// and the rig's otherwise: an add or a remove touches the mover, the
-// combines and the Weights scope together.
+// A weight composite edit. The change is of the values it writes for a value,
+// on the node and on what goes with it, a wire's bind coordinates; and the
+// rig's own spec otherwise: an add or a remove touches the mover, the combines
+// and the Weights scope together.
 ovrig_status_t
 ApplyWeight(ovrig_scene &scene, const PendingOp &op,
             const SdfLayerHandle &layer, Change *out)
@@ -3747,25 +3803,56 @@ ApplyWeight(ovrig_scene &scene, const PendingOp &op,
     MoverPoints(scene, *rig, mover, &edit);
     const bool ran = Runs(scene, *rig);
     const SdfPath rigPath = rig->path;
-    // From the mode on, an edit is of the node's own values.
-    const bool local = op.index >= uint32_t(rigExec::RigExecWeightOp::Mode) &&
-                       scene.stage->GetPrimAtPath(op.arcTarget);
-    out->prim = true;
-    out->layer = layer;
-    out->primPath = scene.stage->GetEditTarget().MapToSpecPath(
-        local ? op.arcTarget : rigPath);
-    out->primBefore = PrimSnapshot::Take(layer, out->primPath);
-    if (const ovrig_status_t s = Author(layer, [&]() {
-            rigExec::RigExecApplyWeightEdit(scene.stage, rigPath, op.path,
-                                            op.arcTarget, edit);
-        })) {
-        return s;
+    // From the mode on, an edit is of the node's own values, or of where the
+    // mover has its points.
+    const bool local = edit.op == rigExec::RigExecWeightOp::Bind ||
+                       (op.index >= uint32_t(rigExec::RigExecWeightOp::Mode) &&
+                        scene.stage->GetPrimAtPath(op.arcTarget));
+    const auto apply = [&]() {
+        rigExec::RigExecApplyWeightEdit(scene.stage, rigPath, op.path,
+                                        op.arcTarget, edit);
+    };
+    // All it writes, on the node and on what goes with it.
+    SdfPathVector specs;
+    try {
+        for (const SdfPath &path : rigExec::RigExecWeightEditPrims(
+                 scene.stage, rigPath, op.path, op.arcTarget, edit)) {
+            specs.push_back(scene.stage->GetEditTarget().MapToSpecPath(path));
+        }
+    } catch (const std::exception &error) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    std::string("edit: ") + error.what());
     }
+    if (local) {
+        if (const ovrig_status_t s = AuthorValues(layer, specs, out, apply)) {
+            return s;
+        }
+    } else {
+        std::vector<Change> whole;
+        for (const SdfPath &spec : specs) {
+            Change one;
+            one.prim = true;
+            one.layer = layer;
+            one.primPath = spec;
+            one.primBefore = PrimSnapshot::Take(layer, spec);
+            whole.push_back(std::move(one));
+        }
+        if (const ovrig_status_t s = Author(layer, apply)) {
+            return s;
+        }
+        for (Change &one : whole) {
+            one.primAfter = PrimSnapshot::Take(layer, one.primPath);
+        }
+        out->specs = std::move(whole);
+    }
+    // Points new to a sparse weight, or places new to a wire, have the rig's
+    // program built again, as taking them back has. What the rig takes up
+    // without that waits for no thread.
     if (const ovrig_status_t s =
-            StillEvaluates(scene, rigPath, ran, !local, out)) {
+            StillEvaluates(scene, rigPath, ran, true, out)) {
+        out->Undo();
         return s;
     }
-    out->primAfter = PrimSnapshot::Take(layer, out->primPath);
     return OVRIG_OK;
 }
 
@@ -5643,6 +5730,7 @@ ApplyPrim(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
             return Fail(OVRIG_ERROR,
                         "edit: could not define " + op.path.GetString());
         }
+        scene.neverRan.insert(op.path);
     } else if (!scene.stage->RemovePrim(op.path)) {
         return Fail(OVRIG_ERROR, "edit: the edit target has no opinion on " +
                                      op.path.GetString());
@@ -5671,6 +5759,7 @@ ApplyAddOperator(ovrig_scene &scene, const PendingOp &op,
         return Fail(OVRIG_ERROR,
                     "edit: there is already a prim at " + op.path.GetString());
     }
+    scene.neverRan.insert(op.path);
     out->prim = true;
     out->layer = layer;
     out->primPath = spec;
@@ -7262,15 +7351,31 @@ FindBadRig(ovrig_scene_t &scene)
         scene.badRigReason = rig.problems;
         return;
     }
+    const auto leftOut = [&](const SdfPath &path) {
+        return std::any_of(
+            scene.rigs.begin(), scene.rigs.end(), [&](const Rig &rig) {
+                return rig.evaluator->GetSkippedOperations().count(path) > 0;
+            });
+    };
+    for (auto it = scene.neverRan.begin(); it != scene.neverRan.end();) {
+        it = leftOut(*it) ? std::next(it) : scene.neverRan.erase(it);
+    }
     for (const Rig &rig : scene.rigs) {
         for (const auto &[path, reason] :
              rig.evaluator->GetSkippedOperations()) {
             const UsdPrim prim = scene.stage->GetPrimAtPath(path);
+            if (bad.rig || !prim ||
+                (!IsSkin(prim) && scene.neverRan.count(path))) {
+                continue;
+            }
             if (IsSkin(prim)) {
                 of(rig, prim);
-                scene.badRigReason = reason;
-                return;
+            } else {
+                bad.rig = scene.InternPath(rig.path);
+                bad.fault = OVRIG_RIG_FAULT_MOVER;
+                bad.mesh = scene.InternPath(path);
             }
+            scene.badRigReason = reason;
         }
     }
 }
@@ -12003,7 +12108,7 @@ try {
     PendingOp pending;
     if (!edit || !edit->scene->Path(mover, &pending.path) ||
         !pending.path.IsPrimPath() || op < OVRIG_WEIGHT_ADD ||
-        op > OVRIG_WEIGHT_SET_SPARSE || (count && !values)) {
+        op > OVRIG_WEIGHT_BIND || (count && !values)) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_edit_weight: not a mover and a weight edit");
     }
@@ -12012,7 +12117,9 @@ try {
          !pending.arcTarget.IsPrimPath())) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_edit_weight: not a node");
     }
-    if (op != OVRIG_WEIGHT_ADD && pending.arcTarget.IsEmpty()) {
+    if (op == OVRIG_WEIGHT_BIND) {
+        pending.arcTarget = SdfPath();
+    } else if (op != OVRIG_WEIGHT_ADD && pending.arcTarget.IsEmpty()) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_edit_weight: the edit needs a node");
     }
@@ -13237,7 +13344,8 @@ try {
     info.length = value.IsEmpty()         ? 0
                   : value.IsArrayValued() ? uint32_t(value.GetArraySize())
                                           : 1;
-    ovrig::LimitsOf(attr, &info.low, &info.has_low, &info.high, &info.has_high);
+    ovrig::LimitsOf(attr, &info.low, &info.has_low, &info.high, &info.has_high,
+                    &info.strict);
     *out_info = info;
     return OVRIG_OK;
 }
@@ -13761,7 +13869,7 @@ try {
         change.Remember();
         step.compiles = step.compiles || change.compiles;
         if (!change.unproven.IsEmpty()) {
-            step.unproven.insert(change.unproven);
+            step.unproven.emplace(change.unproven, std::move(change.leftOut));
         }
         step.changes.push_back(std::move(change));
     }

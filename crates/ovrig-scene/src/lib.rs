@@ -27,7 +27,7 @@ use ovrig_types::{
     TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, ValueType, Vec2, WeightEdit,
     WeightKind, WeightNode, IDENTITY,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -1866,6 +1866,8 @@ pub struct NullScene {
     /// What a declared attribute is picked from, and its limits.
     choices: HashMap<PathId, Vec<String>>,
     limits: HashMap<PathId, (f64, f64)>,
+    /// Those a rig refuses a value past.
+    strict: HashSet<PathId>,
     /// Meshes a test added, each with its topology; its points are its
     /// `points` attribute's.
     solids: Vec<(PathId, MeshTopology)>,
@@ -2384,6 +2386,7 @@ impl NullScene {
             texts: HashMap::new(),
             choices: HashMap::new(),
             limits: HashMap::new(),
+            strict: HashSet::new(),
             solids: Vec::new(),
             materials: HashMap::new(),
             coordinates: HashMap::new(),
@@ -3426,6 +3429,11 @@ impl NullScene {
         self.texts.insert(id, owned(texts));
         self.choices.insert(id, owned(choices));
         id
+    }
+
+    /// Has the rig refuse a value past an attribute's limits.
+    pub fn be_strict(&mut self, attribute: PathId) {
+        self.strict.insert(attribute);
     }
 
     /// Gives an attribute limits, as its metadata would.
@@ -5015,6 +5023,7 @@ impl Scene for NullScene {
             array: read.array,
             low: limits.map(|l| l.0),
             high: limits.map(|l| l.1),
+            strict: self.strict.contains(&attribute),
         })
     }
 
@@ -7289,6 +7298,12 @@ impl NullScene {
             });
             prim
         };
+        if *edit == WeightEdit::Bind {
+            return match self.deformers[deformer].type_name.as_str() {
+                "RigExecCurveMover" => Ok(()),
+                _ => Err(invalid("not a wire")),
+            };
+        }
         if let WeightEdit::Add(kind) = edit {
             let at = node.and_then(|n| self.weight(n)).cloned();
             let combine = match (&at, root.and_then(|r| self.weight(r))) {
@@ -7369,7 +7384,7 @@ impl NullScene {
             }
         };
         match edit {
-            WeightEdit::Add(_) => unreachable!("handled above"),
+            WeightEdit::Add(_) | WeightEdit::Bind => unreachable!("handled above"),
             WeightEdit::Wrap => {
                 let group = define(self, "combine", WeightKind::Combine);
                 replace(self, prim, vec![group]);
