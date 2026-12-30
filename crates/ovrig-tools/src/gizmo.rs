@@ -1215,9 +1215,11 @@ impl Gizmo {
                 drag.recent.remove(1);
             }
             let world = math::mul(&avars.matrix(), &target.frame.channel_space);
-            ctx.session.previews += 1;
-            drag.recent.push((ctx.session.previews, world));
+            drag.recent.push((ctx.session.previews + 1, world));
         }
+        // Every set of values has its number, whatever is in hand: the
+        // pose on show says which it is of, to the wires too.
+        ctx.session.previews += 1;
         let values: Vec<(PathId, Vec<f64>)> = drag
             .targets
             .iter()
