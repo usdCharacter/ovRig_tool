@@ -1042,7 +1042,8 @@ mod tests {
         scene.set_overrides(&[]).unwrap();
         let asked = Recording::new(&mut scene);
         asked.control_frame(hand).unwrap();
-        let away = Away::recalling(scene.time_range(), asked.into_memo());
+        let memo = asked.into_memo();
+        let away = Away::recalling(scene.time_range(), memo);
         let left = away.left();
         left.lock().unwrap().renewed = true;
         assert_eq!(away.control_frame(hand).unwrap().world, old);
