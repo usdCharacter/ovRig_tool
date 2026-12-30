@@ -323,8 +323,13 @@ struct Loan {
     /// That thread panicked, and why. It caught it and gave the scene
     /// back: nothing is lent again in this run of the app.
     broke: Option<String>,
-    /// A test has it panic at its next pose.
+    /// The commits were taken to land: a panic from here on may have left
+    /// them half on the stage.
+    landing: bool,
+    /// A test has it panic at its next pose, or once the drag has ended,
+    /// before its commits land.
     trip: bool,
+    trip_after: bool,
 }
 
 /// OVRIG_POSE_PANIC=N has the thread a scene is lent to panic at its Nth
@@ -1315,12 +1320,15 @@ impl App {
                 let after = loop {
                     // The drag has ended and left its commits: after the pose
                     // of its last values, which are still to be seen.
-                    let after = home.loan.lock().ok().and_then(|mut loan| loan.after.take());
-                    if after.is_none() && home.calls() {
+                    // They stay where they are until they land: whatever
+                    // happens to this thread before, they are not lost
+                    // with it ([`App::land`] puts them back).
+                    let after = home.loan.lock().is_ok_and(|loan| loan.after.is_some());
+                    if !after && home.calls() {
                         // Called home: values still waiting are put up there
                         // ([`App::catch_up`]), which is sooner than a pose of
                         // them made here first.
-                        break None;
+                        break false;
                     }
                     let next = home.left.lock().ok().and_then(|mut left| {
                         // Not before they are numbered ([`App::number_left`]).
@@ -1339,7 +1347,7 @@ impl App {
                     // One that stands is answered once for each pose.
                     let asked = asked.or_else(|| standing.clone().filter(|_| covered != at));
                     let Some((values, curves, given, number)) = next else {
-                        if after.is_some() {
+                        if after {
                             break after;
                         }
                         match (asked, at) {
@@ -1400,7 +1408,7 @@ impl App {
                             eprintln!("ovrig: a pose of a drag took {took:.1} ms to evaluate");
                         }
                     }
-                    if after.is_some() {
+                    if after {
                         break after;
                     }
                 };
@@ -1418,9 +1426,12 @@ impl App {
                 debug_assert_eq!(breaches, 0);
                 // The drag's commits land here, as they would on a thread of
                 // their own ([`App::launch`]), with no way home in between.
-                let Some(commits) = after else {
+                if !after {
                     return Errand::default();
-                };
+                }
+                if home.loan.lock().is_ok_and(|loan| loan.trip_after) {
+                    panic!("asked to, after the release");
+                }
                 // What a frame asks once the drag has ended, it did not ask
                 // during it: the first such frame is waited for, not long, and
                 // told what the scene says in the last pose. It is not put on
@@ -1448,6 +1459,15 @@ impl App {
                 if let Ok(mut loan) = home.loan.lock() {
                     loan.told = true;
                 }
+                // Taken only now, with nothing between this and their
+                // landing.
+                let commits = home.loan.lock().ok().and_then(|mut loan| {
+                    loan.landing = loan.after.is_some();
+                    loan.after.take()
+                });
+                let Some(commits) = commits else {
+                    return Errand::default();
+                };
                 let landed = ovrig_scene::land(
                     scene,
                     commits,
@@ -2299,7 +2319,7 @@ impl App {
         self.session.lent = false;
         self.session.cover = None;
         self.session.cover_ask = None;
-        self.session.underway.clear();
+        let underway = std::mem::take(&mut self.session.underway);
         // A drag's commits its thread was called home before it took.
         let after = flying
             .loan
@@ -2310,9 +2330,11 @@ impl App {
             commits.append(&mut self.session.outbox);
             self.session.outbox = commits;
         }
-        let (failed, broke) = (flying.loan.lock()).map_or((Vec::new(), None), |mut loan| {
-            (std::mem::take(&mut loan.failed), loan.broke.take())
-        });
+        let (failed, broke, landing) =
+            (flying.loan.lock()).map_or((Vec::new(), None, false), |mut loan| {
+                let failed = std::mem::take(&mut loan.failed);
+                (failed, loan.broke.take(), loan.landing)
+            });
         // Not lent again to be refused again, for the rest of this drag.
         self.loan_spent |= !failed.is_empty();
         for text in failed {
@@ -2323,9 +2345,19 @@ impl App {
             // again: drags are posed here, as they are without lending.
             self.pose_worker = false;
             self.loan_spent = true;
+            // Edits that were landing when it happened may be half on the
+            // stage, and the history does not know of them.
+            let names: Vec<_> = underway.iter().map(|(_, label)| label.as_str()).collect();
+            let unsure = match landing && !names.is_empty() {
+                true => format!(
+                    " \"{}\" may be missing or cannot be undone: look before you save.",
+                    names.join("\", \"")
+                ),
+                false => String::new(),
+            };
             self.note(&format!(
                 "Posing a drag failed ({why}). The scene is back and drags go on without \
-                 it; save your work and start ovRig again."
+                 it.{unsure} Save your work and start ovRig again."
             ));
         }
         if let Some((arrival, why)) = flight.errand.opened {
@@ -5494,6 +5526,9 @@ mod tests {
             app.wait_for_commits().unwrap();
             assert!(!app.scene.overriding());
             let after = math::translation(&app.scene.control_frame(hand).unwrap().world);
+            // A breach of the loan, or any panic where it is lent, turns
+            // lending off and is only said: not in a test that passes.
+            assert_eq!(app.pose_worker, pose_worker, "{:?}", app.notice());
             let log = app.commit_log();
             let label = app
                 .session
@@ -5534,6 +5569,9 @@ mod tests {
         }
     }
 
+    /// A drag whose tool has not said it can end without the scene keeps
+    /// the scene: the influence bar asks for its attribute at the release,
+    /// which a stand-in could not say, and the edit was lost.
     #[test]
     fn the_influence_bar_keeps_the_scene_and_its_edit_with_lending_on() {
         use ovrig_core::SelectMode;
@@ -5835,7 +5873,10 @@ mod tests {
     fn a_panic_where_the_scene_is_lent_gives_the_scene_back() {
         use ovrig_core::SelectMode;
         use ovrig_types::math;
-        let run = |panics: bool| {
+        // Mid-drag, or once the drag has ended and before its commits land.
+        let run = |panics: Option<bool>| {
+            let after = panics == Some(true);
+            let panics = panics.is_some();
             let options = Options {
                 backend: Backend::Null,
                 size: (1280, 720),
@@ -5863,11 +5904,12 @@ mod tests {
             if panics {
                 let flying = app.flight.as_ref().expect("lent once values are up");
                 assert!(flying.poses);
-                flying.loan.lock().unwrap().trip = true;
+                let mut loan = flying.loan.lock().unwrap();
+                (loan.trip, loan.trip_after) = (!after, after);
             }
             let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
             let mut step = 2;
-            while app.busy() || step <= 8 {
+            while app.busy() && !after || step <= 8 {
                 assert!(
                     std::time::Instant::now() < until,
                     "the scene never came back"
@@ -5876,14 +5918,29 @@ mod tests {
                 step += 1;
                 std::thread::yield_now();
             }
-            if panics {
+            let said = |app: &App| {
                 let notice = app.notice().unwrap_or_default().to_string();
                 assert!(notice.starts_with("Posing a drag failed"), "{notice}");
+                assert!(!notice.contains("may be missing"), "none landing: {notice}");
                 assert!(!app.pose_worker, "nothing is lent again");
+            };
+            if panics && !after {
+                said(&app);
                 put(&mut app, PointerPhase::Move, 80.0);
                 assert!(!app.busy(), "the drag goes on with the scene here");
             }
             put(&mut app, PointerPhase::Up, 80.0);
+            if after {
+                // The release was handed to that thread, which then failed:
+                // its commits are not lost with it.
+                assert_eq!(app.commit_log().ended_lent, 1);
+                while app.pose_worker {
+                    assert!(std::time::Instant::now() < until, "it never failed");
+                    std::thread::yield_now();
+                    app.frame(app.clock + 0.016, 0.016).unwrap();
+                }
+                said(&app);
+            }
             app.wait_for_commits().unwrap();
             app.frame(app.clock + 1.0, 0.016).unwrap();
             app.wait_for_commits().unwrap();
@@ -5900,13 +5957,18 @@ mod tests {
                 .collect();
             (after, app.session.history.undo_depth(), values)
         };
-        let without = run(false);
+        let without = run(None);
         assert_eq!(without.1, 1);
         assert!(without
             .2
             .iter()
             .any(|v| v.as_ref().is_some_and(|v| v[0] != 0.0)));
-        assert_eq!(run(true), without, "the stage it would save is the same");
+        assert_eq!(run(Some(false)), without, "mid-drag: the stage is the same");
+        assert_eq!(
+            run(Some(true)),
+            without,
+            "after the release: one step, the same"
+        );
     }
 
     #[test]

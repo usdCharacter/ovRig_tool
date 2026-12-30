@@ -1017,22 +1017,37 @@ mod tests {
         let memo = asked.into_memo();
         let away = Away::recalling(scene.time_range(), memo);
         let left = away.left();
-        assert!(away.control_frame(hand).is_ok(), "as it was told");
+        let old = away.control_frame(hand).expect("as it was told").world;
+        // The pose changes where the scene is.
+        let tx = scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        scene.set_overrides(&[(tx, vec![4.0])]).unwrap();
+        let new = scene.control_frame(hand).unwrap().world;
+        assert_ne!(old, new);
         left.lock().unwrap().renewed = true;
         left.lock().unwrap().answering = true;
-        assert!(
-            away.control_frame(hand).is_err(),
-            "that was of the old pose"
-        );
-        assert_eq!(left.lock().unwrap().asked, [Asked::ControlFrame(hand)]);
+        // Until it is answered the older one stands in, in a frame that is
+        // not shown, and the question is put.
+        assert_eq!(away.control_frame(hand).unwrap().world, old);
+        let asked = std::mem::take(&mut left.lock().unwrap().asked);
+        assert_eq!(asked, [Asked::ControlFrame(hand)]);
         assert!(left.lock().unwrap().missed.is_empty());
-        // With nobody about to answer, the older one is better than none.
+        let memo = Memo::default();
+        asked.iter().for_each(|ask| ask.answer(&mut scene, &memo));
+        left.lock().unwrap().answers = Some(memo);
         left.lock().unwrap().answering = false;
-        assert!(
-            away.control_frame(hand).is_ok(),
-            "a little behind, not gone"
-        );
+        assert_eq!(away.control_frame(hand).unwrap().world, new, "the new pose");
+
+        // With nobody to answer, the older one is better than none: a
+        // handle a little behind, and nothing counted as missed.
+        scene.set_overrides(&[]).unwrap();
+        let asked = Recording::new(&mut scene);
+        asked.control_frame(hand).unwrap();
+        let away = Away::recalling(scene.time_range(), asked.into_memo());
+        let left = away.left();
+        left.lock().unwrap().renewed = true;
+        assert_eq!(away.control_frame(hand).unwrap().world, old);
         assert!(left.lock().unwrap().missed.is_empty());
+        assert!(left.lock().unwrap().asked.is_empty());
     }
 
     #[test]

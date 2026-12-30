@@ -274,6 +274,8 @@ struct Drag {
     knot: Option<f64>,
     // The lead control's name, for the step of a drag of one control.
     subject: String,
+    // The contact that drags: another's moves are not this drag's.
+    device: PointerDevice,
 }
 
 /// The controls as they are at a picked knot's frame, read once and kept
@@ -1028,6 +1030,7 @@ impl Gizmo {
             readout: String::new(),
             knot,
             subject,
+            device: PointerDevice::Mouse,
         });
         Ok(())
     }
@@ -1517,6 +1520,9 @@ impl Tool for Gizmo {
                     Some((handle, g)) => {
                         let pen = *device == PointerDevice::Pen;
                         self.begin(ctx, handle, g, point.position, *modifiers, pen)?;
+                        if let Some(drag) = self.drag.as_mut() {
+                            drag.device = *device;
+                        }
                         self.preview(ctx, point.position, point.pressure)?;
                         // It ends from what it holds: the scene may be
                         // lent for it.
@@ -1531,6 +1537,12 @@ impl Tool for Gizmo {
                     }
                 }
                 Ok(true)
+            }
+            // Another contact's drag is another tool's.
+            Gesture::Drag { device, .. } | Gesture::DragEnd { device, .. }
+                if self.drag.as_ref().is_some_and(|d| d.device != *device) =>
+            {
+                Ok(false)
             }
             Gesture::Drag { point, device } => {
                 if self.drag.is_some() {

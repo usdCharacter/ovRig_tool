@@ -391,6 +391,8 @@ pub fn set_influence(
 /// An influence drag in progress.
 #[derive(Clone, Debug)]
 struct Drag {
+    // The contact that drags: another's moves are not this drag's.
+    device: ovrig_types::PointerDevice,
     index: usize,
     attribute: PathId,
     start_x: f32,
@@ -796,12 +798,16 @@ impl Tool for AnimLayers {
                 None => Ok(false),
             },
             Gesture::DragBegin {
-                point, modifiers, ..
+                point,
+                modifiers,
+                device,
+                ..
             } => match self.hit(pane, point.position) {
                 Some(Part::Influence(i)) => {
                     let layer = &self.stack[i];
                     let (start, layer_prim) = (layer.influence, layer.layer);
                     self.drag = Some(Drag {
+                        device: *device,
                         index: i,
                         attribute: property(ctx.scene, layer_prim, "rigExec:influence")?,
                         start_x: point.position.x,
@@ -820,6 +826,12 @@ impl Tool for AnimLayers {
                 Some(_) => Ok(true),
                 None => Ok(false),
             },
+            // Another contact's drag is another tool's.
+            Gesture::Drag { device, .. } | Gesture::DragEnd { device, .. }
+                if self.drag.as_ref().is_some_and(|d| d.device != *device) =>
+            {
+                Ok(false)
+            }
             Gesture::Drag { point, .. } if self.drag.is_some() => {
                 self.preview(ctx.scene, point.position.x);
                 Ok(true)
