@@ -549,6 +549,9 @@ questions! {
     fn settle(&mut self, stop: &dyn Fn() -> bool) {
         self.scene.settle(stop)
     }
+    fn read_first(&mut self) {
+        self.scene.read_first();
+    }
     fn evaluate_later(&mut self) {
         self.scene.evaluate_later();
     }

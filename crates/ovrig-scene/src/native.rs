@@ -4858,6 +4858,18 @@ impl Scene for NativeScene {
         })
     }
 
+    /// What a tool asked once is read again after each edit. No tool has
+    /// asked yet.
+    fn read_first(&mut self) {
+        let long = self.long.clone();
+        self.guide_lines();
+        for of in self.pose_interpolators() {
+            self.interpolator_poses(of.interpolator);
+            self.pose_readers(of.interpolator);
+        }
+        self.long = long;
+    }
+
     fn interpolator_poses(&mut self, interpolator: PathId) -> Vec<Pose> {
         self.long("interpolator_poses", asked(&[&interpolator]), |s| {
             s.read_interpolator_poses(interpolator)

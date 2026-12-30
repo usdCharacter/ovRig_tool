@@ -159,6 +159,15 @@ pub trait Scene {
     fn set_time(&mut self, time: f64) -> Result<()>;
     /// The newest evaluated pose, if a newer one than the last taken exists.
     fn take_pose(&mut self) -> Option<PosePacket>;
+    /// Reads what a stage's first picture shows, on the thread that opened
+    /// it: the controls' wires, and the poses the correctives are read at.
+    fn read_first(&mut self) {
+        self.guide_lines();
+        for of in self.pose_interpolators() {
+            self.interpolator_poses(of.interpolator);
+            self.pose_readers(of.interpolator);
+        }
+    }
     /// The pose at another time, with the overrides in force. The current
     /// time and its pose are untouched, and the packet's generation is 0.
     fn pose_at(&mut self, _time: f64) -> Option<PosePacket> {
@@ -1868,6 +1877,12 @@ pub struct NullScene {
     /// The thread that first asked for the guide lines, which is the one
     /// that builds them.
     pub guides_built_by: std::sync::Arc<std::sync::OnceLock<std::thread::ThreadId>>,
+    /// The time it was at when the guide lines were first asked for, if it
+    /// had been given one.
+    pub opened_at: std::sync::Arc<std::sync::OnceLock<Option<f64>>>,
+    timed: bool,
+    /// The thread that first asked for an interpolator's poses.
+    pub poses_read_by: std::sync::Arc<std::sync::OnceLock<std::thread::ThreadId>>,
     /// [`Scene::warm_cost`], as a test has it.
     pub warm_cost: f64,
     /// Has edits compile until a test says it is done, and what then keeps
@@ -2349,6 +2364,9 @@ impl NullScene {
             curve_previews: Vec::new(),
             unprepared: false,
             guides_built_by: Default::default(),
+            opened_at: Default::default(),
+            timed: false,
+            poses_read_by: Default::default(),
             warm_cost: 0.0,
             compiles: None,
             refuses: None,
@@ -3676,6 +3694,7 @@ impl Scene for NullScene {
 
     fn set_time(&mut self, time: f64) -> Result<()> {
         let time = self.range.clamp(time);
+        self.timed = true;
         if time != self.time {
             self.time = time;
             self.pending = true;
@@ -5107,6 +5126,7 @@ impl Scene for NullScene {
 
     fn guide_lines(&mut self) -> Vec<GuideLine> {
         let _ = self.guides_built_by.set(std::thread::current().id());
+        let _ = self.opened_at.set(self.timed.then_some(self.time));
         // Each control a circle five across in its XZ plane.
         self.movers
             .iter()
@@ -5899,6 +5919,7 @@ impl Scene for NullScene {
     }
 
     fn interpolator_poses(&mut self, interpolator: PathId) -> Vec<Pose> {
+        let _ = self.poses_read_by.set(std::thread::current().id());
         let Some(demo) = self
             .interpolators
             .iter()

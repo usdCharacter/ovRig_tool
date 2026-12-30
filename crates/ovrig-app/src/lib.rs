@@ -299,13 +299,15 @@ impl Opened {
     /// stage was opened on: the first question about them would do it on
     /// the one that draws.
     fn ready(mut scene: Box<dyn Scene + Send>, stamps: Stamps) -> Opened {
+        // Where the session begins: what is read at no time yet, the first
+        // frame would read again.
+        let session = Session::new(scene.time_range().working());
+        let _ = scene.set_time(session.time());
         scene.settle(&|| false);
         let bounds = scene.bounds();
         // The meshes stand at rest until the rig is compiled.
         scene.drawn_meshes();
-        // What the first picture's wires and panels ask for.
-        scene.guide_lines();
-        scene.pose_interpolators();
+        scene.read_first();
         Opened {
             scene,
             bounds,
@@ -6883,13 +6885,18 @@ mod tests {
 
     /// On a character they take several frames' time.
     #[test]
-    fn the_guides_of_an_opened_stage_are_not_built_by_the_thread_that_draws() {
+    fn what_an_opened_stage_shows_first_is_not_read_by_the_thread_that_draws() {
         type By = Arc<std::sync::OnceLock<std::thread::ThreadId>>;
-        static BUILT_BY: std::sync::OnceLock<By> = std::sync::OnceLock::new();
-        let (mut app, dir) = started_app("guides_built");
+        static GUIDES: std::sync::OnceLock<By> = std::sync::OnceLock::new();
+        static POSES: std::sync::OnceLock<By> = std::sync::OnceLock::new();
+        static AT: std::sync::OnceLock<Arc<std::sync::OnceLock<Option<f64>>>> =
+            std::sync::OnceLock::new();
+        let (mut app, dir) = started_app("read_first");
         app.opener = |_| {
             let mut scene = NullScene::new();
-            scene.guides_built_by = BUILT_BY.get_or_init(Default::default).clone();
+            scene.guides_built_by = GUIDES.get_or_init(Default::default).clone();
+            scene.poses_read_by = POSES.get_or_init(Default::default).clone();
+            scene.opened_at = AT.get_or_init(Default::default).clone();
             Ok(Box::new(scene))
         };
         browse(&mut app);
@@ -6898,9 +6905,13 @@ mod tests {
             app.opening.is_none() && file_says(app, "doc=next.usda job=none")
         });
         app.frame(app.clock + 1.0 / 60.0, 1.0 / 60.0).unwrap();
-        let by = BUILT_BY.get().unwrap().get();
-        assert!(by.is_some(), "nobody asked for them");
-        assert_ne!(by, Some(&std::thread::current().id()));
+        let at = AT.get().unwrap().get();
+        assert_eq!(at, Some(&Some(app.session.time())), "it is all read again");
+        for by in [&GUIDES, &POSES] {
+            let by = by.get().unwrap().get();
+            assert!(by.is_some(), "nobody asked for them");
+            assert_ne!(by, Some(&std::thread::current().id()));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
