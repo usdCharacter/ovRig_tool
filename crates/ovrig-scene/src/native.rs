@@ -2430,6 +2430,34 @@ impl Sculpt for NativeSculpt {
     }
 }
 
+/// The search trees of the meshes a ray is cast at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TouchTrees {
+    /// The meshes a ray asks...
+    pub meshes: u32,
+    /// ...and of those, the ones that have a tree.
+    pub ready: u32,
+    /// How often one was made from nothing.
+    pub built: u64,
+}
+
+impl NativeScene {
+    /// What the next cast finds made, for a test: asking makes none.
+    pub fn touch_trees(&mut self) -> TouchTrees {
+        let mut trees = TouchTrees::default();
+        // SAFETY: the three outlive the call.
+        unsafe {
+            sys::ovrig_scene_touch_trees(
+                self.raw,
+                &mut trees.meshes,
+                &mut trees.ready,
+                &mut trees.built,
+            )
+        };
+        trees
+    }
+}
+
 impl Scene for NativeScene {
     fn path_id(&mut self, path: &str) -> Result<PathId> {
         let mut id = 0;
@@ -2740,7 +2768,13 @@ impl Scene for NativeScene {
                     scene.movers(rig);
                 }
             },
-            |scene| drop(scene.touch_meshes()),
+            // A ray makes the search tree of every drawn mesh, whatever it
+            // meets: else the first hover or press does, 50 ms on a body.
+            // Were a cast to pass by meshes it cannot meet, those would need
+            // theirs made here.
+            |scene| {
+                scene.touch_cast([0.0; 3], [0.0, 0.0, 1.0]);
+            },
             |scene| drop(scene.touch_regions()),
             |scene| drop(scene.anim_layers()),
             |scene| drop(scene.limbs()),

@@ -9339,6 +9339,28 @@ try {
 OVRIG_GUARD
 
 ovrig_status_t
+ovrig_scene_touch_trees(ovrig_scene_t *scene, uint32_t *out_meshes,
+                        uint32_t *out_ready, uint64_t *out_built)
+try {
+    if (!scene || !out_meshes || !out_ready || !out_built) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_touch_trees: null");
+    }
+    *out_meshes = *out_ready = 0;
+    *out_built = 0;
+    for (const auto &mesh : scene->Touch().Meshes()) {
+        if (!mesh->valid || !mesh->geometry.HasPoints()) {
+            continue;
+        }
+        const size_t built = mesh->geometry.GetBuildCount();
+        ++*out_meshes;
+        *out_ready += built ? 1 : 0;
+        *out_built += built;
+    }
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+ovrig_status_t
 ovrig_scene_mesh_cast(ovrig_scene_t *scene, const double origin[3],
                       const double direction[3], ovrig_mesh_hit_t *out_hit)
 try {

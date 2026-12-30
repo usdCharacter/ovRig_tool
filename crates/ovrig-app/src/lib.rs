@@ -3581,6 +3581,8 @@ mod tests {
 
     mod closing;
     mod fields;
+    #[cfg(feature = "native-scene")]
+    mod trees;
     mod walk;
 
     #[test]
