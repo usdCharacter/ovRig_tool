@@ -1202,6 +1202,8 @@ impl Gizmo {
             return Ok(());
         };
         drag.shown.clone_from(&solved);
+        // It ends from what it holds: the scene may be lent for it.
+        ctx.session.lendable = true;
         if let ([target], [avars]) = (&drag.targets[..], &solved[..]) {
             if drag.recent.len() == RECENT {
                 // The press stays: a pose from before the first move is of it.

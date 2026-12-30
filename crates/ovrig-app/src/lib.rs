@@ -98,7 +98,8 @@ impl Default for Options {
             window_frames: None,
             check_present: false,
             // A test run can be made with the scene lent in every drag.
-            pose_worker: cfg!(test) && std::env::var_os("OVRIG_TEST_POSE_WORKER").is_some(),
+            pose_worker: pose_worker_asked()
+                .unwrap_or(cfg!(test) && std::env::var_os("OVRIG_TEST_POSE_WORKER").is_some()),
             script: None,
             ui_scale: None,
         }
@@ -149,6 +150,7 @@ impl Options {
                 }
                 "--check-present" => options.check_present = true,
                 "--pose-worker" => options.pose_worker = true,
+                "--no-pose-worker" => options.pose_worker = false,
                 "--script" => options.script = Some(value()?),
                 "--ui-scale" => {
                     let scale: f32 = value()?.parse().map_err(|_| "bad ui scale")?;
@@ -290,6 +292,14 @@ struct Home {
     loan: Arc<Mutex<Loan>>,
 }
 
+/// What OVRIG_POSE_WORKER says of lending the scene in a drag: 0 turns it
+/// off and anything else on, as --no-pose-worker and --pose-worker do, which
+/// come after it. A test goes by its own options.
+fn pose_worker_asked() -> Option<bool> {
+    let asked = std::env::var_os("OVRIG_POSE_WORKER").filter(|_| !cfg!(test))?;
+    Some(asked != "0")
+}
+
 /// What goes between this thread and the one a scene is lent to
 /// ([`App::launch_pose`]), besides the values and the poses.
 #[derive(Default)]
@@ -308,6 +318,8 @@ struct Loan {
     /// That frame's questions were answered, or given up on: no frame is
     /// kept back for them from here.
     told: bool,
+    /// What the scene refused there, to be said when it is back.
+    failed: Vec<String>,
 }
 
 impl Home {
@@ -589,6 +601,8 @@ pub struct App {
     /// The drag under way asked the stand-in what it could not say, so the
     /// scene stays here for the rest of it.
     loan_spent: bool,
+    /// The last number given to values left with a stand-in.
+    numbered: u64,
     /// When the hand last moved, when it gave the values of the pose that
     /// is being drawn, and how long after that each pose of a drag was on
     /// screen, in milliseconds, since [`App::take_freshness`].
@@ -886,6 +900,7 @@ impl App {
             flight: None,
             pose_worker: options.pose_worker,
             loan_spent: false,
+            numbered: 0,
             moved_at: None,
             moved_last: None,
             fresh: None,
@@ -1168,16 +1183,49 @@ impl App {
     fn lends(&self) -> bool {
         self.pose_worker
             && !self.loan_spent
-            && self.recognizer.dragging()
-            && !self.viewport.steering()
-            && self.held.is_empty()
+            && self.lendable()
             && self.going.is_none()
             && self.scrubs.is_none()
-            && !self.session.playing
             && !self.scene.compiling()
             && self.scene.overriding()
+            && !self.scene.live_joined()
             && !self.errands()
             && !self.readying.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    /// Whether a drag is in hand for which the scene may be away with a
+    /// thread that poses: one its tool has said it can end without the
+    /// scene ([`Session::lendable`]: a gizmo on controls, a number of the
+    /// avar panel), with nothing held behind it, no question to close up,
+    /// nothing playing, and no ghosts or trails, which a frame without the
+    /// scene does not renew. Every other drag keeps the scene here.
+    fn lendable(&self) -> bool {
+        let onion = &self.session.onion;
+        self.recognizer.dragging()
+            && self.session.lendable
+            && !self.viewport.steering()
+            && self.held.is_empty()
+            && !self.session.playing
+            && !self.asks_to_close()
+            && !self.insisted
+            && !onion.enabled
+            && !onion.trails
+    }
+
+    /// The net under a loan: whenever no such drag is in hand, the scene
+    /// is called home, whatever the reason. Returns whether it is lent
+    /// with nobody having called it, which must not be once this has run.
+    fn net(&mut self) -> bool {
+        if !self.recognizer.dragging() {
+            self.session.lendable = false;
+        }
+        let lent = self.flight.as_ref().is_some_and(|f| f.poses);
+        if lent && !self.lendable() {
+            self.loan_spent = true;
+            self.hurry();
+        }
+        let called = |f: &Flying| f.wanted.load(Ordering::Relaxed);
+        lent && !self.lendable() && !self.flight.as_ref().is_some_and(called)
     }
 
     /// Lends the scene to a thread of its own for the rest of a drag. The
@@ -1252,11 +1300,21 @@ impl App {
                     continue;
                 };
                 let began = std::time::Instant::now();
-                if let Some((values, key_time)) = values {
-                    let _ = scene.set_overrides_keyed(&values, key_time);
-                }
-                if let Some(curves) = curves {
-                    let _ = scene.preview_curves(&curves);
+                // A scene that refuses the values is no scene to go on
+                // posing with: it is called home, and what it said is said.
+                let put = (values.map(|(values, key_time)| {
+                    scene.set_overrides_keyed(&values, key_time)
+                }))
+                .unwrap_or(Ok(()))
+                .and(curves.map_or(Ok(()), |curves| scene.preview_curves(&curves)));
+                if let Err(error) = put.or_else(|e| match e.status {
+                    Status::Unavailable => Ok(()),
+                    _ => Err(e),
+                }) {
+                    if let Ok(mut loan) = home.loan.lock() {
+                        loan.failed.push(error.to_string());
+                    }
+                    home.wanted.store(true, Ordering::Relaxed);
                 }
                 if let Some(pose) = scene.take_pose() {
                     at = Some(number);
@@ -1390,13 +1448,22 @@ impl App {
     /// Numbers the values a tool has just left with the stand-in, so the
     /// thread that has the scene takes them: the pose it makes of them says
     /// that number, and when the hand gave them.
+    ///
+    /// A tool that counts its values has raised [`Session::previews`] for
+    /// them; for any other it is raised here, so that every set of values
+    /// has a number of its own and the wires can tell a newer pose.
     fn number_left(&mut self) {
-        let (number, moved_at) = (self.session.previews, self.moved_at.take());
-        if let Some(mut left) = self.flight.as_ref().and_then(|f| f.left.lock().ok()) {
-            if (left.overrides.is_some() || left.curves.is_some()) && left.number.is_none() {
-                left.number = Some(number);
-                left.given = moved_at.or(left.given);
+        let moved_at = self.moved_at.take();
+        let Some(mut left) = self.flight.as_ref().and_then(|f| f.left.lock().ok()) else {
+            return;
+        };
+        if (left.overrides.is_some() || left.curves.is_some()) && left.number.is_none() {
+            if self.session.previews == self.numbered {
+                self.session.previews += 1;
             }
+            self.numbered = self.session.previews;
+            left.number = Some(self.numbered);
+            left.given = moved_at.or(left.given);
         }
     }
 
@@ -1448,6 +1515,7 @@ impl App {
         }
         if let Ok(mut left) = flying.left.lock() {
             left.answering = true;
+            left.renewed = true;
         }
         // A commit's flight from here on.
         self.commits.ended_lent += 1;
@@ -2147,6 +2215,10 @@ impl App {
         if let Some(mut commits) = after {
             commits.append(&mut self.session.outbox);
             self.session.outbox = commits;
+        }
+        let failed = (flying.loan.lock()).map_or(Vec::new(), |mut l| std::mem::take(&mut l.failed));
+        for text in failed {
+            self.note(&text);
         }
         if let Some((arrival, why)) = flight.errand.opened {
             self.show(flight.scene, arrival)?;
@@ -3690,6 +3762,10 @@ impl App {
     fn route(&mut self, gestures: Vec<Gesture>) -> Result<()> {
         let pane = self.viewport.view().rect;
         for gesture in gestures {
+            if matches!(gesture, Gesture::DragBegin { .. }) {
+                // Its tool has not said yet that the scene may be lent.
+                self.session.lendable = false;
+            }
             if self.press(&gesture)? {
                 continue;
             }
@@ -4073,6 +4149,7 @@ impl App {
         }
         let leaves = self.errands() && !self.in_hand() && !let_go;
         self.loan_spent &= self.recognizer.dragging();
+        self.net();
         let lends = !leaves && self.lends();
         // This frame draws the pose of what the hand last gave.
         let moved_at = self.moved_at.take();
@@ -4168,6 +4245,8 @@ impl App {
         let gestures = self.held_still(now);
         self.route(gestures)?;
         self.see_closing();
+        let slipped = self.net();
+        debug_assert!(!slipped, "lent with no drag that may be, and not called");
         if !self.flight.as_ref().is_some_and(|f| f.recalls) {
             return self.viewport.hold();
         }
@@ -5315,6 +5394,188 @@ mod tests {
         assert!(lent >= 1);
         assert_eq!(ended, 1, "its commit landed where the scene was");
         assert_eq!(away, here, "the same pose, bit for bit");
+    }
+
+    /// A drag in hand whose tool has not said it can end without the scene
+    /// keeps the scene: the influence bar asks for its attribute at the
+    /// release, which a stand-in could not say, and the edit was lost.
+    #[test]
+    fn the_influence_bar_keeps_the_scene_and_its_edit_with_lending_on() {
+        use ovrig_core::SelectMode;
+        let run = |pose_worker: bool| {
+            let options = Options {
+                backend: Backend::Null,
+                size: (1280, 720),
+                workspace: "animate".into(),
+                pose_worker,
+                ..Options::default()
+            };
+            let mut app = App::new(&options).unwrap();
+            let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+            app.session.selection.apply(SelectMode::Replace, &[hand]);
+            app.frame(0.0, 0.0).unwrap();
+            app.wait_for_commits().unwrap();
+            app.frame(0.016, 0.016).unwrap();
+            let all = app.scene.anim_layers();
+            let layers = all.iter().filter(|l| l.stack == all[0].stack).count();
+            assert!((all[0].influence - 1.0).abs() < 1e-9, "full to begin with");
+            let pane = app.viewport.view().rect;
+            let from = ovrig_tools::anim_layers::influence_bar(pane, layers, 0);
+            let put = |app: &mut App, phase, dx: f32| {
+                let clock = app.clock + 0.016;
+                let at = (from.x + dx, from.y);
+                let sample = PointerSample::new(PointerDevice::Mouse, phase, 1, clock, at.0, at.1);
+                app.pointer(&sample).unwrap();
+                app.frame(clock, 0.016).unwrap();
+            };
+            let quarter = -ovrig_tools::anim_layers::INFLUENCE_PIXELS * 0.25;
+            put(&mut app, PointerPhase::Down, 0.0);
+            for step in 1..=5 {
+                put(&mut app, PointerPhase::Move, quarter * step as f32 / 5.0);
+                assert!(!app.flight.as_ref().is_some_and(|f| f.poses), "not lent");
+            }
+            assert!(app.scene.overriding(), "the bar previews");
+            put(&mut app, PointerPhase::Up, quarter);
+            app.wait_for_commits().unwrap();
+            app.frame(app.clock + 1.0, 0.016).unwrap();
+            app.wait_for_commits().unwrap();
+            app.frame(app.clock + 1.0, 0.016).unwrap();
+            assert!(!app.scene.overriding(), "the preview is let go of");
+            let log = app.commit_log();
+            let depth = app.session.history.undo_depth();
+            (app.scene.anim_layers()[0].influence, depth, log.landed, log.lent)
+        };
+        let (influence, steps, landed, lent) = run(true);
+        assert!((influence - 0.75).abs() < 1e-6, "on the stage: {influence}");
+        assert_eq!((steps, landed, lent), (1, 1, 0), "one step, and never lent");
+        assert_eq!(run(false), (influence, steps, landed, lent), "as without");
+    }
+
+    /// The net under a loan: whatever takes the drag away from the tool it
+    /// was lent for has the scene called home, and the app goes on as it
+    /// does without lending.
+    #[test]
+    fn a_lent_scene_comes_home_whenever_its_drag_is_no_longer_in_hand() {
+        use ovrig_core::SelectMode;
+        use ovrig_types::math;
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Act {
+            CloseTwice,
+            Cancelled,
+            Tool,
+            Ghosts,
+        }
+        let run = |act: Act, pose_worker: bool| {
+            let options = Options {
+                backend: Backend::Null,
+                size: (1280, 720),
+                workspace: "animate".into(),
+                pose_worker,
+                ..Options::default()
+            };
+            let mut app = App::new(&options).unwrap();
+            let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+            app.session.selection.apply(SelectMode::Replace, &[hand]);
+            app.key(&KeyChord::plain("f")).unwrap();
+            app.frame(0.0, 0.0).unwrap();
+            let before = math::translation(&app.scene.control_frame(hand).unwrap().world);
+            let centre = app.viewport.view().project(before).unwrap();
+            let sample = |app: &App, phase, dx: f32| {
+                let clock = app.clock + 0.016;
+                let (x, y) = (centre.x + dx, centre.y);
+                PointerSample::new(PointerDevice::Mouse, phase, 1, clock, x, y)
+            };
+            let put = |app: &mut App, phase, dx: f32| {
+                let sample = sample(app, phase, dx);
+                app.pointer(&sample).unwrap();
+                app.frame(sample.time, 0.016).unwrap();
+            };
+            put(&mut app, PointerPhase::Down, 0.0);
+            for step in 1..=4 {
+                put(&mut app, PointerPhase::Move, 10.0 * step as f32);
+            }
+            let lent = app.flight.as_ref().is_some_and(|f| f.poses);
+            assert_eq!(lent, pose_worker, "{act:?}: lent once values are up");
+            match act {
+                Act::CloseTwice => {
+                    // The question, then asked again with the button down.
+                    app.close();
+                    app.close();
+                }
+                Act::Cancelled => {
+                    let lost = sample(&app, PointerPhase::Cancel, 40.0);
+                    app.pointer(&lost).unwrap();
+                }
+                Act::Tool => app.command("gizmo.rotate").unwrap(),
+                Act::Ghosts => app.session.onion.enabled = true,
+            }
+            // It is home within frames, with nobody waiting for it.
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while app.flight.as_ref().is_some_and(|f| f.poses) {
+                assert!(std::time::Instant::now() < until, "{act:?}: never home");
+                std::thread::yield_now();
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+            }
+            put(&mut app, PointerPhase::Up, 40.0);
+            for _ in 0..4 {
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+            }
+            if act == Act::CloseTwice {
+                // Back to the stage: the question is put away.
+                app.command("dismiss").unwrap();
+            }
+            app.wait_for_commits().unwrap();
+            app.frame(app.clock + 1.0, 0.016).unwrap();
+            app.wait_for_commits().unwrap();
+            assert!(!app.busy() && !app.session.lent, "{act:?}");
+            let after = math::translation(&app.scene.control_frame(hand).unwrap().world);
+            let depth = app.session.history.undo_depth();
+            (after, depth, app.scene.overriding())
+        };
+        for act in [Act::CloseTwice, Act::Cancelled, Act::Tool, Act::Ghosts] {
+            assert_eq!(run(act, true), run(act, false), "{act:?}: as without lending");
+        }
+    }
+
+    /// Lending is off with ghosts or trails on show, which a frame without
+    /// the scene does not renew.
+    #[test]
+    fn a_drag_is_not_lent_with_ghosts_or_trails_on() {
+        use ovrig_core::SelectMode;
+        use ovrig_types::math;
+        for (ghosts, trails) in [(true, false), (false, true)] {
+            let options = Options {
+                backend: Backend::Null,
+                size: (1280, 720),
+                workspace: "animate".into(),
+                pose_worker: true,
+                ..Options::default()
+            };
+            let mut app = App::new(&options).unwrap();
+            let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+            app.session.selection.apply(SelectMode::Replace, &[hand]);
+            app.session.onion.enabled = ghosts;
+            app.session.onion.trails = trails;
+            app.key(&KeyChord::plain("f")).unwrap();
+            app.frame(0.0, 0.0).unwrap();
+            let before = math::translation(&app.scene.control_frame(hand).unwrap().world);
+            let centre = app.viewport.view().project(before).unwrap();
+            for (phase, dx) in [
+                (PointerPhase::Down, 0.0),
+                (PointerPhase::Move, 10.0),
+                (PointerPhase::Move, 20.0),
+                (PointerPhase::Move, 30.0),
+            ] {
+                let clock = app.clock + 0.016;
+                let (x, y) = (centre.x + dx, centre.y);
+                let sample = PointerSample::new(PointerDevice::Mouse, phase, 1, clock, x, y);
+                app.pointer(&sample).unwrap();
+                app.frame(clock, 0.016).unwrap();
+                assert!(!app.flight.as_ref().is_some_and(|f| f.poses), "not lent");
+            }
+            assert!(app.scene.overriding(), "it previews here");
+            assert_eq!(app.commit_log().lent, 0);
+        }
     }
 
     #[test]

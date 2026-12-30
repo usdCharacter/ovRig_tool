@@ -369,6 +369,10 @@ pub struct Left {
     /// Such a thread is about to answer, and the frame that asked is kept
     /// back until it has: a question it can answer is not `missed`.
     pub answering: bool,
+    /// The pose is no longer the one the stand-in was told of: what can be
+    /// asked where the scene is, is, and what it was told before is not
+    /// said for it.
+    pub renewed: bool,
 }
 
 /// A scene that keeps what it says, for an [`Away`] to say again.
@@ -437,11 +441,15 @@ impl Away {
 
     fn say<T: Answer>(&self, name: &'static str, arguments: &[&dyn Ask]) -> T {
         let asked = asked(arguments);
-        if let Some(said) = self.memo.recall(name, asked) {
-            return said;
+        let can = Asked::of(name, arguments).is_some();
+        let renewed = can && self.left.lock().map_or(false, |left| left.renewed);
+        if !renewed {
+            if let Some(said) = self.memo.recall(name, asked) {
+                return said;
+            }
         }
-        // Not said before the scene left: said since, where it is, or
-        // asked there if it can be.
+        // Not said before the scene left, or of a pose that is gone: said
+        // since, where it is, or asked there if it can be.
         let mut since = None;
         self.note(|left| {
             since = (left.answers.as_ref()).and_then(|memo| memo.recall::<T>(name, asked));
@@ -462,13 +470,7 @@ impl Away {
                 }
             }
         });
-        match since {
-            Some(said) => {
-                self.memo.keep(name, asked, &said);
-                said
-            }
-            None => T::none(),
-        }
+        since.unwrap_or_else(T::none)
     }
 }
 
@@ -1003,6 +1005,25 @@ mod tests {
         assert_eq!(said.world, scene.control_frame(hand).unwrap().world);
         assert!(left.lock().unwrap().asked.is_empty(), "not asked again");
         assert_eq!(away.control_frame(hand).unwrap().world, said.world);
+    }
+
+    /// Once the pose has changed where the scene is, what the stand-in was
+    /// told of the old one is not said for the new.
+    #[test]
+    fn what_was_said_of_an_older_pose_is_not_said_of_the_new_one() {
+        let mut scene = NullScene::new();
+        let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        let asked = Recording::new(&mut scene);
+        asked.control_frame(hand).unwrap();
+        let memo = asked.into_memo();
+        let away = Away::recalling(scene.time_range(), memo);
+        let left = away.left();
+        assert!(away.control_frame(hand).is_ok(), "as it was told");
+        left.lock().unwrap().renewed = true;
+        left.lock().unwrap().answering = true;
+        assert!(away.control_frame(hand).is_err(), "that was of the old pose");
+        assert_eq!(left.lock().unwrap().asked, [Asked::ControlFrame(hand)]);
+        assert!(left.lock().unwrap().missed.is_empty());
     }
 
     #[test]

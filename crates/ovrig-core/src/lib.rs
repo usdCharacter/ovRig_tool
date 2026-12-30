@@ -1172,6 +1172,12 @@ pub struct Session {
     /// them. The pose on show says which of them it is of (the view's
     /// `pose_of`), so the tool can hold it against what it gave then.
     pub previews: u64,
+    /// The drag in hand is one its tool can carry on and end without the
+    /// scene: it previews through values it holds, and commits from them
+    /// asking nothing new. Only such a drag may have the scene lent
+    /// ([`Session::lent`]). The tool says so each time it puts its values
+    /// up; the app takes it back when a drag begins and when none is on.
+    pub lendable: bool,
     /// Poses at other frames, for the ghosts and the trails.
     pub poses: PoseCache,
     /// Commits waiting for the scene to take them.
@@ -1306,6 +1312,7 @@ impl Session {
             through_handle: false,
             over_wire: None,
             previews: 0,
+            lendable: false,
             poses: PoseCache::default(),
             outbox: Vec::new(),
             run: None,
