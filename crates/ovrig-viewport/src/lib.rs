@@ -338,6 +338,8 @@ pub struct Viewport {
     /// The pose the scene made while it was away, for what else follows it,
     /// and whether the renderer has it.
     early: Option<(PosePacket, bool)>,
+    /// Whether a pose came since the last frame, and the ghosts with it.
+    fresh: bool,
     /// Whether the app flattens the stage when asked
     /// ([`Viewport::wants_stage`]) and this thread never does.
     pub stage_comes: bool,
@@ -394,6 +396,7 @@ impl Viewport {
             wants_stage: false,
             looked_away: false,
             early: None,
+            fresh: false,
             stage_comes: false,
             picks: Vec::new(),
             navigating: None,
@@ -1364,6 +1367,56 @@ impl Viewport {
         }
     }
 
+    /// Shows the pose of the session's time, before the tools draw: what they
+    /// draw on it, a control's wire or a handle, is then in the same frame as
+    /// the body. [`Viewport::frame`] shows one the tools brought about.
+    pub fn follow(&mut self, scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
+        scene.set_time(session.time())?;
+        let early = self.early.take();
+        let (pose, shown) = match scene.take_pose() {
+            Some(pose) => (pose, false),
+            None => match early {
+                Some(early) => early,
+                None => return Ok(()),
+            },
+        };
+        let ids: Vec<PathId> = pose
+            .xforms
+            .iter()
+            .map(|(id, _)| *id)
+            .chain(pose.points.iter().map(|(id, _)| *id))
+            .collect();
+        self.bind_new_paths(scene, ids.into_iter())?;
+        if !shown {
+            self.renderer.publish_pose(&pose)?;
+        }
+        self.live.gaze(&pose.primvars);
+        self.view.world.extend(pose.xforms.iter().copied());
+        let steered = (self.framed_ahead.as_ref()).is_some_and(|ahead| *ahead != self.camera);
+        if self.frame_first_pose && (steered || self.frame_all(scene)) {
+            self.framed_ahead = None;
+            self.frame_first_pose = false;
+        }
+        self.haunt(scene, session, Some(&pose));
+        let points = pose.points.into_iter();
+        let points = points.map(|(id, points)| (id, Arc::new(points)));
+        self.view.points.extend(points);
+        self.fresh = true;
+        Ok(())
+    }
+
+    /// The onion skin's ghosts, about the pose that came if one did.
+    fn haunt(&mut self, scene: &mut dyn Scene, session: &mut Session, pose: Option<&PosePacket>) {
+        self.ghosts.update(
+            scene,
+            session,
+            self.renderer.as_mut(),
+            &mut self.bound,
+            pose,
+            math::translation(&self.camera.world_from_camera()),
+        );
+    }
+
     /// Renders one frame and resolves picks from earlier frames.
     pub fn frame(
         &mut self,
@@ -1371,44 +1424,10 @@ impl Viewport {
         session: &mut Session,
     ) -> Result<Vec<ViewportEvent>> {
         self.turn(session);
-        scene.set_time(session.time())?;
-        let early = self.early.take();
-        let (pose, shown) = match scene.take_pose() {
-            Some(pose) => (Some(pose), false),
-            None => early.map_or((None, false), |(pose, shown)| (Some(pose), shown)),
-        };
-        if let Some(pose) = &pose {
-            let ids: Vec<PathId> = pose
-                .xforms
-                .iter()
-                .map(|(id, _)| *id)
-                .chain(pose.points.iter().map(|(id, _)| *id))
-                .collect();
-            self.bind_new_paths(scene, ids.into_iter())?;
-            if !shown {
-                self.renderer.publish_pose(pose)?;
-            }
-            self.live.gaze(&pose.primvars);
-            self.view.world.extend(pose.xforms.iter().copied());
-            let steered = (self.framed_ahead.as_ref()).is_some_and(|ahead| *ahead != self.camera);
-            if self.frame_first_pose && (steered || self.frame_all(scene)) {
-                self.framed_ahead = None;
-                self.frame_first_pose = false;
-            }
-        }
-        self.ghosts.update(
-            scene,
-            session,
-            self.renderer.as_mut(),
-            &mut self.bound,
-            pose.as_ref(),
-            math::translation(&self.camera.world_from_camera()),
-        );
-        let fresh = pose.is_some();
-        if let Some(pose) = pose {
-            let points = pose.points.into_iter();
-            let points = points.map(|(id, points)| (id, Arc::new(points)));
-            self.view.points.extend(points);
+        self.follow(scene, session)?;
+        let fresh = std::mem::take(&mut self.fresh);
+        if !fresh {
+            self.haunt(scene, session, None);
         }
         self.heat.update(
             scene,
