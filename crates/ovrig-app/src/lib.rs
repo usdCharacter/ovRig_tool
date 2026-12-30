@@ -354,15 +354,21 @@ impl Home {
     /// scene stands at, which is of the values of that number: before the
     /// pose is shown, so the two are never of different poses.
     fn cover(&self, scene: &mut dyn Scene, number: u64, ask: &CoverAsk) {
+        let placing = std::time::Instant::now();
         let middles = ask.middles(|c| scene.control_frame(c).ok().map(|f| f.world));
         let Some(middles) = middles else {
             return;
         };
+        let placed = placing.elapsed().as_secs_f64() * 1e3;
         let began = std::time::Instant::now();
         let hidden = scene.touch_occluded(ask.eye, &middles);
         if pose_times() {
             let took = began.elapsed().as_secs_f64() * 1e3;
-            eprintln!("ovrig: the covering of pose {number} made in {took:.2} ms");
+            let wires = ask.lines.len();
+            eprintln!(
+                "ovrig: the covering of pose {number} made in {took:.2} ms, \
+                 its {wires} wires placed in {placed:.2} ms"
+            );
         }
         if let Ok(mut loan) = self.loan.lock() {
             loan.cover = Some(Cover {
