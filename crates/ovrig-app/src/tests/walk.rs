@@ -155,6 +155,10 @@ impl<'a> Walk<'a> {
             log: Vec::new(),
         };
         walk.rest();
+        // Openers write the file they open: that was nobody else.
+        for file in walk.app.scene.file_layers() {
+            walk.app.session.stamps.written(&file.path);
+        }
         walk.opened = walk.stage();
         for name in ["Other", "Third"] {
             if ground.shapes.contains(&name) {
@@ -337,7 +341,8 @@ impl<'a> Walk<'a> {
             Act::Save => {
                 self.do_("file.save");
                 self.rest();
-                assert!(!unsaved(&mut self.app), "saved with strokes in the hand");
+                let asked = self.app.host.describe("file").unwrap_or_default();
+                assert!(!unsaved(&mut self.app), "nothing is unsaved: {asked}");
                 String::new()
             }
             Act::Away => {
