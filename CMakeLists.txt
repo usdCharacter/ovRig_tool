@@ -376,6 +376,7 @@ if (OVRIG_WITH_USD)
         libs/ovrigScene/src/sculpt.cpp
         libs/ovrigScene/src/select.cpp
         libs/ovrigScene/src/shapes.cpp
+        libs/ovrigScene/src/pictures.cpp
         libs/ovrigScene/src/subsets.cpp
         libs/ovrigScene/src/surface.cpp
         libs/ovrigScene/src/touch.cpp
@@ -388,7 +389,7 @@ if (OVRIG_WITH_USD)
     # rigExecMathKernels is the brushes: surfaces and strokes with no USD.
     # rigExecAuthoring edits blend shapes.
     target_link_libraries(ovrigScene PRIVATE rigExec::rigExec rigExec::rigExecScene
-        rigExec::rigExecAuthoring rigExec::rigExecMathKernels work usdShade)
+        rigExec::rigExecAuthoring rigExec::rigExecMathKernels work usdShade hio)
     # VtValue tells held types apart by their type_info. With hidden
     # visibility, macOS gives this library its own type_info for OpenUSD's
     # templates and enums (SdfListOp<SdfReference>, SdfSpecifier), so the

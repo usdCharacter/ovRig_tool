@@ -5,9 +5,11 @@
 #include "pxr/base/gf/colorSpace.h"
 #include "pxr/base/gf/vec4f.h"
 #include "pxr/base/tf/stringUtils.h"
+#include "pxr/usd/sdf/assetPath.h"
 #include "pxr/usd/sdf/types.h"
 #include "pxr/usd/usd/colorSpaceAPI.h"
 #include "pxr/usd/usdGeom/mesh.h"
+#include "pxr/usd/usdGeom/primvarsAPI.h"
 #include "pxr/usd/usdGeom/subset.h"
 #include "pxr/usd/usdGeom/tokens.h"
 #include "pxr/usd/usdShade/material.h"
@@ -17,6 +19,7 @@
 #include "pxr/usd/usdShade/utils.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <string>
 
@@ -86,6 +89,94 @@ ReadColour(const UsdAttribute &attr, UsdTimeCode time, MaterialLook *look)
         look->colourFrom = attr.GetPath();
     }
     return true;
+}
+
+// The value an input has, or `fallback`.
+template <typename T>
+T
+Held(const UsdShadeShader &shader, const char *name, const T &fallback,
+     UsdTimeCode time)
+{
+    const UsdAttribute from = Producer(shader.GetInput(TfToken(name)));
+    VtValue value;
+    if (!from || IsOutput(from) || !from.Get(&value, time)) {
+        return fallback;
+    }
+    return value.CanCast<T>() ? value.Cast<T>().template UncheckedGet<T>()
+                              : fallback;
+}
+
+std::string
+Word(const UsdShadeShader &shader, const char *name, UsdTimeCode time)
+{
+    const std::string text =
+        Held<std::string>(shader, name, std::string(), time);
+    return text.empty()
+               ? Held<TfToken>(shader, name, TfToken(), time).GetString()
+               : text;
+}
+
+// The picture behind an input: one UsdUVTexture, read by a primvar's
+// coordinates that a UsdTransform2d may place. Anything else is left to the
+// fallback, a file of many tiles too.
+void
+ReadMap(const UsdShadeInput &input, UsdTimeCode time, MaterialMap *map)
+{
+    const UsdAttribute from = Producer(input);
+    TfToken id;
+    if (!from || !IsOutput(from)) {
+        return;
+    }
+    const UsdShadeShader texture(from.GetPrim());
+    if (!texture || !texture.GetShaderId(&id) || id != "UsdUVTexture") {
+        return;
+    }
+    const SdfAssetPath file =
+        Held(texture, "file", SdfAssetPath(), time);
+    if (file.GetResolvedPath().empty() ||
+        TfStringContains(file.GetResolvedPath(), "<UDIM>")) {
+        return;
+    }
+    MaterialMap read;
+    const std::string output =
+        UsdShadeUtils::GetBaseNameAndType(from.GetName()).first.GetString();
+    static const std::string kChannels = "rgba";
+    read.channel = output.size() == 1 && kChannels.find(output) != std::string::npos
+                       ? uint32_t(kChannels.find(output))
+                       : 4;
+    const std::string space = Word(texture, "sourceColorSpace", time);
+    read.space = space == "raw" ? 1 : space == "sRGB" ? 2 : 0;
+    const auto wrap = [&](const char *name) -> uint32_t {
+        const std::string how = Word(texture, name, time);
+        return how == "clamp" ? 1 : how == "repeat" ? 2 : how == "mirror" ? 3 : 0;
+    };
+    read.wrap = {wrap("wrapS"), wrap("wrapT")};
+    const GfVec4f scale = Held(texture, "scale", GfVec4f(1.0f), time);
+    const GfVec4f bias = Held(texture, "bias", GfVec4f(0.0f), time);
+    std::copy_n(scale.data(), 4, read.scale.begin());
+    std::copy_n(bias.data(), 4, read.bias.begin());
+    UsdAttribute st = Producer(texture.GetInput(TfToken("st")));
+    UsdShadeShader reader(st ? st.GetPrim() : UsdPrim());
+    if (reader && reader.GetShaderId(&id) && id == "UsdTransform2d") {
+        const GfVec2f size = Held(reader, "scale", GfVec2f(1.0f), time);
+        const GfVec2f by = Held(reader, "translation", GfVec2f(0.0f), time);
+        const double turn =
+            Held(reader, "rotation", 0.0f, time) * 3.14159265358979 / 180.0;
+        const float c = float(std::cos(turn)), s = float(std::sin(turn));
+        read.place = {size[0] * c, -size[1] * s, by[0],
+                      size[0] * s, size[1] * c,  by[1]};
+        st = Producer(reader.GetInput(TfToken("in")));
+        reader = UsdShadeShader(st ? st.GetPrim() : UsdPrim());
+    }
+    if (!reader || !reader.GetShaderId(&id) || id != "UsdPrimvarReader_float2") {
+        return;
+    }
+    read.st = Word(reader, "varname", time);
+    if (read.st.empty()) {
+        return;
+    }
+    read.file = file.GetResolvedPath();
+    *map = std::move(read);
 }
 
 // A colour input's value. One that is read from a texture or a primvar has
@@ -158,17 +249,25 @@ ReadPreviewSurface(const UsdShadeShader &surface, UsdTimeCode time,
     } else {
         ReadInput(diffuse, time, look);
     }
-    const auto number = [&](const char *name, float *out) -> SdfPath {
-        const UsdAttribute from = Producer(surface.GetInput(TfToken(name)));
+    ReadMap(diffuse, time, &look->colourMap);
+    const auto number = [&](const char *name, float *out,
+                            MaterialMap *map) -> SdfPath {
+        const UsdShadeInput input = surface.GetInput(TfToken(name));
+        const UsdAttribute from = Producer(input);
         if (from && !IsOutput(from) && from.Get(out, time)) {
             look->varies = look->varies || from.ValueMightBeTimeVarying();
             return from.GetPath();
         }
+        if (map) {
+            ReadMap(input, time, map);
+        }
         return SdfPath();
     };
-    look->opacityFrom = number("opacity", &look->opacity);
-    float least = 0.0f;
-    number("opacityThreshold", &least);
+    look->opacityFrom = number("opacity", &look->opacity, &look->opacityMap);
+    number("roughness", &look->roughness, &look->roughnessMap);
+    number("metallic", &look->metallic, &look->metallicMap);
+    number("opacityThreshold", &look->threshold, nullptr);
+    const float least = look->threshold;
     if (least > 0.0f) {
         look->opacity = look->opacity < least ? 0.0f : 1.0f;
         look->opacityFrom = SdfPath();
@@ -239,6 +338,47 @@ ReadMaterial(const UsdShadeMaterial &material, UsdTimeCode time)
 }
 
 } // namespace
+
+std::vector<std::array<float, 2>>
+ReadCoordinates(const UsdPrim &mesh, const std::string &name, UsdTimeCode time,
+                bool *varies)
+{
+    std::vector<std::array<float, 2>> out;
+    const UsdGeomPrimvar primvar =
+        UsdGeomPrimvarsAPI(mesh).FindPrimvarWithInheritance(TfToken(name));
+    *varies = primvar && primvar.ValueMightBeTimeVarying();
+    VtValue value;
+    VtIntArray counts, indices;
+    const UsdGeomMesh geometry(mesh);
+    if (!primvar || !primvar.ComputeFlattened(&value, time) ||
+        !value.CanCast<VtVec2fArray>() ||
+        !geometry.GetFaceVertexCountsAttr().Get(&counts, time) ||
+        !geometry.GetFaceVertexIndicesAttr().Get(&indices, time)) {
+        return out;
+    }
+    const VtVec2fArray held =
+        value.Cast<VtVec2fArray>().UncheckedGet<VtVec2fArray>();
+    const TfToken per = primvar.GetInterpolation();
+    out.reserve(indices.size());
+    size_t corner = 0;
+    for (size_t face = 0; face < counts.size(); ++face) {
+        for (int k = 0; k < counts[face]; ++k, ++corner) {
+            if (corner >= indices.size()) {
+                return {};
+            }
+            const size_t at = per == UsdGeomTokens->faceVarying ? corner
+                              : per == UsdGeomTokens->constant  ? 0
+                              : per == UsdGeomTokens->uniform
+                                  ? face
+                                  : size_t(indices[corner]);
+            if (at >= held.size()) {
+                return {};
+            }
+            out.push_back({held[at][0], held[at][1]});
+        }
+    }
+    return out;
+}
 
 MeshMaterials
 ReadMaterials(const UsdPrim &mesh, UsdTimeCode time)

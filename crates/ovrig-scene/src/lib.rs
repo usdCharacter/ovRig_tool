@@ -18,13 +18,14 @@ use ovrig_types::{
     Deformer, Error, ExecKind, ExecOp, FileLayer, FiringShape, FrameState, Generation, GuideLine,
     Interp, Key, LayerInfo, LayerText, Limb, Matrix4, MeshHit, MeshMaterials, MeshTopology,
     MoverInfo, NewArc, OperatorCaps, OperatorType, Opinion, OpinionKind, PathId, Picker,
-    PickerButton, PickerButtonKind, PickerPanel, Pose, PoseGoal, PoseInterpolator, PoseReader,
-    PoseType, PrimInfo, ProfileOp, ProfileReport, ProfileScope, PropertyInfo, Result, Rgba,
-    RigRole, RootAssets, SculptNews, SculptResult, SculptStroke, SculptTarget, Shape, ShapeDeltas,
-    ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinClip, SkinEdit, SkinItem, SkinLayout,
-    SkinResult, SpaceSwitch, StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement,
-    SurfaceReach, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion,
-    ValueInfo, ValueSource, ValueType, Vec2, WeightEdit, WeightKind, WeightNode, IDENTITY,
+    PickerButton, PickerButtonKind, PickerPanel, Picture, PictureFile, Pose, PoseGoal,
+    PoseInterpolator, PoseReader, PoseType, PrimInfo, ProfileOp, ProfileReport, ProfileScope,
+    PropertyInfo, Result, Rgba, RigRole, RootAssets, SculptNews, SculptResult, SculptStroke,
+    SculptTarget, Shape, ShapeDeltas, ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinClip,
+    SkinEdit, SkinItem, SkinLayout, SkinResult, SpaceSwitch, StackArc, StackOpinion, Status,
+    Subset, SubsetEdit, SubsetElement, SurfaceReach, TextError, TextLayer, TimeRange, TouchFace,
+    TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, ValueType, Vec2, WeightEdit,
+    WeightKind, WeightNode, IDENTITY,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,6 +45,10 @@ pub use recall::{Away, Left, Memo, Recording};
 pub use sculpt::{InHand, Sculpt, Trial};
 
 pub use ovrig_types::{PosePacket, SkinRows};
+
+/// The reading of a picture ([`Scene::picture`]); `None` for a file that is
+/// not there or holds none.
+pub type PictureJob = Box<dyn FnOnce() -> Option<Picture> + Send>;
 
 /// `avars:tx`, `avars:ty`, `avars:tz`.
 pub const AVAR_T: [&str; 3] = ["avars:tx", "avars:ty", "avars:tz"];
@@ -1088,6 +1093,22 @@ pub trait Scene {
         MeshMaterials::default()
     }
 
+    /// A mesh's texture coordinates by a primvar's name, one for each corner
+    /// of each face in turn, and whether they may be others at another time.
+    /// Empty when it has none that fit.
+    fn mesh_st(&mut self, mesh: PathId, name: &str) -> (Vec<[f32; 2]>, bool) {
+        let _ = (mesh, name);
+        Default::default()
+    }
+
+    /// The reading of a material's picture, no side of it longer than `most`,
+    /// to be done on a thread nothing waits for: it needs no scene and takes
+    /// as long as the file does.
+    fn picture(&self, file: &PictureFile, most: usize) -> Option<PictureJob> {
+        let _ = (file, most);
+        None
+    }
+
     /// A selection of a mesh's faces, points or edges one ring larger,
     /// or with `shrink` one smaller, in rising order. `indices` are faces
     /// or points, or for edges pairs of points, the lower first. A
@@ -1834,8 +1855,11 @@ pub struct NullScene {
     /// Meshes a test added, each with its topology; its points are its
     /// `points` attribute's.
     solids: Vec<(PathId, MeshTopology)>,
-    /// The materials a test bound to them.
+    /// The materials a test bound to them, their coordinates and what is in
+    /// the files.
     materials: HashMap<PathId, MeshMaterials>,
+    coordinates: HashMap<(PathId, String), Vec<[f32; 2]>>,
+    pictures: HashMap<PictureFile, Picture>,
     inactive: Vec<PathId>,
     orders: HashMap<String, Vec<String>>,
     edit_target: u32,
@@ -2326,6 +2350,8 @@ impl NullScene {
             limits: HashMap::new(),
             solids: Vec::new(),
             materials: HashMap::new(),
+            coordinates: HashMap::new(),
+            pictures: HashMap::new(),
             inactive: Vec::new(),
             orders: HashMap::new(),
             edit_target: 0,
@@ -3384,6 +3410,16 @@ impl NullScene {
     /// said to hold it, so an edit of that changes it.
     pub fn bind_materials(&mut self, mesh: PathId, materials: MeshMaterials) {
         self.materials.insert(mesh, materials);
+    }
+
+    /// Gives a mesh texture coordinates, one a corner.
+    pub fn place_texture(&mut self, mesh: PathId, name: &str, st: Vec<[f32; 2]>) {
+        self.coordinates.insert((mesh, name.into()), st);
+    }
+
+    /// Puts a picture where a material finds it.
+    pub fn add_picture(&mut self, file: PictureFile, picture: Picture) {
+        self.pictures.insert(file, picture);
     }
 
     fn solid(&self, mesh: PathId) -> Option<&MeshTopology> {
@@ -5517,6 +5553,19 @@ impl Scene for NullScene {
             }
         }
         bound
+    }
+
+    fn mesh_st(&mut self, mesh: PathId, name: &str) -> (Vec<[f32; 2]>, bool) {
+        let key = (mesh, name.to_string());
+        (
+            self.coordinates.get(&key).cloned().unwrap_or_default(),
+            false,
+        )
+    }
+
+    fn picture(&self, file: &PictureFile, _most: usize) -> Option<PictureJob> {
+        let picture = self.pictures.get(file).cloned();
+        Some(Box::new(move || picture))
     }
 
     fn mesh_topology(&mut self, mesh: PathId) -> Option<MeshTopology> {

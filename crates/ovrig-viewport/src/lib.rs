@@ -10,6 +10,7 @@
 mod ghosts;
 mod heat;
 mod live;
+mod pictures;
 pub use live::draws;
 pub mod view_cube;
 
