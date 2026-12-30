@@ -22,7 +22,7 @@
 //! Replaces: controlPicking (wire controls).
 
 use crate::{picker, Tool, ToolContext, ToolInfo};
-use ovrig_core::{SelectMode, Session};
+use ovrig_core::{CoverAsk, SelectMode, Session};
 use ovrig_input::Gesture;
 use ovrig_overlay::layers;
 use ovrig_scene::Scene;
@@ -77,6 +77,19 @@ pub struct ControlWires {
     occlusion: Occlusion,
     /// The time of the last frame, bit for bit.
     time: u64,
+    /// Where the wires were placed last, as one number, for the log.
+    placed: u64,
+    /// Which pose of a lent drag the answer in use is of.
+    taken: Option<u64>,
+    /// Whether the answer taken last was of the pose then on show.
+    of_this: bool,
+}
+
+/// Whether each frame says on stderr where the wires are and which of them
+/// are hidden (`OVRIG_WIRE_LOG`), to hold two runs against each other.
+fn wire_log() -> bool {
+    static LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LOG.get_or_init(|| std::env::var_os("OVRIG_WIRE_LOG").is_some())
 }
 
 /// How many frames of a moving character go by one answer.
@@ -97,7 +110,8 @@ struct Occlusion {
 impl Occlusion {
     /// Brings the answers up to `middles`, which `key` stands for. While they
     /// move (`rolling`) the older answers do for a while; those that hold
-    /// still are asked for, once. A scene that is `away` with an edit casts
+    /// still are asked for, once, and again while `ask` has no answer yet.
+    /// A scene that is `away` with an edit casts
     /// no rays, and says that nothing is hidden: the older answers do until
     /// it is back, and what it says meanwhile is not kept as the answer.
     fn renew(
@@ -106,7 +120,7 @@ impl Occlusion {
         middles: &[math::Vec3],
         rolling: bool,
         away: bool,
-        ask: impl FnOnce(&[math::Vec3]) -> Vec<bool>,
+        ask: impl FnOnce(&[math::Vec3]) -> Option<Vec<bool>>,
     ) {
         let still = std::mem::replace(&mut self.last, key) == key;
         if self.key == Some(key) {
@@ -114,7 +128,9 @@ impl Occlusion {
         }
         if away {
             if self.hidden.len() != middles.len() {
-                self.hidden = ask(middles);
+                if let Some(hidden) = ask(middles) {
+                    self.hidden = hidden;
+                }
             }
             self.key = None;
             return;
@@ -124,9 +140,14 @@ impl Occlusion {
             self.key = None;
             return;
         }
-        self.hidden = ask(middles);
-        self.key = Some(key);
-        self.old = 0;
+        // A scene that is lent answers with a pose to come: the older
+        // answers do until then, and it is asked again.
+        self.key = None;
+        if let Some(hidden) = ask(middles) {
+            self.hidden = hidden;
+            self.key = Some(key);
+            self.old = 0;
+        }
     }
 }
 
@@ -199,7 +220,16 @@ impl ControlWires {
 
     /// Projects every wire with the posed world matrices, leaving out the
     /// segments the character hides.
-    fn project(&mut self, scene: &mut dyn Scene, session: &Session, view: &ViewState) {
+    ///
+    /// Returns what to ask a lent scene, when its answer is wanted and not
+    /// there: the thread that has the scene casts the rays for a pose it
+    /// makes, as this thread would have for the same pose.
+    fn project(
+        &mut self,
+        scene: &mut dyn Scene,
+        session: &Session,
+        view: &ViewState,
+    ) -> Option<CoverAsk> {
         self.drawn.clear();
         let mut worlds: Vec<(PathId, Option<Matrix4>)> = Vec::new();
         let mut placed: Vec<(usize, Vec<math::Vec3>)> = Vec::new();
@@ -240,15 +270,56 @@ impl ControlWires {
         }
         let eye = view.eye();
         let key = occlusion_key(eye, &middles, pose_stamp(view));
+        self.placed = occlusion_key(eye, &middles, 0);
         // The frame that ends a drag asks for all: what it is told stands
         // until the edit has landed.
         let time = session.time().to_bits();
         let runs = std::mem::replace(&mut self.time, time) != time;
-        let rolling = scene.overriding() && !session.unsettled() || runs || session.playing;
-        self.occlusion
-            .renew(key, &middles, rolling, session.landing, |points| {
-                scene.touch_occluded(eye, points)
+        let lent = session.lent;
+        let held = scene.overriding() && (lent || !session.unsettled());
+        // A run that holds every pose against another asks at every pose.
+        let rolling = (held || runs || session.playing) && !ovrig_core::wires_every();
+        let mut wanted = false;
+        if lent {
+            // Held still, the answer is of the pose on show. On the move
+            // one of a pose since the last does, as an older one does for
+            // a drag that is not lent.
+            let exact = self.occlusion.last == key || ovrig_core::wires_every();
+            let taken = self.taken;
+            let cover = session.cover.as_ref().filter(|cover| {
+                let of = match exact {
+                    true => cover.number == view.pose_of,
+                    // MSRV 1.75: no Option::is_none_or.
+                    false => !taken.is_some_and(|taken| cover.number <= taken),
+                };
+                of && cover.eye == eye && cover.hidden.len() == middles.len()
             });
+            let mut took = None;
+            self.occlusion.renew(key, &middles, rolling, false, |_| {
+                wanted = cover.is_none();
+                took = cover.map(|cover| cover.number);
+                cover.map(|cover| cover.hidden.clone())
+            });
+            self.taken = took.or(self.taken);
+            self.of_this = took.is_some_and(|number| number == view.pose_of);
+        } else {
+            self.taken = None;
+            self.of_this = true;
+            self.occlusion
+                .renew(key, &middles, rolling, session.landing, |points| {
+                    Some(scene.touch_occluded(eye, points))
+                });
+        }
+        let ask = wanted.then(|| CoverAsk {
+            eye,
+            lines: placed
+                .iter()
+                .map(|(index, _)| {
+                    let line = &self.lines[*index];
+                    (line.control, line.points.clone())
+                })
+                .collect(),
+        });
         let covered = &self.occlusion.hidden[..];
 
         let projector = view.projector();
@@ -301,6 +372,7 @@ impl ControlWires {
                 }),
             }
         }
+        ask
     }
 
     /// The control whose wire is nearest a window pixel, within the pick
@@ -339,7 +411,7 @@ pub fn control_at(
     }
     let mut wires = ControlWires::default();
     wires.refresh(scene, session);
-    wires.project(scene, session, view);
+    let _ = wires.project(scene, session, view);
     wires.control_at(position)
 }
 
@@ -367,7 +439,7 @@ impl Tool for ControlWires {
             return Ok(false);
         };
         self.refresh(ctx.scene, ctx.session);
-        self.project(ctx.scene, ctx.session, ctx.view);
+        let _ = self.project(ctx.scene, ctx.session, ctx.view);
         let Some(control) = self.control_at(*position) else {
             return Ok(false);
         };
@@ -388,7 +460,7 @@ impl Tool for ControlWires {
         if !ctx.scene.compiling() || !active(ctx.session) || ctx.session.playing {
             return false;
         }
-        self.project(ctx.scene, ctx.session, ctx.view);
+        let _ = self.project(ctx.scene, ctx.session, ctx.view);
         self.control_at(*position).is_some()
     }
 
@@ -398,7 +470,27 @@ impl Tool for ControlWires {
             return Ok(());
         }
         self.refresh(ctx.scene, ctx.session);
-        self.project(ctx.scene, ctx.session, ctx.view);
+        if let Some(ask) = self.project(ctx.scene, ctx.session, ctx.view) {
+            ctx.session.cover_ask = Some(ask);
+        }
+        if wire_log() && ctx.scene.overriding() {
+            let hidden = &self.occlusion.hidden;
+            let bits = hidden.iter().fold(0u64, |sum, h| {
+                sum.wrapping_mul(0x0000_0100_0000_01B3) ^ u64::from(*h)
+            });
+            eprintln!(
+                "ovrig: wires of pose {}: placed {:016x}, hidden {} of {} ({bits:016x}){}",
+                ctx.view.pose_of,
+                self.placed,
+                hidden.iter().filter(|h| **h).count(),
+                hidden.len(),
+                if self.occlusion.key.is_some() && self.of_this {
+                    ", asked of this pose"
+                } else {
+                    ""
+                }
+            );
+        }
         let selected = ctx.session.selection.items();
         for wire in &self.drawn {
             let pad = Vec2::new(PICK_RADIUS, PICK_RADIUS);
@@ -509,7 +601,7 @@ mod tests {
             let mut asked = false;
             o.renew(key, &middles, false, away, |points| {
                 asked = true;
-                points.iter().map(|p| !away && p[0] >= 15.0).collect()
+                Some(points.iter().map(|p| !away && p[0] >= 15.0).collect())
             });
             (asked, o.hidden.iter().filter(|h| **h).count())
         };
@@ -538,7 +630,7 @@ mod tests {
             let mut asked = false;
             o.renew(key, &middles, rolling, false, |points| {
                 asked = true;
-                points.iter().map(|p| p[0] >= edge).collect()
+                Some(points.iter().map(|p| p[0] >= edge).collect())
             });
             (asked, o.hidden.iter().filter(|h| **h).count())
         };
@@ -557,6 +649,41 @@ mod tests {
             (true, 6),
             "its end"
         );
+    }
+
+    /// A lent scene answers with a pose to come: until then the older
+    /// answers stand, and each frame asks again, in a drag and held still.
+    #[test]
+    fn a_question_without_an_answer_is_asked_again_and_the_older_stand() {
+        let middles: Vec<math::Vec3> = (0..20).map(|i| [f64::from(i), 0.0, 0.0]).collect();
+        let mut occlusion = Occlusion::default();
+        let renew = |o: &mut Occlusion, key, rolling, answer: Option<f64>| {
+            let mut asked = false;
+            o.renew(key, &middles, rolling, false, |points| {
+                asked = true;
+                answer.map(|edge| points.iter().map(|p| p[0] >= edge).collect())
+            });
+            (asked, o.hidden.iter().filter(|h| **h).count())
+        };
+        assert_eq!(renew(&mut occlusion, 1, false, Some(15.0)), (true, 5));
+        // Held still at another pose: asked each frame until it is said.
+        assert_eq!(renew(&mut occlusion, 2, true, None), (false, 5));
+        assert_eq!(renew(&mut occlusion, 2, true, None), (true, 5), "still");
+        assert_eq!(renew(&mut occlusion, 2, true, None), (true, 5), "again");
+        assert_eq!(renew(&mut occlusion, 2, true, Some(12.0)), (true, 8));
+        assert_eq!(
+            renew(&mut occlusion, 2, true, Some(1.0)),
+            (false, 8),
+            "once"
+        );
+        // On the move: after the frames an answer does for, until one comes.
+        for key in 3..3 + u64::from(EVERY) - 1 {
+            assert_eq!(renew(&mut occlusion, key, true, None), (false, 8));
+        }
+        assert_eq!(renew(&mut occlusion, 98, true, None), (true, 8));
+        assert_eq!(renew(&mut occlusion, 99, true, None), (true, 8), "again");
+        assert_eq!(renew(&mut occlusion, 100, true, Some(10.0)), (true, 10));
+        assert_eq!(renew(&mut occlusion, 101, true, None), (false, 10));
     }
 
     #[test]

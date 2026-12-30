@@ -246,6 +246,9 @@ pub struct ViewState {
     /// moved: what was asked of it about this view meanwhile, what a mesh
     /// hides from the eye say, it answered for the view before.
     pub looks: u64,
+    /// Which of a drag's values the pose in `world` is of: the session's
+    /// count of them (`Session::previews`) when the scene made it.
+    pub pose_of: u64,
 }
 
 impl ViewState {
@@ -1258,7 +1261,8 @@ impl Viewport {
 
     /// Shows a pose the scene made while it is still away. One with something
     /// new in it, which only the scene can name, waits until it is back.
-    pub fn posed(&mut self, pose: PosePacket, session: &Session) -> Result<()> {
+    /// `of` is which of a drag's values it is of, when it is known.
+    pub fn posed(&mut self, pose: PosePacket, of: Option<u64>, session: &Session) -> Result<()> {
         let mut ids =
             (pose.xforms.iter().map(|(id, _)| id)).chain(pose.points.iter().map(|(id, _)| id));
         let shown = ids.all(|id| self.bound.contains(id));
@@ -1266,6 +1270,7 @@ impl Viewport {
             self.renderer.publish_pose(&pose)?;
             self.live.posed(&pose, session, self.renderer.as_mut())?;
             self.view.world.extend(pose.xforms.iter().copied());
+            self.view.pose_of = of.unwrap_or(self.view.pose_of);
         }
         self.early = Some((pose, shown));
         Ok(())
@@ -1375,7 +1380,11 @@ impl Viewport {
         scene.set_time(session.time())?;
         let early = self.early.take();
         let (pose, shown) = match scene.take_pose() {
-            Some(pose) => (pose, false),
+            Some(pose) => {
+                // Made here, of what the tools last gave.
+                self.view.pose_of = session.previews;
+                (pose, false)
+            }
             None => match early {
                 Some(early) => early,
                 None => return Ok(()),

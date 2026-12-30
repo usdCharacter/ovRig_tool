@@ -338,6 +338,11 @@ impl GestureRecognizer {
         self.contacts.values().any(|contact| contact.dragging)
     }
 
+    /// How many contacts drag.
+    pub fn drags(&self) -> usize {
+        (self.contacts.values().filter(|c| c.dragging)).count()
+    }
+
     /// Says whether what a finger draws now is a stroke that a second finger
     /// takes back when it comes early: the two were going to pinch. The
     /// drag then ends in a [`Gesture::Cancel`]; it otherwise ends in a

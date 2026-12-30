@@ -1264,6 +1264,10 @@ struct ovrig_scene : public TfWeakBase {
     bool dirty = true;
     // How often the rigs were evaluated (ovrig_scene_evaluations).
     uint64_t evaluations = 0;
+    // The thread the evaluator is lent to (ovrig_scene_lend), none when it
+    // is not; and the evaluations other threads asked for meanwhile.
+    std::atomic<std::thread::id> lentTo{std::thread::id()};
+    std::atomic<uint64_t> lendBreaches{0};
     // Whether any rig has interactive overrides.
     bool rigsHeld = false;
     ovrig_generation_t generation = 0;
@@ -2122,6 +2126,13 @@ struct ovrig_scene : public TfWeakBase {
             return;
         }
         ++evaluations;
+        const std::thread::id lent = lentTo.load();
+        if (lent != std::thread::id() && lent != std::this_thread::get_id() &&
+            lendBreaches.fetch_add(1) == 0) {
+            std::fprintf(stderr,
+                         "ovrigScene: the rigs were evaluated by a thread "
+                         "they are not lent to\n");
+        }
         compileDue = false;
         const std::unique_ptr<Compile> made = std::move(compiled);
         const bool as = made && made->time == time &&
@@ -8580,6 +8591,21 @@ try {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_evaluations: null");
     }
     *out_count = scene->evaluations;
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+ovrig_status_t
+ovrig_scene_lend(ovrig_scene_t *scene, bool lent, uint64_t *out_breaches)
+try {
+    if (!scene) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_lend: null");
+    }
+    scene->lentTo.store(lent ? std::this_thread::get_id()
+                             : std::thread::id());
+    if (out_breaches) {
+        *out_breaches = scene->lendBreaches.load();
+    }
     return OVRIG_OK;
 }
 OVRIG_GUARD

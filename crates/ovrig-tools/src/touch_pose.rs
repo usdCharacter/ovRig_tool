@@ -23,7 +23,10 @@
 //! filled as one shape with `colour * (0.45 + 0.55 * |N.V|)`, the facing
 //! averaged over them, at the scope's `rigExec:touch:alpha`, faces turned away or
 //! behind the character are left out, and there are no fades. Everything
-//! goes dark during a drag and while playing.
+//! goes dark during a drag and while playing. A drag of another tool's is
+//! one too: from when a pose held in hand first moves (a gizmo handle
+//! pulled) until the hand lets go, nothing is lit and the character is not
+//! asked where it is, which costs more than the rest of such a frame.
 //!
 //! Touching a control of the half its limb is not driving with switches the
 //! limb to that half, matched, as an undo step of its own
@@ -83,6 +86,12 @@ pub struct TouchPose {
     epoch: Option<u64>,
     hover: Option<PathId>,
     busy: bool,
+    /// The pose on show as of the last frame ([`crate::control_wires::pose_stamp`]).
+    pose: u64,
+    /// Whether a pose in hand has moved and is in hand still.
+    dragged: bool,
+    /// Where the character's meshes were on screen when last asked.
+    claims: Vec<Rect>,
     /// The region the last tap added to the selection.
     lead: Option<PathId>,
     /// What the last frame lit, for the script harness.
@@ -390,13 +399,23 @@ impl Tool for TouchPose {
         if self.regions.is_empty() {
             return Ok(());
         }
-        for mesh in ctx.scene.touch_meshes() {
-            if let Some(rect) = screen_bounds(ctx.view, mesh.lo, mesh.hi) {
-                viewport.tap_claims.push(rect);
-            }
+        // A pose in hand that has moved: some tool's drag, until it lets go.
+        // Nobody taps during it, and where the meshes were will do.
+        let pose = crate::control_wires::pose_stamp(ctx.view);
+        let moved = std::mem::replace(&mut self.pose, pose) != pose;
+        // Lent for that drag, the scene is away with nothing landing: the
+        // pose is as much in hand as with the scene here.
+        let held = ctx.scene.overriding() && (ctx.session.lent || !ctx.session.unsettled());
+        self.dragged = held && (self.dragged || moved);
+        let dragged = self.dragged;
+        if !dragged {
+            self.claims = (ctx.scene.touch_meshes().iter())
+                .filter_map(|mesh| screen_bounds(ctx.view, mesh.lo, mesh.hi))
+                .collect();
         }
+        viewport.tap_claims.extend(self.claims.iter().copied());
         self.lit.clear();
-        if self.busy || ctx.session.playing {
+        if self.busy || dragged || ctx.session.playing {
             return Ok(());
         }
         let list = &mut viewport.editor_overlay;
@@ -626,6 +645,37 @@ mod tests {
         r.session.over_wire = None;
         tool.on_gesture(&mut ctx(&mut r), &hover).unwrap();
         assert_eq!(tool.hover, hand_region);
+    }
+
+    #[test]
+    fn a_pose_moving_in_another_tools_hand_is_a_drag_too() {
+        let mut r = rig();
+        let mut tool = TouchPose::default();
+        let (root, hand) = (r.root, r.hand);
+        r.session.selection.apply(SelectMode::Replace, &[root]);
+        let drawn = |r: &mut Rig, tool: &mut TouchPose| {
+            let mut viewport = new_viewport();
+            tool.draw(&mut ctx(r), &mut viewport).unwrap();
+            (viewport.tap_claims, viewport.editor_overlay.prims.len())
+        };
+        let (claims, lit) = drawn(&mut r, &mut tool);
+        assert!(!claims.is_empty() && lit > 0, "lit at rest");
+
+        // A gizmo handle is pulled: values are held, and the pose follows.
+        let rx = r.scene.path_id("/Rig/Arm_L/hand_ctl.avars:rx").unwrap();
+        r.scene.set_overrides(&[(rx, vec![10.0])]).unwrap();
+        let (_, lit) = drawn(&mut r, &mut tool);
+        assert!(lit > 0, "held, and not moved yet");
+        r.view.world.insert(hand, ovrig_types::IDENTITY);
+        let (kept, lit) = drawn(&mut r, &mut tool);
+        assert_eq!(lit, 0, "dark once it moves");
+        assert_eq!(kept, claims, "and the taps' places are the ones there were");
+        assert_eq!(tool.lit, "");
+        // The hand holds still without letting go.
+        assert_eq!(drawn(&mut r, &mut tool).1, 0);
+        // Let go: lit again, where the character now is.
+        r.scene.set_overrides(&[]).unwrap();
+        assert!(drawn(&mut r, &mut tool).1 > 0);
     }
 
     #[test]

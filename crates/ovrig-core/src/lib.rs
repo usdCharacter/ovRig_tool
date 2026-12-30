@@ -1052,6 +1052,60 @@ pub struct Wire {
     pub over: Option<(PathId, String)>,
 }
 
+/// The wires whose segments the character may hide, asked of a scene that is
+/// lent: each control's points before its world matrix, in the order drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CoverAsk {
+    /// Where the camera is.
+    pub eye: ovrig_types::math::Vec3,
+    /// Each wire's control and its points.
+    pub lines: Vec<(PathId, Vec<ovrig_types::math::Vec3>)>,
+}
+
+impl CoverAsk {
+    /// The middle of every segment, with each control where `world` has it.
+    /// None when a control has no place.
+    pub fn middles(
+        &self,
+        mut world: impl FnMut(PathId) -> Option<ovrig_types::Matrix4>,
+    ) -> Option<Vec<ovrig_types::math::Vec3>> {
+        use ovrig_types::math;
+        let mut middles = Vec::new();
+        for (control, points) in &self.lines {
+            let world = world(*control)?;
+            let points: Vec<math::Vec3> = points
+                .iter()
+                .map(|p| math::transform_point(&world, *p))
+                .collect();
+            middles.extend(
+                points
+                    .windows(2)
+                    .map(|w| math::scaled(math::add(w[0], w[1]), 0.5)),
+            );
+        }
+        Some(middles)
+    }
+}
+
+/// Whether the wires ask what is hidden at every pose (`OVRIG_WIRE_EVERY`),
+/// not every so many frames of a drag: for a run that holds each pose of a
+/// lent drag against the same pose of one that is not.
+pub fn wires_every() -> bool {
+    static EVERY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *EVERY.get_or_init(|| std::env::var_os("OVRIG_WIRE_EVERY").is_some())
+}
+
+/// Which of those segments the character hides in one pose of a drag.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cover {
+    /// Which of the drag's values the pose is of ([`Session::previews`]).
+    pub number: u64,
+    /// Where the camera was.
+    pub eye: ovrig_types::math::Vec3,
+    /// Whether each segment's middle is hidden.
+    pub hidden: Vec<bool>,
+}
+
 /// Everything the user is looking at and working on.
 #[derive(Debug)]
 pub struct Session {
@@ -1114,6 +1168,18 @@ pub struct Session {
     /// hover: a press there takes it before whatever is under the wire, so
     /// that is what lights up there, and not the skin beneath.
     pub over_wire: Option<PathId>,
+    /// How many times a tool has put up the values of a drag that counts
+    /// them. The pose on show says which of them it is of (the view's
+    /// `pose_of`), so the tool can hold it against what it gave then.
+    pub previews: u64,
+    /// The drag in hand is one its tool can carry on and end without the
+    /// scene: it previews through values it holds, and commits from them
+    /// asking nothing new. Only such a drag may have the scene lent
+    /// ([`Session::lent`]), and only while it is the one drag in hand. The
+    /// tool says so, with the device that drags, each time it puts its
+    /// values up; the app takes it back whenever a drag begins or ends, so
+    /// it is never one contact's word for another's drag.
+    pub lendable: Option<ovrig_types::PointerDevice>,
     /// Poses at other frames, for the ghosts and the trails.
     pub poses: PoseCache,
     /// Commits waiting for the scene to take them.
@@ -1129,6 +1195,14 @@ pub struct Session {
     /// Whether the scene is away taking what was on the outbox; the app
     /// says ([`Session::unsettled`]).
     pub landing: bool,
+    /// The scene is away, but with nothing to land: it is lent to a thread
+    /// that makes the poses of the drag in hand, whose values are still up.
+    pub lent: bool,
+    /// What the wires want to know of a lent scene: the thread that has it
+    /// answers with a pose it makes ([`Cover`]).
+    pub cover_ask: Option<CoverAsk>,
+    /// Its newest answer.
+    pub cover: Option<Cover>,
     /// The steps that are away with the scene, each with its label, for
     /// [`Session::turning`].
     pub underway: Vec<(Step, String)>,
@@ -1239,12 +1313,17 @@ impl Session {
             over_handle: false,
             through_handle: false,
             over_wire: None,
+            previews: 0,
+            lendable: None,
             poses: PoseCache::default(),
             outbox: Vec::new(),
             run: None,
             kept: Vec::new(),
             switches: Vec::new(),
             landing: false,
+            lent: false,
+            cover_ask: None,
+            cover: None,
             underway: Vec::new(),
             asked: Asked::default(),
             stage: StageDesk::default(),

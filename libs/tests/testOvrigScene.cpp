@@ -1125,6 +1125,32 @@ CheckLimbs(const char *layer)
               evals > evalsBefore,
           "which the pose then asks for");
     ovrig_scene_release_pose(scene, &packet);
+    // Lent to a thread, only that thread evaluates: another that does is
+    // counted, and the pose is made all the same.
+    uint64_t breaches = 99;
+    const auto poseAnew = [&]() {
+        ovrig_pose_packet_t made;
+        const bool ok = ovrig_scene_undo(scene) == OVRIG_OK &&
+                        ovrig_scene_redo(scene) == OVRIG_OK &&
+                        ovrig_scene_acquire_pose(scene, &made) == OVRIG_OK;
+        ovrig_scene_release_pose(scene, &made);
+        return ok;
+    };
+    Check(ovrig_scene_lend(scene, true, &breaches) == OVRIG_OK &&
+              breaches == 0 && poseAnew() &&
+              ovrig_scene_lend(scene, true, &breaches) == OVRIG_OK &&
+              breaches == 0,
+          "the thread the rigs are lent to evaluates them");
+    bool away = false;
+    std::thread([&]() { away = poseAnew(); }).join();
+    Check(away && ovrig_scene_lend(scene, false, &breaches) == OVRIG_OK &&
+              breaches > 0,
+          "another thread that does is counted");
+    const uint64_t counted = breaches;
+    std::thread([&]() { away = poseAnew(); }).join();
+    Check(away && ovrig_scene_lend(scene, false, &breaches) == OVRIG_OK &&
+              breaches == counted,
+          "and none once they are taken back");
     ovrig_scene_close(scene);
 }
 

@@ -349,6 +349,16 @@ pub fn set_switch(
     Ok(())
 }
 
+/// The middle of a layer's influence bar, in a pane whose panel lists
+/// `layers` of them: where a drag of it begins, for who is not the panel.
+pub fn influence_bar(pane: Rect, layers: usize, row: usize) -> Vec2 {
+    let top = pane.max.y - MARGIN - ROW * (layers + 1) as f32;
+    Vec2::new(
+        pane.min.x + MARGIN + BAR_X + BAR_WIDTH * 0.5,
+        top + (row as f32 + 1.5) * ROW,
+    )
+}
+
 /// Writes a layer's influence as one undo step: keyed at the current time
 /// when the influence is keyed, else its default.
 pub fn set_influence(
@@ -381,6 +391,8 @@ pub fn set_influence(
 /// An influence drag in progress.
 #[derive(Clone, Debug)]
 struct Drag {
+    // The contact that drags: another's moves are not this drag's.
+    device: ovrig_types::PointerDevice,
     index: usize,
     attribute: PathId,
     start_x: f32,
@@ -785,13 +797,25 @@ impl Tool for AnimLayers {
                 Some(Part::Influence(_)) => Ok(true),
                 None => Ok(false),
             },
+            // One that begins on the bar while it is in hand does not take
+            // its place.
+            Gesture::DragBegin { device, point, .. }
+                if self.drag.as_ref().is_some_and(|d| d.device != *device)
+                    && matches!(self.hit(pane, point.position), Some(Part::Influence(_))) =>
+            {
+                Ok(true)
+            }
             Gesture::DragBegin {
-                point, modifiers, ..
+                point,
+                modifiers,
+                device,
+                ..
             } => match self.hit(pane, point.position) {
                 Some(Part::Influence(i)) => {
                     let layer = &self.stack[i];
                     let (start, layer_prim) = (layer.influence, layer.layer);
                     self.drag = Some(Drag {
+                        device: *device,
                         index: i,
                         attribute: property(ctx.scene, layer_prim, "rigExec:influence")?,
                         start_x: point.position.x,
@@ -810,6 +834,12 @@ impl Tool for AnimLayers {
                 Some(_) => Ok(true),
                 None => Ok(false),
             },
+            // Another contact's drag is another tool's.
+            Gesture::Drag { device, .. } | Gesture::DragEnd { device, .. }
+                if self.drag.as_ref().is_some_and(|d| d.device != *device) =>
+            {
+                Ok(false)
+            }
             Gesture::Drag { point, .. } if self.drag.is_some() => {
                 self.preview(ctx.scene, point.position.x);
                 Ok(true)
@@ -1197,6 +1227,73 @@ mod tests {
         drawn(&mut tool, &mut r);
         assert!((tool.stack()[0].influence - 0.75).abs() < 1e-6);
         assert_eq!(r.session.history.undo_depth(), 1);
+    }
+
+    /// A second contact that begins on the bar while it is in hand does
+    /// not take the drag's place.
+    #[test]
+    fn a_second_contact_on_the_bar_does_not_take_the_drag_in_hand() {
+        for (first, second) in [
+            (PointerDevice::Pen, PointerDevice::Touch),
+            (PointerDevice::Touch, PointerDevice::Pen),
+        ] {
+            let mut r = rig();
+            let mut tool = AnimLayers::default();
+            let hand = r.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+            r.session.selection.apply(SelectMode::Replace, &[hand]);
+            drawn(&mut tool, &mut r);
+            let from = at(&tool, &r, 0, BAR_X + BAR_WIDTH * 0.5);
+            let left = |share: f32| Vec2::new(from.x - INFLUENCE_PIXELS * share, from.y);
+            let begin = |device, at| Gesture::DragBegin {
+                device,
+                point: point(at),
+                modifiers: Modifiers::default(),
+                buttons: Buttons::default(),
+            };
+            let moved = |device, at| Gesture::Drag {
+                device,
+                point: point(at),
+            };
+            assert!(tool
+                .on_gesture(&mut ctx(&mut r), &begin(first, from))
+                .unwrap());
+            assert!(tool
+                .on_gesture(&mut ctx(&mut r), &moved(first, left(0.25)))
+                .unwrap());
+            // Another contact comes down on the same bar.
+            assert!(tool
+                .on_gesture(&mut ctx(&mut r), &begin(second, from))
+                .unwrap());
+            assert!(!tool
+                .on_gesture(&mut ctx(&mut r), &moved(second, left(0.9)))
+                .unwrap());
+            // The first goes on, from where it began.
+            assert!(tool
+                .on_gesture(&mut ctx(&mut r), &moved(first, left(0.5)))
+                .unwrap());
+            drawn(&mut tool, &mut r);
+            assert!((tool.stack()[0].influence - 0.5).abs() < 1e-6, "{first:?}");
+            let end = |device, at| Gesture::DragEnd {
+                device,
+                point: point(at),
+            };
+            assert!(!tool
+                .on_gesture(&mut ctx(&mut r), &end(second, left(0.9)))
+                .unwrap());
+            assert!(
+                r.session.outbox.is_empty(),
+                "the other's release ends nothing"
+            );
+            assert!(tool
+                .on_gesture(&mut ctx(&mut r), &end(first, left(0.5)))
+                .unwrap());
+            assert_eq!(r.session.outbox.len(), 1, "{first:?}: one edit");
+            drawn(&mut tool, &mut r);
+            assert!(
+                (tool.stack()[0].influence - 0.5).abs() < 1e-6,
+                "{first:?}: whole"
+            );
+        }
     }
 
     #[test]

@@ -39,6 +39,19 @@ const KEPT: usize = 4 << 20;
 /// An argument, as far as telling one question from another goes.
 pub(crate) trait Ask {
     fn mark(&self, to: &mut DefaultHasher);
+    /// The prim it names, if it is one: what an [`Asked`] is made of.
+    fn path(&self) -> Option<PathId> {
+        None
+    }
+}
+
+impl Ask for PathId {
+    fn mark(&self, to: &mut DefaultHasher) {
+        self.hash(to);
+    }
+    fn path(&self) -> Option<PathId> {
+        Some(*self)
+    }
 }
 
 macro_rules! ask_as_hashed {
@@ -50,7 +63,7 @@ macro_rules! ask_as_hashed {
         }
     )*};
 }
-ask_as_hashed!(PathId, u32, i32, bool, &str, String);
+ask_as_hashed!(u32, i32, bool, &str, String);
 
 impl Ask for f64 {
     fn mark(&self, to: &mut DefaultHasher) {
@@ -263,6 +276,64 @@ impl Memo {
     pub fn holds(&self) -> bool {
         !self.spoilt.get() && !self.said.borrow().is_empty()
     }
+
+    /// Takes the answers of another, the newer over its own.
+    pub fn absorb(&self, other: Memo) {
+        self.said.borrow_mut().extend(other.said.into_inner());
+    }
+}
+
+/// A question an [`Away`] had no answer to, which the thread that has the
+/// scene can ask it there ([`Asked::answer`]): those a frame asks once a
+/// drag has ended that it did not ask during the drag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// [`Scene::control_frame`].
+    ControlFrame(PathId),
+    /// [`Scene::path_text`].
+    PathText(PathId),
+    /// [`Scene::touch_polygons`].
+    TouchPolygons(PathId),
+    /// [`Scene::touch_meshes`].
+    TouchMeshes,
+}
+
+impl Asked {
+    /// The question of that name with those arguments, if it is one of
+    /// these.
+    fn of(name: &str, arguments: &[&dyn Ask]) -> Option<Asked> {
+        let path = match arguments {
+            [one] => one.path(),
+            _ => None,
+        };
+        match (name, path) {
+            ("control_frame", Some(id)) => Some(Asked::ControlFrame(id)),
+            ("path_text", Some(id)) => Some(Asked::PathText(id)),
+            ("touch_polygons", Some(id)) => Some(Asked::TouchPolygons(id)),
+            ("touch_meshes", None) if arguments.is_empty() => Some(Asked::TouchMeshes),
+            _ => None,
+        }
+    }
+
+    /// Asks the scene and keeps what it says in `memo`, for the stand-in
+    /// that was asked ([`Left::answers`]).
+    pub fn answer(&self, scene: &mut dyn Scene, memo: &Memo) {
+        match self {
+            Asked::ControlFrame(id) => {
+                let said = scene.control_frame(*id);
+                memo.keep("control_frame", asked(&[id as &dyn Ask]), &said);
+            }
+            Asked::PathText(id) => {
+                let said = scene.path_text(*id);
+                memo.keep("path_text", asked(&[id as &dyn Ask]), &said);
+            }
+            Asked::TouchPolygons(id) => {
+                let said = scene.touch_polygons(*id);
+                memo.keep("touch_polygons", asked(&[id as &dyn Ask]), &said);
+            }
+            Asked::TouchMeshes => memo.keep("touch_meshes", asked(&[]), &scene.touch_meshes()),
+        }
+    }
 }
 
 /// What was asked of an [`Away`] that it could not do, for when the scene is
@@ -279,6 +350,29 @@ pub struct Left {
     /// The other way round: the pose the scene has already made of the
     /// commits, while it reads the rest of what they changed.
     pub pose: Option<PosePacket>,
+    /// When the hand gave the values in `overrides`: how late their pose is
+    /// shown is counted from it.
+    pub given: Option<std::time::Instant>,
+    /// When the hand gave the values `pose` was made of.
+    pub pose_given: Option<std::time::Instant>,
+    /// Which of a drag's values those in `overrides` and `curves` are, once
+    /// who had them given has said: a thread that poses them takes them
+    /// only then, so a pose is never said to be of other values than it is.
+    pub number: Option<u64>,
+    /// Which of them `pose` was made of.
+    pub pose_number: Option<u64>,
+    /// The questions without an answer that the scene can be asked where
+    /// it is, by a thread that does so ([`Asked::answer`]).
+    pub asked: Vec<Asked>,
+    /// What it said to them: the stand-in says so from then on.
+    pub answers: Option<Memo>,
+    /// Such a thread is about to answer, and the frame that asked is kept
+    /// back until it has: a question it can answer is not `missed`.
+    pub answering: bool,
+    /// The pose is no longer the one the stand-in was told of: what can be
+    /// asked where the scene is, is, and what it was told before is not
+    /// said for it.
+    pub renewed: bool,
 }
 
 /// A scene that keeps what it says, for an [`Away`] to say again.
@@ -313,6 +407,9 @@ pub struct Away {
     range: TimeRange,
     memo: Memo,
     left: Arc<Mutex<Left>>,
+    /// The previews it was last given: those are the values of their
+    /// attributes, whatever the scene said before.
+    given: Vec<(PathId, Vec<f64>)>,
 }
 
 impl Away {
@@ -327,6 +424,7 @@ impl Away {
             range,
             memo,
             left: Arc::default(),
+            given: Vec::new(),
         }
     }
 
@@ -341,13 +439,37 @@ impl Away {
         }
     }
 
-    fn say<T: Answer>(&self, name: &'static str, asked: u64) -> T {
-        self.memo.recall(name, asked).unwrap_or_else(|| {
-            self.note(|left| {
+    fn say<T: Answer>(&self, name: &'static str, arguments: &[&dyn Ask]) -> T {
+        let asked = asked(arguments);
+        let ask = Asked::of(name, arguments);
+        let renewed = ask.is_some() && self.left.lock().is_ok_and(|left| left.renewed);
+        let old = self.memo.recall::<T>(name, asked);
+        if !renewed {
+            if let Some(said) = old {
+                return said;
+            }
+        }
+        // Not said before the scene left, or of a pose that is gone: said
+        // since, where it is, or asked there if it can be. With nobody
+        // there to answer, what was said of the older pose is better than
+        // nothing: a handle a little behind, not none.
+        let old = old.filter(|_| renewed);
+        let mut since = None;
+        self.note(|left| {
+            since = (left.answers.as_ref()).and_then(|memo| memo.recall::<T>(name, asked));
+            if since.is_some() {
+                return;
+            }
+            if let Some(ask) = ask.filter(|_| left.answering || old.is_none()) {
+                if !left.asked.contains(&ask) {
+                    left.asked.push(ask);
+                }
+            }
+            if !(left.answering && ask.is_some()) && old.is_none() {
                 left.missed.insert(name);
-            });
-            T::none()
-        })
+            }
+        });
+        since.or(old).unwrap_or_else(T::none)
     }
 }
 
@@ -376,10 +498,10 @@ macro_rules! questions {
 
         impl Scene for Away {
             $(fn $s(&$sme $(, $sa: $st)*) -> $so {
-                $sme.say(stringify!($s), asked(&[$(&$sa),*]))
+                $sme.say(stringify!($s), &[$(&$sa),*])
             })*
             $(fn $x(&mut $xme $(, $xa: $xt)*) -> $xo {
-                $xme.say(stringify!($x), asked(&[$(&$xa),*]))
+                $xme.say(stringify!($x), &[$(&$xa),*])
             })*
             $($away)*
         }
@@ -400,7 +522,6 @@ questions! {
         fn curve_keys(self, attribute: PathId) -> Vec<Key>;
         fn curve_values(self, attribute: PathId, start: f64, end: f64, count: u32) -> Vec<f64>;
         fn curve_preview(self, attribute: PathId, edit: &CurveEdit, start: f64, end: f64, count: u32) -> Option<(Vec<Key>, Vec<f64>)>;
-        fn attribute_value(self, attribute: PathId) -> Option<Vec<f64>>;
         fn live_supported(self) -> bool;
         fn live_joined(self) -> bool;
         fn live_carries_curves(self) -> bool;
@@ -483,6 +604,12 @@ questions! {
         fn placed_prims(self, prim: PathId) -> Vec<PathId>;
     }
     recording {
+    fn attribute_value(&self, attribute: PathId) -> Option<Vec<f64>> {
+        let said = self.scene.attribute_value(attribute);
+        self.memo.keep("attribute_value", asked(&[&attribute]), &said);
+        said
+    }
+
     fn touch_occluded(&mut self, eye: math::Vec3, points: &[math::Vec3]) -> Vec<bool> {
         let hidden = self.scene.touch_occluded(eye, points);
         *self.memo.hidden.borrow_mut() = (asked(&[&points]), hidden.clone());
@@ -633,6 +760,9 @@ questions! {
         self.memo.spoil();
         self.scene.set_edit_target(layer)
     }
+    fn lend(&mut self, lent: bool) -> u64 {
+        self.scene.lend(lent)
+    }
     fn apply(&mut self, transaction: &Transaction) -> Result<()> {
         self.memo.spoil();
         self.scene.apply(transaction)
@@ -708,6 +838,16 @@ questions! {
         self.range
     }
 
+    fn attribute_value(&self, attribute: PathId) -> Option<Vec<f64>> {
+        // A preview it holds is the value: a panel that shows what a drag
+        // is giving goes on with the hand while the scene is away.
+        let given = self.given.iter().find(|(id, _)| *id == attribute);
+        match given {
+            Some((_, value)) => Some(value.clone()),
+            None => self.say("attribute_value", &[&attribute]),
+        }
+    }
+
     fn touch_occluded(&mut self, _eye: math::Vec3, points: &[math::Vec3]) -> Vec<bool> {
         let hidden = self.memo.hidden.borrow();
         if hidden.0 == asked(&[&points]) {
@@ -738,12 +878,19 @@ questions! {
     }
 
     fn set_overrides_keyed(&mut self, values: &[(PathId, Vec<f64>)], key_time: f64) -> Result<()> {
-        self.note(|left| left.overrides = Some((values.to_vec(), key_time)));
+        self.given = values.to_vec();
+        self.note(|left| {
+            left.overrides = Some((values.to_vec(), key_time));
+            left.number = None;
+        });
         Ok(())
     }
 
     fn preview_curves(&mut self, edits: &[(PathId, CurveEdit)]) -> Result<()> {
-        self.note(|left| left.curves = Some(edits.to_vec()));
+        self.note(|left| {
+            left.curves = Some(edits.to_vec());
+            left.number = None;
+        });
         Ok(())
     }
 
@@ -832,6 +979,78 @@ mod tests {
         assert_eq!(missed, BTreeSet::from(["curve_keys", "prim_info"]));
     }
 
+    /// What a stand-in was not told before the scene left, the thread that
+    /// has the scene can tell it: it is asked there, and says so from then.
+    #[test]
+    fn a_question_without_an_answer_can_be_asked_where_the_scene_is() {
+        let mut scene = NullScene::new();
+        let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        let away = Away::new(scene.time_range());
+        let left = away.left();
+        assert!(away.control_frame(hand).is_err(), "not said");
+        assert!(away.rigs().is_empty(), "nor this, which cannot be asked");
+        let asked = std::mem::take(&mut left.lock().unwrap().asked);
+        assert_eq!(asked, [Asked::ControlFrame(hand)]);
+        let missed = std::mem::take(&mut left.lock().unwrap().missed);
+        assert_eq!(missed.len(), 2, "with nobody to answer, both: {missed:?}");
+        left.lock().unwrap().answering = true;
+        assert!(away.control_frame(hand).is_err(), "not said yet");
+        assert!(left.lock().unwrap().missed.is_empty(), "but it will be");
+        let asked = std::mem::take(&mut left.lock().unwrap().asked);
+        let memo = Memo::default();
+        asked.iter().for_each(|ask| ask.answer(&mut scene, &memo));
+        left.lock().unwrap().answers = Some(memo);
+        let said = away.control_frame(hand).unwrap();
+        assert_eq!(said.world, scene.control_frame(hand).unwrap().world);
+        assert!(left.lock().unwrap().asked.is_empty(), "not asked again");
+        assert_eq!(away.control_frame(hand).unwrap().world, said.world);
+    }
+
+    /// Once the pose has changed where the scene is, what the stand-in was
+    /// told of the old one is not said for the new.
+    #[test]
+    fn what_was_said_of_an_older_pose_is_not_said_of_the_new_one() {
+        let mut scene = NullScene::new();
+        let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        let asked = Recording::new(&mut scene);
+        asked.control_frame(hand).unwrap();
+        let memo = asked.into_memo();
+        let away = Away::recalling(scene.time_range(), memo);
+        let left = away.left();
+        let old = away.control_frame(hand).expect("as it was told").world;
+        // The pose changes where the scene is.
+        let tx = scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        scene.set_overrides(&[(tx, vec![4.0])]).unwrap();
+        let new = scene.control_frame(hand).unwrap().world;
+        assert_ne!(old, new);
+        left.lock().unwrap().renewed = true;
+        left.lock().unwrap().answering = true;
+        // Until it is answered the older one stands in, in a frame that is
+        // not shown, and the question is put.
+        assert_eq!(away.control_frame(hand).unwrap().world, old);
+        let asked = std::mem::take(&mut left.lock().unwrap().asked);
+        assert_eq!(asked, [Asked::ControlFrame(hand)]);
+        assert!(left.lock().unwrap().missed.is_empty());
+        let memo = Memo::default();
+        asked.iter().for_each(|ask| ask.answer(&mut scene, &memo));
+        left.lock().unwrap().answers = Some(memo);
+        left.lock().unwrap().answering = false;
+        assert_eq!(away.control_frame(hand).unwrap().world, new, "the new pose");
+
+        // With nobody to answer, the older one is better than none: a
+        // handle a little behind, and nothing counted as missed.
+        scene.set_overrides(&[]).unwrap();
+        let asked = Recording::new(&mut scene);
+        asked.control_frame(hand).unwrap();
+        let memo = asked.into_memo();
+        let away = Away::recalling(scene.time_range(), memo);
+        let left = away.left();
+        left.lock().unwrap().renewed = true;
+        assert_eq!(away.control_frame(hand).unwrap().world, old);
+        assert!(left.lock().unwrap().missed.is_empty());
+        assert!(left.lock().unwrap().asked.is_empty());
+    }
+
     #[test]
     fn a_scene_away_keeps_a_preview_and_takes_no_edit() {
         let mut scene = NullScene::new();
@@ -842,6 +1061,8 @@ mod tests {
         away.set_overrides(&[(tx, vec![2.0])]).unwrap();
         let kept = left.lock().unwrap().overrides.take().unwrap();
         assert_eq!(kept.0, [(tx, vec![2.0])], "the last asked for");
+        assert_eq!(away.attribute_value(tx), Some(vec![2.0]), "which it says");
+        assert!(left.lock().unwrap().missed.is_empty());
         let nothing = Transaction {
             label: "Nothing".into(),
             commands: Vec::new(),
