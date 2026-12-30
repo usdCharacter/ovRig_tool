@@ -2238,6 +2238,122 @@ mod tests {
         }
     }
 
+    /// A tangent handle of the hand's trail at the playhead, as drawn.
+    fn handle_shown(r: &mut Rig) -> Shown {
+        let anchor = math::translation(&r.view.world[&r.hand]);
+        let ids = AvarIds::of(&mut r.scene, r.hand).unwrap();
+        let channel_space = r.scene.control_frame(r.hand).unwrap().channel_space;
+        let handle = trail_handles(
+            &curves(),
+            &Beside {
+                passing: [0.0; 3],
+                bare: [false; 3],
+                under: [[0.0; 3]; 2],
+            },
+            10.0,
+            (10.0, 10.0),
+            &channel_space,
+            anchor,
+        )[1];
+        Shown {
+            control: r.hand,
+            frame: r.session.time(),
+            avars: ids.translate,
+            through_avar: [false; 3],
+            around: [None, None],
+            attributes: ids.translate,
+            handle,
+            anchor,
+            channel_space,
+            at: r.view.project(handle.end).unwrap(),
+            dot: r.view.project(anchor).unwrap(),
+            hermite: false,
+        }
+    }
+
+    /// A second contact, a finger or the palm, while the pen drags a dot of
+    /// the trail or a tangent handle's end: the drag stays the pen's, and
+    /// what is left for the scene is what the pen alone leaves. Both what
+    /// the other contact may do: only lift, or begin a drag of its own on
+    /// the same dot or handle first.
+    #[test]
+    fn a_second_contact_does_not_take_a_dot_or_a_tangent_drag_in_hand() {
+        use PointerDevice::{Pen, Touch};
+        // `second`: no other contact, one that only lifts, one that begins.
+        let run = |tangent: bool, second: Option<bool>| {
+            let mut r = rig();
+            let mut tool = OnionSkinTool::default();
+            let at = if tangent {
+                let shown = handle_shown(&mut r);
+                tool.handles.push(shown);
+                shown.at
+            } else {
+                let world = math::translation(&r.view.world[&r.hand]);
+                let at = r.view.project(world).unwrap();
+                tool.dots.push(Dot {
+                    control: r.hand,
+                    frame: r.session.time(),
+                    at,
+                    world,
+                });
+                at
+            };
+            let to = Vec2::new(at.x + 15.0, at.y - 40.0);
+            let palm = Vec2::new(at.x - 60.0, at.y + 45.0);
+            let begin = |device, at| Gesture::DragBegin {
+                device,
+                point: point(at),
+                modifiers: Modifiers::default(),
+                buttons: Buttons {
+                    primary: true,
+                    ..Buttons::default()
+                },
+            };
+            let moved = |device, at| Gesture::Drag {
+                device,
+                point: point(at),
+            };
+            let end = |device, at| Gesture::DragEnd {
+                device,
+                point: point(at),
+            };
+            assert!(tool.on_gesture(&mut ctx(&mut r), &begin(Pen, at)).unwrap());
+            assert!(tool.on_gesture(&mut ctx(&mut r), &moved(Pen, to)).unwrap());
+            let mut taken = false;
+            if let Some(begins) = second {
+                if begins {
+                    // On what the pen has it is the trail's, and begins
+                    // nothing.
+                    assert!(tool
+                        .on_gesture(&mut ctx(&mut r), &begin(Touch, at))
+                        .unwrap());
+                    let _ = tool
+                        .on_gesture(&mut ctx(&mut r), &moved(Touch, palm))
+                        .unwrap();
+                }
+                taken = tool
+                    .on_gesture(&mut ctx(&mut r), &end(Touch, palm))
+                    .unwrap();
+            }
+            let left = r.session.outbox.len();
+            let _ = tool.on_gesture(&mut ctx(&mut r), &end(Pen, to)).unwrap();
+            let steps: Vec<String> = (r.session.outbox.iter())
+                .map(|commit| format!("{:?}", commit.transaction))
+                .collect();
+            (taken, left, steps)
+        };
+        for tangent in [false, true] {
+            let alone = run(tangent, None);
+            assert_eq!(alone.2.len(), 1, "tangent {tangent}: the pen's step");
+            let with = (run(tangent, Some(false)), run(tangent, Some(true)));
+            assert_eq!(
+                with,
+                (alone.clone(), alone),
+                "tangent {tangent}: lifting only, and beginning first"
+            );
+        }
+    }
+
     #[test]
     fn a_trail_asks_for_the_frames_around_the_current_one() {
         let mut r = rig();
