@@ -532,6 +532,9 @@ if (OVRIG_BUILD_TESTS)
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
         add_test(NAME testOvrigSculpt COMMAND testOvrigSculpt
             "${CMAKE_CURRENT_BINARY_DIR}/testOvrigSculptFiles")
+        # Every kind of step taken back and put back, against what it wrote.
+        add_test(NAME testOvrigRedo COMMAND testOvrigSculpt redo
+            "${CMAKE_CURRENT_BINARY_DIR}/testOvrigRedoFiles")
         # Every value type Sdf has, both ways; it asks Sdf for the list, so
         # a type a newer OpenUSD brings is missed by no editor.
         add_executable(testOvrigValues libs/tests/testOvrigValues.cpp)

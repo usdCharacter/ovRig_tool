@@ -1881,6 +1881,8 @@ pub struct NullScene {
     pub compiles: Option<Arc<AtomicBool>>,
     /// Refuses every stroke while this is set, for tests.
     pub refuses: Option<Arc<AtomicBool>>,
+    /// Refuses to undo and redo while this is set, for tests.
+    pub locked: Option<Arc<AtomicBool>>,
     /// See [`NullScene::compiles`].
     pub breaks: Option<String>,
     /// By how much a new pose changes the weight of another one, at most.
@@ -2314,6 +2316,17 @@ fn time_key(time: f64) -> u64 {
 }
 
 impl NullScene {
+    /// As a layer that takes no edits has it.
+    fn unlocked(&self) -> Result<()> {
+        match &self.locked {
+            Some(locked) if locked.load(Ordering::Relaxed) => Err(Error::new(
+                Status::Error,
+                "a layer does not take /Body.points, so \"Stroke\" was left as it was",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// The demo rig: `/Rig` with a root, a spine in rig space and an arm IK
     /// solver whose movers evaluate in the clavicle's space.
     pub fn new() -> NullScene {
@@ -2358,6 +2371,7 @@ impl NullScene {
             warm_cost: 0.0,
             compiles: None,
             refuses: None,
+            locked: None,
             breaks: None,
             throws_off: 0.0,
             compiling: false,
@@ -4369,6 +4383,7 @@ impl Scene for NullScene {
     }
 
     fn undo(&mut self) -> Result<()> {
+        self.unlocked()?;
         let (label, snapshot) = self
             .undo
             .pop()
@@ -4382,6 +4397,7 @@ impl Scene for NullScene {
     }
 
     fn redo(&mut self) -> Result<()> {
+        self.unlocked()?;
         let (label, snapshot) = self
             .redo
             .pop()
