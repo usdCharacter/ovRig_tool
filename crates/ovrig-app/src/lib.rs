@@ -466,6 +466,12 @@ pub struct CommitLog {
     /// Drags that ended while lent whose commits landed on the thread that
     /// had the scene, with no way home in between.
     pub ended_lent: u64,
+    /// Times a scene lent for a drag was called home by the app itself
+    /// ([`App::call_home`]): no drag that may be lent was in hand any more,
+    /// a frame or the release asked the stand-in what it could not say, or
+    /// a step needed the scene. A release that lands where the scene is,
+    /// is none of them.
+    pub called_home: u64,
 }
 
 /// The end of a drag for a camera that is turned: it stays where it is, also
@@ -1200,16 +1206,38 @@ impl App {
     /// nothing playing, and no ghosts or trails, which a frame without the
     /// scene does not renew. Every other drag keeps the scene here.
     fn lendable(&self) -> bool {
+        self.unlendable().is_none()
+    }
+
+    /// Why the scene may not be away with a thread that poses, if it may
+    /// not ([`App::lendable`]).
+    fn unlendable(&self) -> Option<&'static str> {
         let onion = &self.session.onion;
-        self.recognizer.dragging()
-            && self.session.lendable
-            && !self.viewport.steering()
-            && self.held.is_empty()
-            && !self.session.playing
-            && !self.asks_to_close()
-            && !self.insisted
-            && !onion.enabled
-            && !onion.trails
+        let whys = [
+            (!self.recognizer.dragging(), "no drag is in hand"),
+            (!self.session.lendable, "the drag is not one that is lent"),
+            (self.viewport.steering(), "the camera is steered"),
+            (!self.held.is_empty(), "input waits for the scene"),
+            (self.session.playing, "it plays"),
+            (self.asks_to_close() || self.insisted, "closing is asked"),
+            (onion.enabled, "ghosts are on"),
+            (onion.trails, "trails are on"),
+        ];
+        whys.iter().find(|(is, _)| *is).map(|(_, why)| *why)
+    }
+
+    /// Calls a scene home that is lent for a drag's poses, and says why:
+    /// never without a word, as the drag goes on at the pace of one that
+    /// was not lent, or its release waits for the scene.
+    fn call_home(&mut self, why: &str) {
+        let lent = |f: &Flying| f.poses && !f.wanted.load(Ordering::Relaxed);
+        if self.flight.as_ref().is_some_and(lent) {
+            self.commits.called_home += 1;
+            if pose_log() {
+                eprintln!("ovrig: the lent scene is called home: {why}");
+            }
+        }
+        self.hurry();
     }
 
     /// The net under a loan: whenever no such drag is in hand, the scene
@@ -1219,13 +1247,14 @@ impl App {
         if !self.recognizer.dragging() {
             self.session.lendable = false;
         }
-        let lent = self.flight.as_ref().is_some_and(|f| f.poses);
-        if lent && !self.lendable() {
-            self.loan_spent = true;
-            self.hurry();
-        }
         let called = |f: &Flying| f.wanted.load(Ordering::Relaxed);
-        lent && !self.lendable() && !self.flight.as_ref().is_some_and(called)
+        let lent = self.flight.as_ref().is_some_and(|f| f.poses);
+        let why = self.unlendable().filter(|_| lent);
+        if let Some(why) = why {
+            self.loan_spent = true;
+            self.call_home(why);
+        }
+        why.is_some() && !self.flight.as_ref().is_some_and(called)
     }
 
     /// Lends the scene to a thread of its own for the rest of a drag. The
@@ -1501,7 +1530,12 @@ impl App {
         let plain = !outbox.is_empty() && outbox.iter().all(|c| c.step == Step::Edit);
         let called = flying.wanted.load(Ordering::Relaxed);
         if missed || !plain || called {
-            self.hurry();
+            let why = match (missed, plain) {
+                (true, _) => "the release asked what the stand-in could not say",
+                (_, false) => "the release left more than plain edits",
+                _ => "it was called before the release",
+            };
+            self.call_home(why);
             return;
         }
         let commits = std::mem::take(&mut self.session.outbox);
@@ -1535,7 +1569,7 @@ impl App {
     pub fn call_back(&mut self) {
         if self.flight.as_ref().is_some_and(|f| f.poses) {
             self.loan_spent = true;
-            self.hurry();
+            self.call_home("a step needs the scene");
         }
     }
 
@@ -1561,7 +1595,7 @@ impl App {
         self.number_left();
         if given.is_err() {
             // The tool wanted the scene itself.
-            self.hurry();
+            self.call_home("a tool's drag wanted the scene itself");
         } else if ends {
             self.release_on_loan();
         }
@@ -4288,7 +4322,7 @@ impl App {
         // the scene back for the next.
         let missed = |f: &Flying| f.poses && f.left.lock().map_or(true, |l| !l.missed.is_empty());
         if self.flight.as_ref().is_some_and(missed) {
-            self.hurry();
+            self.call_home("a frame asked what the stand-in could not say");
         }
         self.viewport.still(&mut self.session)
     }
@@ -5384,12 +5418,13 @@ mod tests {
                 after,
                 app.session.history.undo_depth(),
                 log.landed,
-                (log.lent, log.ended_lent),
+                (log.lent, log.ended_lent, log.called_home),
             )
         };
         let (here, steps, landed, lent) = run(false);
-        assert_eq!((steps, landed, lent), (1, 1, (0, 0)));
-        let (away, steps, landed, (lent, ended)) = run(true);
+        assert_eq!((steps, landed, lent), (1, 1, (0, 0, 0)));
+        let (away, steps, landed, (lent, ended, called)) = run(true);
+        assert_eq!(called, 0, "an ordinary drag is not called home");
         assert_eq!((steps, landed), (1, 1), "one step, as without");
         assert!(lent >= 1);
         assert_eq!(ended, 1, "its commit landed where the scene was");
