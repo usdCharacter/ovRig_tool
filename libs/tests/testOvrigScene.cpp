@@ -6527,6 +6527,11 @@ def RigExecRoot "Rig"
         def RigExecControl "Plain"
         {
         }
+        def RigExecControl "Kind" (
+            prepend inherits = </_wire>
+        )
+        {
+        }
     }
 }
 )");
@@ -6676,6 +6681,39 @@ def RigExecRoot "Rig"
     Check(ovrig_scene_revert_layers(scene, false) == OVRIG_OK,
           "its file, with none, is read again");
     pair.Same("a file with no keys read again", false);
+    // The same keys at other times, from the layer that takes them in, and
+    // what a wire inherits: nothing of its own is edited.
+    Check(pair.Type("wires_anim.usda", dialled("1: 0, 6: 1, 14: 0.4")),
+          "the animation layer keys the dial again");
+    pair.Same("keys on a sublayer again", true);
+    std::string late = root;
+    late.replace(late.find("anim.usda@"), 10, "anim.usda@ (offset = 3)");
+    Check(pair.Type("wires.usda", late), "that layer plays later");
+    pair.Same("a sublayer's time offset", true);
+    Check(undo() && undo(), "all that is undone");
+    pair.Same("no offset and no keys", false);
+    const auto kind = [&](const std::string &colour) {
+        return pair.Type("wires.usda",
+                         root + "class RigExecControl \"_wire\"\n{\n    " +
+                             colour + "\n}\n");
+    };
+    Check(kind("color3f guide:displayColor = (1, 0, 1)"),
+          "a class gives a wire its colour");
+    pair.Same("an inherited colour", false);
+    Check(kind("color3f guide:displayColor = (0, 1, 1)"), "another colour");
+    pair.Same("another inherited colour", false);
+    Check(kind("color3f guide:displayColor.timeSamples = { 2: (0, 1, 1), "
+               "7: (1, 0, 0) }"),
+          "the class keys it");
+    pair.Same("an inherited colour with keys", true);
+    Check(kind("float guide:displayOpacity.connect = </Values.other>"),
+          "the class connects it");
+    pair.Same("an inherited connection", true);
+    Check(kind("token visibility = \"invisible\""), "the class hides it");
+    pair.Same("an inherited visibility", false);
+    Check(undo() && undo() && undo() && undo() && undo(),
+          "the class goes again");
+    pair.Same("no class", false);
     // A sublayer that is added, and taken out.
     std::string more = root;
     more.insert(more.find("@./wires_anim"), "@./wires_more.usda@, ");
