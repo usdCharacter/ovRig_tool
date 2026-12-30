@@ -450,6 +450,8 @@ pub struct GraphEditor {
     // left for the scene: once it has landed they are selected.
     reselect: Option<(Reselect, u64)>,
     drag: Option<Drag>,
+    // The contact whose drag that is: no other moves or ends it.
+    device: Option<ovrig_types::PointerDevice>,
     note: Option<String>,
     // A handle drag turns the handle only, and leaves its length alone.
     fixed_length: bool,
@@ -2470,6 +2472,23 @@ impl Tool for GraphEditor {
             return Ok(false);
         }
         let (pane, plot) = self.layout(ctx.view.rect);
+        // A drag in hand is its contact's. Another one, a finger or the
+        // palm beside the pen, neither moves nor ends it, and a drag it
+        // begins in the pane begins nothing: it would take the place of
+        // the one in hand, whose edit would be lost.
+        if let Some(held) = self.device.filter(|_| self.drag.is_some()) {
+            match gesture {
+                Gesture::DragBegin { device, point, .. } if *device != held => {
+                    return Ok(pane.contains(point.position));
+                }
+                Gesture::Drag { device, .. } | Gesture::DragEnd { device, .. }
+                    if *device != held =>
+                {
+                    return Ok(false);
+                }
+                _ => {}
+            }
+        }
         // Nothing but this drag changes the curves while it lasts, so the
         // scene is not asked for them again on every move of the pen.
         let moving = self.drag.is_some() && matches!(gesture, Gesture::Drag { .. });
@@ -2603,6 +2622,7 @@ impl Tool for GraphEditor {
                         mode: picker::select_mode(*device, *modifiers),
                     }
                 });
+                self.device = Some(*device);
                 Ok(true)
             }
             Gesture::Drag { point, .. } | Gesture::DragEnd { point, .. } => {
@@ -3307,5 +3327,64 @@ mod tests {
         assert_eq!(tool.selected(), &[(attribute, 7.0)]);
         // The pose preview went as the move landed.
         assert!(r.scene.curve_previews.is_empty());
+    }
+
+    /// A second contact, a finger or the palm, while the pen drags a key:
+    /// the drag stays the pen's, and the key lands where the pen left it.
+    /// Both what the other contact may do: only lift, or begin a drag of
+    /// its own in the pane first.
+    #[test]
+    fn a_second_contact_does_not_take_a_key_drag_in_hand() {
+        use PointerDevice::{Pen, Touch};
+        let run = |begins: bool| {
+            let mut r = rig();
+            let (mut tool, attribute) = keyed(&mut r);
+            let from = key_screen(&tool, &r, 10.0, 5.0);
+            let (ft, fv) = tool.frame().unwrap().per_pixel(plot_of(r.view.rect));
+            let to = Vec2::new(from.x - (3.0 / ft) as f32, from.y - (1.0 / fv) as f32);
+            let palm = Vec2::new(from.x - (6.0 / ft) as f32, from.y + (2.0 / fv) as f32);
+            let begin = |device, at| Gesture::DragBegin {
+                device,
+                point: point(at),
+                modifiers: Modifiers::default(),
+                buttons: Buttons {
+                    primary: true,
+                    ..Buttons::default()
+                },
+            };
+            let moved = |device, at| Gesture::Drag {
+                device,
+                point: point(at),
+            };
+            let end = |device, at| Gesture::DragEnd {
+                device,
+                point: point(at),
+            };
+            assert!(tool
+                .on_gesture(&mut ctx(&mut r), &begin(Pen, from))
+                .unwrap());
+            assert!(tool.on_gesture(&mut ctx(&mut r), &moved(Pen, to)).unwrap());
+            if begins {
+                // In the pane it is the editor's, and begins nothing.
+                assert!(tool
+                    .on_gesture(&mut ctx(&mut r), &begin(Touch, from))
+                    .unwrap());
+                let _ = tool
+                    .on_gesture(&mut ctx(&mut r), &moved(Touch, palm))
+                    .unwrap();
+            }
+            let taken = tool
+                .on_gesture(&mut ctx(&mut r), &end(Touch, palm))
+                .unwrap();
+            let left = r.session.outbox.len();
+            let _ = tool.on_gesture(&mut ctx(&mut r), &end(Pen, to)).unwrap();
+            let steps = r.session.outbox.len();
+            ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
+            drawn(&mut tool, &mut r);
+            (taken, left, steps, r.scene.curve_keys(attribute)[1].time)
+        };
+        // Not taken, nothing left for the scene by it, one step, the pen's.
+        let whole = (false, 0, 1, 7.0);
+        assert_eq!((run(false), run(true)), (whole, whole));
     }
 }

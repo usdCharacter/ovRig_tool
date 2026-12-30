@@ -285,6 +285,13 @@ fn pose_log() -> bool {
     std::env::var_os("OVRIG_POSE_LOG").is_some()
 }
 
+/// Whether each pose of a drag says when it was taken, made and on screen
+/// (`OVRIG_POSE_TIMES`), each counted from when the hand gave its values.
+fn pose_times() -> bool {
+    static LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LOG.get_or_init(|| std::env::var_os("OVRIG_POSE_TIMES").is_some())
+}
+
 /// An evaluation of a drag's pose that takes longer than this is said so:
 /// the pose is then well behind the hand, whose handles stay with it.
 const POSE_LATE_MS: f64 = 50.0;
@@ -346,12 +353,35 @@ impl Home {
     /// Says which segments of the wires the character hides in the pose the
     /// scene stands at, which is of the values of that number: before the
     /// pose is shown, so the two are never of different poses.
-    fn cover(&self, scene: &mut dyn Scene, number: u64, ask: &CoverAsk) {
-        let middles = ask.middles(|c| scene.control_frame(c).ok().map(|f| f.world));
+    ///
+    /// `worlds` has where the poses made so far put each control, as the
+    /// window has it of them. A control none of them moved is asked of the
+    /// scene once and kept: asking for every wire's took several times as
+    /// long as a pose, and no pose was made meanwhile.
+    fn cover(&self, scene: &mut dyn Scene, number: u64, ask: &CoverAsk, worlds: &mut Worlds) {
+        let placing = std::time::Instant::now();
+        let middles = ask.middles(|c| {
+            if let Some(world) = worlds.get(&c) {
+                return Some(*world);
+            }
+            let world = scene.control_frame(c).ok()?.world;
+            worlds.insert(c, world);
+            Some(world)
+        });
         let Some(middles) = middles else {
             return;
         };
+        let placed = placing.elapsed().as_secs_f64() * 1e3;
+        let began = std::time::Instant::now();
         let hidden = scene.touch_occluded(ask.eye, &middles);
+        if pose_times() {
+            let took = began.elapsed().as_secs_f64() * 1e3;
+            let wires = ask.lines.len();
+            eprintln!(
+                "ovrig: the covering of pose {number} made in {took:.2} ms, \
+                 its {wires} wires placed in {placed:.2} ms"
+            );
+        }
         if let Ok(mut loan) = self.loan.lock() {
             loan.cover = Some(Cover {
                 number,
@@ -376,6 +406,9 @@ impl Home {
         }
     }
 }
+
+/// Where the poses of a loan have put the controls.
+type Worlds = std::collections::HashMap<ovrig_types::PathId, ovrig_types::Matrix4>;
 
 /// Opens the stage in a file. A test puts a stand-in here.
 type Opener = fn(&str) -> Result<Box<dyn Scene + Send>>;
@@ -1327,6 +1360,7 @@ impl App {
                 // at every pose of a run that compares them.
                 let (mut at, mut standing): (Option<u64>, Option<CoverAsk>) = (None, None);
                 let mut covered: Option<u64> = None;
+                let mut worlds = Worlds::new();
                 let after = loop {
                     // The drag has ended and left its commits: after the pose
                     // of its last values, which are still to be seen.
@@ -1363,7 +1397,7 @@ impl App {
                         match (asked, at) {
                             // Held still: of the pose on show.
                             (Some(ask), Some(number)) => {
-                                home.cover(&mut *scene, number, &ask);
+                                home.cover(&mut *scene, number, &ask, &mut worlds);
                                 covered = at;
                             }
                             // Not before a pose was made here.
@@ -1399,8 +1433,9 @@ impl App {
                     }
                     if let Some(pose) = scene.take_pose() {
                         at = Some(number);
+                        worlds.extend(pose.xforms.iter().copied());
                         if let Some(ask) = asked {
-                            home.cover(&mut *scene, number, &ask);
+                            home.cover(&mut *scene, number, &ask, &mut worlds);
                             covered = at;
                         }
                         home.show_of(pose, given, Some(number));
@@ -1412,6 +1447,13 @@ impl App {
                     }
                     // A pose this late is not one frame behind the hand.
                     let took = began.elapsed().as_secs_f64() * 1e3;
+                    if pose_times() {
+                        let since = given.map_or(f64::NAN, |g| g.elapsed().as_secs_f64() * 1e3);
+                        eprintln!(
+                            "ovrig: pose {number}: taken {:.2} ms after the hand, made in {took:.2} ms",
+                            since - took
+                        );
+                    }
                     if took > POSE_LATE_MS {
                         slow += 1;
                         if slow == 1 || pose_log() {
@@ -1519,6 +1561,12 @@ impl App {
         let now = std::time::Instant::now();
         let late = |at: std::time::Instant| now.duration_since(at).as_secs_f64() * 1e3;
         self.fresh_poses += 1;
+        if pose_times() {
+            eprintln!(
+                "ovrig: a pose is on screen {:.2} ms after the hand",
+                late(given)
+            );
+        }
         let before = self.fresh_before.replace(given);
         let Some((period, before)) = device_period().zip(before) else {
             self.freshness.push(late(given));
@@ -1578,10 +1626,22 @@ impl App {
         };
         if let Ok(mut loan) = flying.loan.lock() {
             if let Some(cover) = loan.cover.take() {
+                if pose_times() {
+                    eprintln!("ovrig: the covering of pose {} is here", cover.number);
+                }
                 self.session.cover = Some(cover);
                 loan.asking = false;
             }
-            if let Some(ask) = self.session.cover_ask.take().filter(|_| !loan.asking) {
+            let asked = self.session.cover_ask.take();
+            if pose_times() && asked.is_some() {
+                let how = if loan.asking {
+                    "not passed, one is open"
+                } else {
+                    "passed on"
+                };
+                eprintln!("ovrig: the wires ask for a covering: {how}");
+            }
+            if let Some(ask) = asked.filter(|_| !loan.asking) {
                 loan.cover_ask = Some(ask);
                 loan.asking = true;
             }
