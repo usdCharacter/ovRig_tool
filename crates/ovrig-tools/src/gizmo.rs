@@ -1505,6 +1505,14 @@ impl Tool for Gizmo {
                     .and_then(|g| handle_at(self.mode, &g, ctx.view, *position));
                 Ok(false)
             }
+            // One that begins while a drag is in hand, a palm beside the
+            // pen, is taken and does nothing: it does not take the drag's
+            // place, and leaves no marquee.
+            Gesture::DragBegin { device, .. }
+                if self.drag.as_ref().is_some_and(|d| d.device != *device) =>
+            {
+                Ok(true)
+            }
             Gesture::DragBegin {
                 device,
                 point,
@@ -1543,14 +1551,6 @@ impl Tool for Gizmo {
                 if self.drag.as_ref().is_some_and(|d| d.device != *device) =>
             {
                 Ok(false)
-            }
-            // One that begins while a drag is in hand, a palm beside the
-            // pen, is taken and does nothing: it does not take the drag's
-            // place, and leaves no marquee.
-            Gesture::DragBegin { device, .. }
-                if self.drag.as_ref().is_some_and(|d| d.device != *device) =>
-            {
-                Ok(true)
             }
             Gesture::Drag { point, device } => {
                 if self.drag.is_some() {
@@ -1763,6 +1763,78 @@ mod tests {
         let far = Vec2::new(centre.x + 300.0, centre.y + 200.0);
         assert_eq!(handle_at(Mode::Translate, &g, &r.view, far), None);
         assert_eq!(handle_at(Mode::Select, &g, &r.view, centre), None);
+    }
+
+    /// A second contact that begins on a handle while a drag is in hand, a
+    /// palm beside the pen or the pen beside a finger, does not take the
+    /// drag's place: the first goes on and its edit lands whole.
+    #[test]
+    fn a_second_contact_on_a_handle_does_not_take_the_drag_in_hand() {
+        for (first, second) in [
+            (PointerDevice::Pen, PointerDevice::Touch),
+            (PointerDevice::Touch, PointerDevice::Pen),
+        ] {
+            let mut r = rig();
+            let mut gizmo = Gizmo::default();
+            let g = handles(&gizmo, &r);
+            let before = origin(&r);
+            let on = |s: f64| {
+                r.view
+                    .project(math::add(g.pivot, math::scaled(g.axes[0], g.length * s)))
+                    .unwrap()
+            };
+            let (from, to, further) = (on(0.6), on(1.6), on(2.6));
+            let begin = |device, at| Gesture::DragBegin {
+                device,
+                point: point(at),
+                modifiers: Modifiers::default(),
+                buttons: Buttons::default(),
+            };
+            let moved = |device, at| Gesture::Drag {
+                device,
+                point: point(at),
+            };
+            assert!(gizmo
+                .on_gesture(&mut ctx(&mut r), &begin(first, from))
+                .unwrap());
+            assert!(gizmo
+                .on_gesture(&mut ctx(&mut r), &moved(first, to))
+                .unwrap());
+            // On the handle where it now is, and dragged a little.
+            assert!(gizmo
+                .on_gesture(&mut ctx(&mut r), &begin(second, to))
+                .unwrap());
+            gizmo
+                .on_gesture(&mut ctx(&mut r), &moved(second, from))
+                .unwrap();
+            assert!(gizmo.marquee.is_none(), "{second:?} leaves no marquee");
+            // The first goes on: its moves are still its drag's.
+            let goes_on = gizmo.on_gesture(&mut ctx(&mut r), &moved(first, further));
+            assert!(goes_on.unwrap(), "{first:?}: still in hand");
+            let shown = origin(&r);
+            assert!(
+                (shown[0] - before[0] - 2.0 * g.length).abs() < 1e-3,
+                "{first:?}"
+            );
+            let end = |device, at| Gesture::DragEnd {
+                device,
+                point: point(at),
+            };
+            gizmo
+                .on_gesture(&mut ctx(&mut r), &end(second, from))
+                .unwrap();
+            assert!(
+                r.session.outbox.is_empty(),
+                "the other's release ends nothing"
+            );
+            assert!(gizmo
+                .on_gesture(&mut ctx(&mut r), &end(first, further))
+                .unwrap());
+            ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
+            assert_eq!(r.session.history.undo_depth(), 1, "{first:?}: one step");
+            let kept = origin(&r);
+            assert!((kept[0] - shown[0]).abs() < 1e-9, "{first:?}: whole");
+        }
     }
 
     #[test]
