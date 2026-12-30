@@ -83,6 +83,8 @@ pub struct ControlWires {
     taken: Option<u64>,
     /// Whether the answer taken last was of the pose then on show.
     of_this: bool,
+    /// Where the eye was in the last frame.
+    eye: math::Vec3,
 }
 
 /// Whether each frame says on stderr where the wires are and which of them
@@ -95,6 +97,21 @@ fn wire_log() -> bool {
 /// How many frames of a moving character go by one answer.
 const EVERY: u32 = 24;
 
+/// Over how many frames all are asked for again while only the camera moves:
+/// the rays for a character's wires take 5 ms and more, a good part of a
+/// frame.
+const TURNS: usize = 8;
+
+/// Whether the eye went so far in one frame, a new view and not a turned one,
+/// that the older answers say little of what it sees: more than a quarter of
+/// the way to the middle of the points.
+fn jumped(from: math::Vec3, to: math::Vec3, points: &[math::Vec3]) -> bool {
+    let sum = points.iter().fold([0.0; 3], |sum, p| math::add(sum, *p));
+    let middle = math::scaled(sum, 1.0 / points.len().max(1) as f64);
+    let far = |a: math::Vec3, b: math::Vec3| math::length(math::sub(a, b));
+    far(from, to) * 4.0 > far(to, middle)
+}
+
 /// Which segment middles the character hides.
 #[derive(Default)]
 struct Occlusion {
@@ -105,9 +122,44 @@ struct Occlusion {
     last: u64,
     /// The frames that went by without asking.
     old: u32,
+    /// The pose and the places the answers are of, from whichever eye.
+    placed: Option<u64>,
+    /// While only the eye moves: what was asked for last, from where on the
+    /// next are asked, and how many were for this very eye.
+    sweep: (u64, usize, usize),
 }
 
 impl Occlusion {
+    /// Brings the answers up to an eye that moved over a pose that did not:
+    /// some in each frame, and none left out once the eye holds still.
+    /// Returns false, having done nothing, where the answers are not of
+    /// `placed`, the pose and the places.
+    fn turn(
+        &mut self,
+        key: u64,
+        placed: u64,
+        middles: &[math::Vec3],
+        ask: impl FnOnce(&[math::Vec3]) -> Vec<bool>,
+    ) -> bool {
+        if self.placed != Some(placed) || self.hidden.len() != middles.len() {
+            return false;
+        }
+        self.last = key;
+        if self.key == Some(key) || middles.is_empty() {
+            return true;
+        }
+        let (of, from, done) = self.sweep;
+        let from = if from < middles.len() { from } else { 0 };
+        let done = if of == key { done } else { 0 };
+        let to = (from + middles.len().div_ceil(TURNS)).min(middles.len());
+        let said = ask(&middles[from..to]);
+        self.hidden[from..to].copy_from_slice(&said);
+        let done = done + to - from;
+        self.key = (done >= middles.len()).then_some(key);
+        self.sweep = (key, to, done);
+        true
+    }
+
     /// Brings the answers up to `middles`, which `key` stands for. While they
     /// move (`rolling`) the older answers do for a while; those that hold
     /// still are asked for, once, and again while `ask` has no answer yet.
@@ -127,6 +179,9 @@ impl Occlusion {
             return;
         }
         if away {
+            // An edit can change the skin where no control moves: all are
+            // asked again when the scene is back.
+            self.placed = None;
             if self.hidden.len() != middles.len() {
                 if let Some(hidden) = ask(middles) {
                     self.hidden = hidden;
@@ -269,6 +324,7 @@ impl ControlWires {
             placed.push((index, points));
         }
         let eye = view.eye();
+        let from = std::mem::replace(&mut self.eye, eye);
         let key = occlusion_key(eye, &middles, pose_stamp(view));
         self.placed = occlusion_key(eye, &middles, 0);
         // The frame that ends a drag asks for all: what it is told stands
@@ -305,10 +361,23 @@ impl ControlWires {
         } else {
             self.taken = None;
             self.of_this = true;
-            self.occlusion
-                .renew(key, &middles, rolling, session.landing, |points| {
-                    Some(scene.touch_occluded(eye, points))
+            // The camera alone moves: no edit is on its way and no drag, run
+            // or playback has the character move.
+            let placed = occlusion_key([0.0; 3], &middles, pose_stamp(view));
+            let turns = !rolling
+                && !session.landing
+                && !ovrig_core::wires_every()
+                && !jumped(from, eye, &middles)
+                && self.occlusion.turn(key, placed, &middles, |points| {
+                    scene.touch_occluded(eye, points)
                 });
+            if !turns {
+                self.occlusion
+                    .renew(key, &middles, rolling, session.landing, |points| {
+                        Some(scene.touch_occluded(eye, points))
+                    });
+                self.occlusion.placed = (self.occlusion.key == Some(key)).then_some(placed);
+            }
         }
         let ask = wanted.then(|| CoverAsk {
             eye,
@@ -649,6 +718,83 @@ mod tests {
             (true, 6),
             "its end"
         );
+    }
+
+    #[test]
+    fn a_camera_that_turns_asks_for_some_and_for_all_once_it_holds_still() {
+        let middles: Vec<math::Vec3> = (0..20).map(|i| [f64::from(i), 0.0, 0.0]).collect();
+        let mut occlusion = Occlusion::default();
+        // How many it asks for, and the answers then: all past `edge`.
+        let turn = |o: &mut Occlusion, key, edge: f64| {
+            let mut asked = 0;
+            let done = o.turn(key, 7, &middles, |points| {
+                asked = points.len();
+                points.iter().map(|p| p[0] >= edge).collect()
+            });
+            (done, asked)
+        };
+        assert_eq!(turn(&mut occlusion, 1, 15.0), (false, 0), "none to go by");
+        occlusion.renew(1, &middles, false, false, |points| {
+            Some(points.iter().map(|p| p[0] >= 15.0).collect())
+        });
+        occlusion.placed = Some(7);
+        assert_eq!(turn(&mut occlusion, 1, 15.0), (true, 0), "they stand");
+        for key in 2..40 {
+            let (done, asked) = turn(&mut occlusion, key, 5.0);
+            assert!(done && asked > 0 && asked <= 3, "{asked}");
+        }
+        assert!(occlusion.hidden.iter().filter(|h| **h).count() == 15);
+        // The last eye's answers are all its own, whatever came before.
+        let mut asked = 0;
+        for _ in 0..=TURNS {
+            asked += turn(&mut occlusion, 40, 12.0).1;
+        }
+        assert!(asked >= 20 && occlusion.key == Some(40));
+        let exact: Vec<bool> = middles.iter().map(|p| p[0] >= 12.0).collect();
+        assert_eq!(occlusion.hidden, exact);
+        assert_eq!(turn(&mut occlusion, 40, 0.0), (true, 0), "once");
+        // Another pose has them all asked at once.
+        occlusion.placed = Some(8);
+        assert_eq!(turn(&mut occlusion, 41, 0.0), (false, 0));
+    }
+
+    #[test]
+    fn a_camera_that_jumps_is_told_from_one_that_turns() {
+        let points = [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let from = [0.0, 0.0, 10.0];
+        assert!(!jumped(from, from, &points));
+        assert!(!jumped(from, [1.0, 0.0, 9.95], &points), "six degrees");
+        assert!(!jumped(from, [0.0, 0.0, 8.5], &points), "a step nearer");
+        assert!(jumped(from, [10.0, 0.0, 0.0], &points), "from the side");
+        assert!(jumped([0.0; 3], from, &points), "the first view");
+    }
+
+    /// The wires of a turned view are, once it holds still, those a tool
+    /// draws that never saw another.
+    #[test]
+    fn the_wires_of_a_turned_view_are_the_ones_of_that_view() {
+        let mut r = rig();
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(800, 600)), 800, 600);
+        let mut tool = ControlWires::default();
+        tool.draw(&mut ctx(&mut r), &mut viewport).unwrap();
+        let mut camera = OrbitCamera::default();
+        let points: Vec<math::Vec3> = (r.view.world.values())
+            .map(math::translation)
+            .chain([[0.0; 3], [0.0, 2.0, 0.0]])
+            .collect();
+        camera.frame_points(&points);
+        for _ in 0..5 {
+            camera.orbit(Vec2::new(40.0, 12.0));
+            r.view.camera = camera.camera();
+            tool.draw(&mut ctx(&mut r), &mut viewport).unwrap();
+        }
+        for _ in 0..=TURNS {
+            tool.draw(&mut ctx(&mut r), &mut viewport).unwrap();
+        }
+        let mut fresh = ControlWires::default();
+        fresh.draw(&mut ctx(&mut r), &mut viewport).unwrap();
+        assert_eq!(tool.occlusion.hidden, fresh.occlusion.hidden);
+        assert_eq!(tool.occlusion.key, fresh.occlusion.key);
     }
 
     /// A lent scene answers with a pose to come: until then the older
