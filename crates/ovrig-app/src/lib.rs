@@ -556,6 +556,10 @@ const WARM_UNFELT_MS: f64 = 16.0;
 /// taken away for work nobody asked for, in seconds.
 const STILL_SECONDS: f64 = 0.5;
 
+/// How long input may wait for the scene before it is said that it does, in
+/// seconds: the scene is mostly back sooner, and a word then only flickers.
+const WAIT_SECONDS: f64 = 0.5;
+
 /// How long a note about a declined input stays up, in seconds.
 pub const NOTICE_SECONDS: f64 = 5.0;
 
@@ -570,7 +574,7 @@ enum Until {
     Shown(u32),
     /// Until this time of the clock.
     Clock(f64),
-    /// For as long as an undo or a redo waits behind other input.
+    /// For as long as input waits for the scene.
     Turned,
     /// Until the rig it is about evaluates.
     Mended,
@@ -784,6 +788,9 @@ pub struct App {
     notice: Option<(String, Until)>,
     /// The note is a tool's word on what it did, not a refusal.
     notice_calm: bool,
+    /// The time of the clock since when the scene has been away, or input
+    /// has waited for something else. A loan for a drag does not count.
+    waits_since: Option<f64>,
     /// The rig that does not evaluate, and what is said of it.
     bad_rig: Option<(BadRig, String)>,
     clock: f64,
@@ -1026,6 +1033,7 @@ impl App {
             timeline_rests: false,
             notice: None,
             notice_calm: false,
+            waits_since: None,
             bad_rig: None,
             clock: 0.0,
             touches: hand::Touches::default(),
@@ -2379,6 +2387,8 @@ impl App {
             .handle
             .join()
             .map_err(|_| Error::new(Status::Error, "the commit thread died with the scene"))?;
+        // The next time it is away is counted anew.
+        self.waits_since = None;
         self.session.landing = false;
         self.session.lent = false;
         self.session.cover = None;
@@ -2608,10 +2618,35 @@ impl App {
         self.notice.as_ref().map(|(text, _)| text.as_str())
     }
 
-    /// Says that an undo or a redo waits, which nothing else shows: what it
-    /// takes back can itself still wait for the rig, a stroke on a shape
-    /// that is being made.
+    /// What to say of a press that waits, or of an undo on its way, once
+    /// the scene has been away for [`WAIT_SECONDS`]: nothing else shows that
+    /// it was taken.
+    fn waiting(&mut self) -> Option<&'static str> {
+        let lent = self.flight.as_ref().is_some_and(|f| f.poses && !f.released);
+        if lent || !self.waits() {
+            self.waits_since = None;
+            return None;
+        }
+        let since = *self.waits_since.get_or_insert(self.clock);
+        if self.clock - since < WAIT_SECONDS {
+            return None;
+        }
+        match self.held.iter().rfind(|held| held.first()) {
+            Some(Held::Gesture(Gesture::Tap { .. })) => Some("Click waits for the scene"),
+            Some(Held::Gesture(
+                Gesture::DragBegin { .. } | Gesture::Drag { .. } | Gesture::DragEnd { .. },
+            )) => Some("Drag waits for the scene"),
+            Some(_) => Some("Input waits for the scene"),
+            None if self.session.reverting() => Some("Updating the scene"),
+            None => None,
+        }
+    }
+
+    /// Says that input waits, which nothing else shows. An undo or a redo
+    /// says so at once: what it takes back can itself still wait for the
+    /// rig, a stroke on a shape that is being made.
     fn say_turns(&mut self) {
+        let waiting = self.waiting();
         let action = |held: &Held| match held {
             Held::Key(chord) => self.input_map.action_for_key(chord).cloned(),
             Held::Gesture(gesture) => self.action_of(gesture),
@@ -2625,7 +2660,19 @@ impl App {
             Some(Action::Redo) => "Redo",
             Some(_) => "Undo",
             None => {
-                self.notice.take_if(|(_, until)| *until == Until::Turned);
+                let Some(text) = waiting else {
+                    self.notice.take_if(|(_, until)| *until == Until::Turned);
+                    return;
+                };
+                // What is being opened, or was declined, is not talked over.
+                let free = match &self.notice {
+                    None | Some((_, Until::Turned | Until::Mended)) => true,
+                    Some((_, until)) => self.notice_calm && *until != Until::Gone,
+                };
+                if free {
+                    self.notice = Some((text.to_string(), Until::Turned));
+                    self.notice_calm = true;
+                }
                 return;
             }
         };
@@ -6913,6 +6960,109 @@ mod tests {
         app.command("studio.shape.go").unwrap();
         app.frame(app.clock + 0.016, 0.016).unwrap();
         assert!(app.scene.overriding(), "it is on its way");
+    }
+
+    /// A click made while the scene is away is seen to have been taken, once
+    /// that lasts, until the scene is back. Nothing is said when nobody asks.
+    #[test]
+    fn a_click_that_waits_for_the_scene_says_so_in_every_workspace() {
+        let ids: Vec<&str> = {
+            let app = null_app("animate");
+            app.host.workspaces().iter().map(|w| w.id).collect()
+        };
+        for id in ids {
+            let (mut app, tx) = slow_app(id);
+            leave(&mut app, tx, 1.0);
+            app.frame(3.0, 0.016).unwrap();
+            app.frame(3.02, 0.016).unwrap();
+            app.frame(3.6, 0.016).unwrap();
+            assert!(app.busy(), "{id}");
+            assert_eq!(app.notice(), None, "{id}: nobody waits");
+            let position = ovrig_types::Vec2::new(900.0, 420.0);
+            app.wait_gesture(Gesture::Hover {
+                position,
+                device: PointerDevice::Mouse,
+            });
+            app.frame(3.62, 0.016).unwrap();
+            assert_eq!(app.notice(), None, "{id}: a pointer at rest");
+            app.waits_since = Some(3.62);
+            app.wait_with(Held::Key(KeyChord::plain("t")));
+            app.frame(3.7, 0.016).unwrap();
+            assert_eq!(app.notice(), None, "{id}: not at once");
+            let mut before = Image::default();
+            app.present(&mut before).unwrap();
+            app.frame(4.2, 0.016).unwrap();
+            assert!(app.busy(), "{id}");
+            assert_eq!(app.notice(), Some("Input waits for the scene"), "{id}");
+            let mut after = Image::default();
+            app.present(&mut after).unwrap();
+            assert!(before != after, "{id}: it is on screen");
+            app.wait_for_commits().unwrap();
+            app.frame(4.3, 0.016).unwrap();
+            app.frame(4.4, 0.016).unwrap();
+            assert_eq!(app.notice(), None, "{id}: it was done");
+        }
+        // A click and a drag by the hand itself are named.
+        for (drags, text) in [
+            (false, "Click waits for the scene"),
+            (true, "Drag waits for the scene"),
+        ] {
+            let (mut app, tx) = slow_app("animate");
+            leave(&mut app, tx, 1.0);
+            app.frame(3.0, 0.016).unwrap();
+            app.frame(3.02, 0.016).unwrap();
+            app.frame(3.6, 0.016).unwrap();
+            mouse(&mut app, PointerPhase::Down, (900.0, 420.0), false);
+            if drags {
+                mouse(&mut app, PointerPhase::Move, (960.0, 460.0), false);
+            } else {
+                mouse(&mut app, PointerPhase::Up, (900.0, 420.0), false);
+            }
+            assert!(!app.held.is_empty(), "{text}");
+            app.frame(3.62, 0.016).unwrap();
+            assert!(app.busy());
+            assert_eq!(app.notice(), Some(text), "in the next frame");
+        }
+        // An undo asked for meanwhile does not wait, but takes as long.
+        let (mut app, tx) = slow_app("animate");
+        leave(&mut app, tx, 1.0);
+        app.frame(3.0, 0.016).unwrap();
+        app.key(&KeyChord::ctrl("z")).unwrap();
+        assert!(app.busy() && app.held.is_empty());
+        app.frame(3.02, 0.016).unwrap();
+        app.frame(3.6, 0.016).unwrap();
+        assert_eq!(app.notice(), Some("Updating the scene"));
+    }
+
+    /// Edits that land as quickly as they mostly do say nothing, in no
+    /// frame, with a click behind each and however many follow each other.
+    #[test]
+    fn a_click_behind_an_ordinary_edit_never_says_that_it_waits() {
+        let (mut app, tx) = slow_app("animate");
+        app.lag = std::time::Duration::from_millis(100);
+        let (began, mut behind) = (app.clock, 0);
+        for n in 0..12 {
+            // The next is there when this one lands, so no frame between.
+            leave(&mut app, tx, f64::from(n));
+            let landed = app.commit_log().landed;
+            for frame in 0.. {
+                assert!(frame < 200, "edit {n} does not land");
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+                assert_eq!(app.notice(), None, "edit {n}, frame {frame}");
+                if app.commit_log().landed > landed {
+                    break;
+                }
+                if frame == 1 {
+                    mouse(&mut app, PointerPhase::Down, (900.0, 420.0), false);
+                    mouse(&mut app, PointerPhase::Up, (900.0, 420.0), false);
+                    behind += usize::from(!app.held.is_empty());
+                    leave(&mut app, tx, 100.0 + f64::from(n));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
+        }
+        assert!(behind > 6, "{behind} clicks waited");
+        assert!(app.clock - began > 2.0 * WAIT_SECONDS);
     }
 
     /// An undo behind a stroke that waits for the rig is not lost, and says
