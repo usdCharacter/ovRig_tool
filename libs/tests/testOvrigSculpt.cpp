@@ -1422,6 +1422,157 @@ CheckShapes(const std::string &file)
     ovrig_sculpt_close(sculpt);
 }
 
+// A stroke kept beyond the next call.
+struct KeptStroke {
+    ovrig_stroke_t stroke;
+    std::vector<uint32_t> points;
+    std::vector<float> before, after;
+
+    explicit KeptStroke(const ovrig_stroke_t &of)
+        : stroke(of), points(of.indices, of.indices + of.count),
+          before(of.before, of.before + 3 * of.count),
+          after(of.after, of.after + 3 * of.count)
+    {
+    }
+    const ovrig_stroke_t &Told()
+    {
+        stroke.indices = points.data();
+        stroke.before = before.data();
+        stroke.after = after.data();
+        return stroke;
+    }
+};
+
+ovrig_status_t
+LandRun(ovrig_scene_t *scene, std::vector<KeptStroke> *strokes,
+        uint32_t undone)
+{
+    ovrig_edit_t *edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Strokes"), &edit);
+    std::vector<ovrig_str_t> labels;
+    for (KeptStroke &one : *strokes) {
+        Check(ovrig_edit_sculpt(edit, &one.Told()) == OVRIG_OK,
+              "a stroke of a run is taken");
+        labels.push_back(Str("Stroke"));
+    }
+    if (const ovrig_status_t s = ovrig_edit_run(
+            edit, labels.data(), uint32_t(labels.size()), undone)) {
+        ovrig_edit_cancel(edit);
+        return s;
+    }
+    return ovrig_edit_commit(edit);
+}
+
+// What the layer has, as text.
+std::string
+LayerText(ovrig_scene_t *scene, std::string file)
+{
+    std::replace(file.begin(), file.end(), '\\', '/');
+    ovrig_str_t text{};
+    uint64_t revision = 0;
+    Check(ovrig_scene_layer_text(scene, Str(file.c_str()), &text, &revision) ==
+              OVRIG_OK,
+          "the layer is read");
+    return std::string(text.data, text.size);
+}
+
+// Strokes made one after the other with nothing written land as one change
+// and an undo step each.
+void
+CheckRun(const std::string &file)
+{
+    ovrig_scene_t *scene = Open(file);
+    if (!scene) {
+        Check(false, "the strip opens for a run");
+        return;
+    }
+    const ovrig_sculpt_desc_t desc =
+        Target(OVRIG_SCULPT_SHAPE, Id(scene, "/Asset/Strip"),
+               Id(scene, "/Asset/Rig/Shapes/Bend/Full"));
+    ovrig_sculpt_t *sculpt = Ready(scene, desc);
+    const std::string untouched = LayerText(scene, file);
+    const ovrig_brush_t inflate = Brush(OVRIG_BRUSH_INFLATE, 0.8f);
+    std::vector<std::vector<float>> states = {Values(sculpt)};
+    std::vector<KeptStroke> strokes;
+    for (int i = 0; i < 4; ++i) {
+        strokes.emplace_back(
+            Stroke(sculpt, inflate, {At(3, 1.1 + 0.3 * i, 1)}));
+        states.push_back(Values(sculpt));
+    }
+    Check(LayerText(scene, file) == untouched, "strokes in hand write nothing");
+
+    uint32_t changed = 0, refused = 9;
+    const auto shows = [&](size_t state) {
+        ovrig_scene_sculpt_sync(scene, sculpt, &changed);
+        return Apart(Values(sculpt), states[state]) < 1e-3;
+    };
+    // One that is no stroke at all, in the middle, keeps all of them out.
+    std::vector<KeptStroke> bad = strokes;
+    for (float &v : bad[1].after) {
+        v = float(kNan);
+    }
+    Check(LandRun(scene, &bad, 0) != OVRIG_OK &&
+              ovrig_scene_run_refused(scene, &refused) == OVRIG_OK &&
+              refused == 1 && Result(scene).reason.size > 0 &&
+              LayerText(scene, file) == untouched &&
+              ovrig_scene_undo(scene) == OVRIG_NOT_FOUND,
+          "a run is refused whole, and says for which stroke");
+
+    // Each can be asked about by itself, on any thread and in any order.
+    const auto tried = [&](KeptStroke &one, uint32_t n) {
+        ovrig_trial_t *trial = nullptr;
+        ovrig_status_t found = ovrig_sculpt_trial(sculpt, &one.Told(), n,
+                                                  &trial);
+        std::thread([&] { found = ovrig_trial_find(trial); }).join();
+        ovrig_trial_close(trial);
+        return found == OVRIG_OK;
+    };
+    Check(tried(strokes[0], 0) && tried(strokes[2], 2) &&
+              tried(strokes[1], 1) && !tried(bad[1], 1) &&
+              tried(strokes[1], 1) && tried(strokes[2], 2) &&
+              LayerText(scene, file) == untouched,
+          "a stroke is known to go or not to before it is written");
+
+    // Three of four; the last had been taken back in hand.
+    Check(LandRun(scene, &strokes, 1) == OVRIG_OK &&
+              ovrig_scene_run_refused(scene, &refused) == OVRIG_NOT_FOUND,
+          "a run lands");
+    ovrig_change_t changes[256];
+    uint32_t drained = 0;
+    ovrig_scene_poll_changes(scene, changes, 256, &drained);
+    Check(shows(3), "with what was not undone");
+    const std::string landed = LayerText(scene, file);
+    Check(ovrig_scene_redo(scene) == OVRIG_OK && shows(4) &&
+              ovrig_scene_redo(scene) == OVRIG_NOT_FOUND,
+          "the undone one can be put back, and is the last");
+    for (size_t state : {3, 2, 1, 0}) {
+        Check(ovrig_scene_undo(scene) == OVRIG_OK && shows(state),
+              "each stroke is a step to take back");
+    }
+    Check(ovrig_scene_undo(scene) == OVRIG_NOT_FOUND &&
+              LayerText(scene, file) == untouched,
+          "and with all of them the layer is as it was");
+    for (size_t state : {1, 2, 3}) {
+        Check(ovrig_scene_redo(scene) == OVRIG_OK && shows(state),
+              "and to put back");
+    }
+    Check(LayerText(scene, file) == landed, "to what had landed");
+
+    // All undone in hand: nothing is written, and they can be put back.
+    for (int i = 0; i < 3; ++i) {
+        ovrig_scene_undo(scene);
+    }
+    shows(0);
+    Check(LandRun(scene, &strokes, 4) == OVRIG_OK &&
+              LayerText(scene, file) == untouched &&
+              ovrig_scene_undo(scene) == OVRIG_NOT_FOUND &&
+              ovrig_scene_redo(scene) == OVRIG_OK && shows(1),
+          "a run that was all taken back is only there to put back");
+    ovrig_scene_undo(scene);
+    ovrig_sculpt_close(sculpt);
+    ovrig_scene_close(scene);
+}
+
 // A shape in hand goes by the layers that are composed: `file` has `half` over
 // the strip, with a weight of its own for a shape.
 void
@@ -2797,6 +2948,7 @@ main(int argc, char **argv)
     const std::string strip = (folder / "strip.usda").u8string();
     std::ofstream(strip, std::ios::binary) << ShapeRig(41, 11);
     CheckShapes(strip);
+    CheckRun(strip);
     std::ofstream(folder / "half.usda", std::ios::binary)
         << "#usda 1.0\nover \"Asset\"\n{\nover \"Rig\"\n{\nover "
            "\"Shapes\"\n{\nover \"Bump\"\n{\n    float inputs:weight = "

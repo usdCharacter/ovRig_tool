@@ -75,7 +75,7 @@ wait 10
 
 # The timeline under a finger.
 lap
-drag 0.1 1.012 0.8 1.012 60
+drag 0.1549 1.012 0.8118 1.012 60
 lap scrub
 expect ours 16 33
 wait 60

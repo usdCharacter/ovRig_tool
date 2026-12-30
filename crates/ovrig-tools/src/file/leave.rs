@@ -106,7 +106,16 @@ impl File {
         if self.text.unapplied() {
             left.push(format!("what is typed in {}", self.text.name()));
         }
-        if ctx.session.holds_work() || ctx.session.closing.held || self.text.applying() {
+        if let Some(run) = ctx.session.run().filter(|run| !run.done().is_empty()) {
+            left.push(format!(
+                "{} on {}",
+                count(run.done().len(), "stroke"),
+                run.name
+            ));
+        }
+        left.extend(ctx.session.kept.iter().map(strokes_on));
+        let underway = ctx.session.on_their_way().next().is_some();
+        if underway || ctx.session.closing.held || self.text.applying() {
             left.push("edits still on their way".into());
         } else if left.is_empty() && self.writes() {
             left.push("what is being saved".into());
@@ -198,8 +207,10 @@ impl File {
         }
         let clean = self.unsaved(ctx).is_empty();
         if clean && ctx.session.holds_work() {
-            // The stage would not have some of it, which has been said.
-            return self.stay(ctx.session, None);
+            // The stage would not have some of it.
+            let kept = ctx.session.kept.first();
+            let why = kept.map(|k| format!("Not saved: {}: {}", strokes_on(k), k.why));
+            return self.stay(ctx.session, why);
         }
         if clean {
             ctx.session.closing.leave = Leave::Agreed;

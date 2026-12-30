@@ -136,6 +136,13 @@ fn a_name_is_looked_for_among_all_and_the_keyboard_goes_with_a_tap_elsewhere() {
     r.tool.blur(PANE, SKIN);
     assert!(!r.tool.wants_text());
     assert_eq!(listed(&r), "Chest Head", "what was found stays");
+    // Its X empties it first, which the app does; the cross then ends it.
+    r.tool.focus_field(None, 0);
+    {
+        let (mut ctx, tool) = r.ctx();
+        tool.on_text(&mut ctx, &TextInput::Clear).unwrap();
+    }
+    r.frame();
     let cross = r.tool.target(PANE, "list:find").unwrap();
     r.gesture(Gesture::Press {
         contact: 9,
@@ -145,6 +152,50 @@ fn a_name_is_looked_for_among_all_and_the_keyboard_goes_with_a_tap_elsewhere() {
     r.release(false);
     r.frame();
     assert_eq!(listed(&r), "*Hip");
+}
+
+#[test]
+fn enter_takes_a_joint_only_when_one_is_looked_for_and_found() {
+    let mut r = Rig::at(0.0);
+    r.tap("list");
+    r.tap("list:find");
+    for (text, lead) in [
+        ("", "Hip"),
+        ("*, ", "Hip"),
+        ("nobody", "Hip"),
+        ("he", "Chest"),
+    ] {
+        r.tool.listing.find = Some(TextField::for_filter(""));
+        r.tool.focus_field(None, 0);
+        for input in [TextInput::Insert(text.into()), TextInput::Submit] {
+            let (mut ctx, tool) = r.ctx();
+            tool.on_text(&mut ctx, &input).unwrap();
+            r.frame();
+        }
+        assert!(r.says(&format!("lead={lead}")), "{text:?}: {}", r.said());
+    }
+}
+
+#[test]
+fn a_shape_that_is_looked_for_keeps_the_head_it_is_under() {
+    let mut r = shaped();
+    r.settle();
+    r.tap("list");
+    r.command("studio.list.filter all");
+    r.frame();
+    r.tap("list:find");
+    let typed = |r: &mut Rig, input: TextInput| {
+        let (mut ctx, tool) = r.ctx();
+        tool.on_text(&mut ctx, &input).unwrap();
+        r.frame();
+    };
+    typed(&mut r, TextInput::Insert("nothing[".into()));
+    assert_eq!(listed(&r), "");
+    typed(&mut r, TextInput::Insert(", bulge*l".into()));
+    assert_eq!(listed(&r), "+ElbowSwing_L *ElbowBulge_L");
+    typed(&mut r, TextInput::Submit);
+    assert!(!r.tool.wants_text());
+    assert!(r.says("lead=ElbowBulge_L"), "{}", r.said());
 }
 
 #[test]
@@ -508,6 +559,42 @@ fn a_brush_on_each_ones_own_offsets_waits_for_the_stroke_before_it() {
     frames(&mut r, 6);
     let (mut ctx, tool) = r.ctx();
     assert!(!tool.not_yet(&mut ctx, &begin));
+}
+
+#[test]
+fn a_brush_on_each_ones_own_offsets_has_the_strokes_in_the_hand_written_first() {
+    for undone in [false, true] {
+        let mut r = three();
+        r.settle();
+        assert!(r.begin(PEN), "{}", r.said());
+        r.drag(PEN, Vec2::new(700.0, 340.0));
+        r.end(PEN);
+        r.frame();
+        assert!(r.session.run().is_some(), "{}", r.said());
+        if undone {
+            r.undo();
+        }
+        let depth = r.session.history.undo_depth();
+        // Not even a frame lies between the brush and its stroke.
+        r.command("studio.sculpt.erase_delta");
+        let begin = Gesture::DragBegin {
+            device: PEN,
+            point: Studio::tapped(SKIN),
+            modifiers: Modifiers::default(),
+            buttons: Default::default(),
+        };
+        let (mut ctx, tool) = r.ctx();
+        assert!(tool.not_yet(&mut ctx, &begin) && !tool.goes_on(&mut ctx, &begin));
+        r.draw();
+        assert!(r.session.run().is_none(), "it is on its way to the stage");
+        frames(&mut r, 6);
+        assert_eq!(r.session.history.undo_depth(), depth);
+        assert!(r.begin(PEN) && r.says("state=drawing"), "{}", r.said());
+        r.drag(PEN, Vec2::new(720.0, 400.0));
+        r.end(PEN);
+        frames(&mut r, 6);
+        assert_eq!(r.session.history.undo_depth(), depth + 1);
+    }
 }
 
 #[test]

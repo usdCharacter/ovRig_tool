@@ -27,13 +27,29 @@ pub use native::NativeRenderer;
 /// The system clipboard's text, for a tool's text editor. Tools reach the
 /// window system through this crate.
 pub mod clipboard {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static AWAY: AtomicBool = AtomicBool::new(false);
+
+    /// From here on nothing of this program reads the clipboard or writes to
+    /// it: a script leaves what the user has copied alone.
+    pub fn keep_away() {
+        AWAY.store(true, Ordering::Relaxed);
+    }
+
     /// The text on the clipboard, when it holds some.
     pub fn read() -> Option<String> {
+        if AWAY.load(Ordering::Relaxed) {
+            return None;
+        }
         ovrig_sys::clipboard::read()
     }
 
     /// Puts text on the clipboard. Returns whether it is there.
     pub fn write(text: &str) -> bool {
+        if AWAY.load(Ordering::Relaxed) {
+            return false;
+        }
         ovrig_sys::clipboard::write(text)
     }
 }
@@ -206,9 +222,14 @@ pub trait Renderer {
     fn publish_pose(&mut self, packet: &PosePacket) -> Result<()>;
     /// The newest published generation.
     fn published_generation(&self) -> Option<Generation>;
+    /// Whether [`Renderer::set_ghosts`] draws them.
+    fn draws_ghosts(&self) -> bool {
+        false
+    }
     /// Replaces the onion skin's ghosts with a layer the scene wrote
     /// (`Scene::ghost_layer`), added at [`GHOSTS_ROOT`]; `None` removes
-    /// them. A renderer that cannot draw ghosts accepts and ignores it.
+    /// them. A renderer that cannot draw ghosts accepts and ignores it, and
+    /// [says so](Renderer::draws_ghosts).
     fn set_ghosts(&mut self, _layer: Option<&str>) -> Result<()> {
         Ok(())
     }

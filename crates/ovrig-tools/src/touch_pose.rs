@@ -141,7 +141,8 @@ impl TouchPose {
                 }
             }
             None => {
-                if mode == SelectMode::Replace {
+                // Through a handle there is nothing here to let go of.
+                if mode == SelectMode::Replace && !ctx.session.through_handle {
                     ctx.session.selection.apply(SelectMode::Replace, &[]);
                 }
             }
@@ -342,8 +343,16 @@ impl Tool for TouchPose {
         }
         match gesture {
             Gesture::Hover { position, .. } => {
+                // What is lit is what a press takes: a wire within reach of
+                // the pointer comes before the skin under it, so its
+                // control's region lights and not the one beneath.
                 self.hover = if self.busy || ctx.session.playing {
                     None
+                } else if let Some(control) = ctx.session.over_wire {
+                    let hidden = ctx.session.hidden.contains(&control);
+                    (self.regions.iter())
+                        .find(|r| r.control == control && !hidden)
+                        .map(|r| r.region)
                 } else {
                     self.region_at(ctx, *position)
                 };
@@ -554,9 +563,15 @@ mod tests {
             .on_gesture(&mut ctx(&mut r), &tap(skin, shift()))
             .unwrap());
         assert_eq!(r.session.selection.items().len(), 2);
-        assert!(tool
-            .on_gesture(&mut ctx(&mut r), &tap(skin, Modifiers::default()))
-            .unwrap());
+        // So does a tap that came through a handle, and no other.
+        for (through, left) in [(true, 2), (false, 0)] {
+            r.session.through_handle = through;
+            r.session.over_handle = true;
+            assert!(tool
+                .on_gesture(&mut ctx(&mut r), &tap(skin, Modifiers::default()))
+                .unwrap());
+            assert_eq!(r.session.selection.items().len(), left);
+        }
         assert!(r.session.selection.is_empty());
         let corner = Vec2::new(2.0, 2.0);
         assert!(!tool
@@ -582,6 +597,35 @@ mod tests {
         let mut viewport = new_viewport();
         tool.draw(&mut ctx(&mut r), &mut viewport).unwrap();
         assert!(viewport.tap_claims.is_empty());
+    }
+
+    #[test]
+    fn a_wire_within_reach_lights_its_own_region_and_not_the_skin_beneath() {
+        let mut r = rig();
+        let mut tool = TouchPose::default();
+        let hand_at = region_pixel(&mut r, "Hand_touch");
+        let hover = Gesture::Hover {
+            device: PointerDevice::Mouse,
+            position: hand_at,
+        };
+        tool.on_gesture(&mut ctx(&mut r), &hover).unwrap();
+        let hand_region = r.scene.path_id("/Rig/TouchPose/Hand_touch").ok();
+        assert_eq!(tool.hover, hand_region);
+        // The root's wire passes there: a press would take the root.
+        r.session.over_wire = Some(r.root);
+        tool.on_gesture(&mut ctx(&mut r), &hover).unwrap();
+        assert_eq!(
+            tool.hover,
+            r.scene.path_id("/Rig/TouchPose/Root_touch").ok()
+        );
+        // A control with no region lights none, the one beneath least of all.
+        let bare = r.scene.path_id("/Rig/Clavicle_L").unwrap();
+        r.session.over_wire = Some(bare);
+        tool.on_gesture(&mut ctx(&mut r), &hover).unwrap();
+        assert_eq!(tool.hover, None);
+        r.session.over_wire = None;
+        tool.on_gesture(&mut ctx(&mut r), &hover).unwrap();
+        assert_eq!(tool.hover, hand_region);
     }
 
     #[test]
@@ -688,6 +732,7 @@ mod tests {
             .on_gesture(&mut ctx(&mut r), &tap(hand_at, Modifiers::default()))
             .unwrap());
         assert_eq!(r.session.selection.items(), [r.hand]);
+        ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
         assert!(crate::ikfk::is_ik(&r.scene, &limb));
         assert_eq!(r.session.history.undo(), Some("Switch ik to IK"));
         // Taking a control out of the selection switches nothing.

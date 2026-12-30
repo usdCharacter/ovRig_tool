@@ -38,7 +38,7 @@ use crate::mesh_in_hand::takes_over;
 use crate::{outliner, Tool, ToolContext, ToolInfo};
 use ink::{faded, inset, middle, mixed, Ink};
 use look::{Parts, Scenery};
-use ovrig_core::{Command, SelectMode, Session, Transaction, Wire};
+use ovrig_core::{Command, Panel, SelectMode, Session, Transaction, Wire};
 use ovrig_input::{Gesture, StrokePoint, TextInput};
 use ovrig_overlay::text::{FieldHit, TextField, TextOutcome};
 use ovrig_overlay::{layers, theme, Closer, MenuRow, Spring};
@@ -975,7 +975,7 @@ impl Munge {
                     ctx.session.commit(
                         Transaction {
                             label: format!("{} {points} {noun}", moved.brush.label()),
-                            commands: vec![Command::Sculpt(moved.stroke)],
+                            commands: vec![Command::Sculpt(moved.stroke.into())],
                         },
                         false,
                     );
@@ -1883,6 +1883,11 @@ impl Tool for Munge {
         self.front = front;
         viewport.editor_overlay = list;
         Ok(())
+    }
+
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        let typing = self.typing.iter().filter(|_| self.open);
+        typing.map(|typing| (&typing.field, true)).collect()
     }
 
     fn wants_text(&self) -> bool {

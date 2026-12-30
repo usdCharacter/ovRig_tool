@@ -4,7 +4,7 @@
 #
 # Floating, the editor covers the viewport and dims the scene. Docked, it
 # is a 240 px lane along the viewport's bottom, on the timeline's own frame
-# axis: frame 1024 is at x 0.4895 in the lane and in the key lane below.
+# axis: frame 1024 is at x 0.5205 in the lane and in the key lane below.
 
 ROW = 1.0373
 wait 10
@@ -22,16 +22,16 @@ expect tool graph_editor open docked curves=3
 expect colour scene 0.5 0.2 same
 
 # The key at 1024, 3 sits right above its mark in the timeline's key lane.
-click 0.4895 0.7599
+click 0.5205 0.7599
 expect tool graph_editor selected=1 frame=1024 value=3
 expect keys 1001 1024 1048
 
 # Six frames right, on the timeline's scale: 1030, in the lane and below.
-drag 0.4895 0.7599 0.61525 0.7599 20
+drag 0.5205 0.7599 0.6385 0.7599 20
 expect tool graph_editor selected=1 frame=1030 value=3
 expect keys 1001 1024 1030 1048
-sample key 0.61525 $ROW
-expect colour key 0.4895 $ROW same 30
+sample key 0.6385 $ROW
+expect colour key 0.5205 $ROW same 30
 
 # Floating again, it covers the scene.
 command graph_editor.dock

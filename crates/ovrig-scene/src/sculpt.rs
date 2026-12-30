@@ -14,6 +14,9 @@ use ovrig_types::{
 use std::any::Any;
 use std::thread::JoinHandle;
 
+/// What finds out whether the stage will take a stroke, for any thread.
+pub type Trial = Box<dyn FnOnce() -> Result<()> + Send>;
+
 /// A mesh in hand: one stroke at a time, on one thread at a time.
 pub trait Sculpt: Send {
     /// What it was opened on.
@@ -85,6 +88,15 @@ pub trait Sculpt: Send {
     /// longer after one that the rig is compiled again for. `None` with
     /// nothing to do, or for now, with the layers in use.
     fn scaled_ahead(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
+
+    /// Shapes: asks whether the stage will take a stroke that has ended, the
+    /// one after `n` others of its run, on a thread of its own: it can take as
+    /// long as evaluating the rig. An error is why not. `None` where it is
+    /// not known before it is written.
+    fn trial(&self, stroke: &SculptStroke, n: usize) -> Option<Trial> {
+        let _ = (stroke, n);
         None
     }
 

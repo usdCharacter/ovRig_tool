@@ -884,6 +884,12 @@ pub struct ovrig_sculpt_t {
     _opaque: [u8; 0],
 }
 
+/// Opaque: a stroke that the stage is asked about.
+#[repr(C)]
+pub struct ovrig_trial_t {
+    _opaque: [u8; 0],
+}
+
 /// Opaque: how a shape stands in a pose, while it is found.
 #[repr(C)]
 pub struct ovrig_standing_t {
@@ -3537,6 +3543,24 @@ extern "C" {
     pub fn ovrig_edit_sculpt(
         edit: *mut ovrig_edit_t,
         stroke: *const ovrig_stroke_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_trial(
+        sculpt: *const ovrig_sculpt_t,
+        stroke: *const ovrig_stroke_t,
+        n: u32,
+        out_trial: *mut *mut ovrig_trial_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_trial_find(trial: *mut ovrig_trial_t) -> ovrig_status_t;
+    pub fn ovrig_trial_close(trial: *mut ovrig_trial_t);
+    pub fn ovrig_edit_run(
+        edit: *mut ovrig_edit_t,
+        labels: *const ovrig_str_t,
+        count: u32,
+        undone: u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_run_refused(
+        scene: *mut ovrig_scene_t,
+        out_stroke: *mut u32,
     ) -> ovrig_status_t;
     pub fn ovrig_edit_subset(
         edit: *mut ovrig_edit_t,

@@ -1,0 +1,151 @@
+#usda 1.0
+(
+    doc = "A strip along x that a joint at x = 3 bends. The bend drives the shape Bend; Bump is half on, and Lift all of it."
+    upAxis = "Y"
+)
+
+def Xform "Asset"
+{
+    def RigExecRoot "Rig"
+    {
+        def RigExecControl "Upper" (
+            prepend apiSchemas = ["RigExecControlAPI"]
+        )
+        {
+            matrix4d rest:space = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))
+        }
+
+        def RigExecControl "Elbow" (
+            prepend apiSchemas = ["RigExecControlAPI"]
+        )
+        {
+            double avars:rz = 90
+            matrix4d rest:space = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (3, 0, 0, 1))
+        }
+
+        def RigExecJoint "Arm"
+        {
+            matrix4d rest:space = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))
+
+            def RigExecJoint "Fore"
+            {
+                matrix4d rest:space = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (3, 0, 0, 1))
+            }
+        }
+
+        def RigExecFkChain "Chain"
+        {
+            rel rigExec:controls = [</Asset/Rig/Upper>, </Asset/Rig/Elbow>]
+            rel rigExec:joints = [</Asset/Rig/Arm>, </Asset/Rig/Arm/Fore>]
+        }
+
+        def RigExecSkinMover "Skin" (
+            prepend apiSchemas = ["RigExecMoverAPI"]
+        )
+        {
+            uniform int rigExec:elementSize = 2
+            rel rigExec:influences = [</Asset/Rig/Arm>, </Asset/Rig/Arm/Fore>] (
+                rigExecReadPhase = "final"
+            )
+            int[] rigExec:jointIndices = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]
+            float[] rigExec:jointWeights = [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0.8, 0.2, 0.8, 0.2, 0.8, 0.2, 0.8, 0.2, 0.8, 0.2, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.2, 0.8, 0.2, 0.8, 0.2, 0.8, 0.2, 0.8, 0.2, 0.8, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]
+            rel rigExec:moves = </Asset/Strip.points>
+        }
+
+        def RigExecBlendShapeMover "Shapes" (
+            prepend apiSchemas = ["RigExecMoverAPI"]
+        )
+        {
+            rel rigExec:blendInputs = [</Asset/Rig/Shapes/Bend>, </Asset/Rig/Shapes/Bump>, </Asset/Rig/Shapes/Lift>]
+            rel rigExec:moves = </Asset/Strip.points>
+
+            def RigExecBlendInput "Bend"
+            {
+                float inputs:weight = 0
+                float inputs:weight.connect = </Asset/Rig/Poses/Bent.outputs:weight>
+                rel rigExec:samples = </Asset/Rig/Shapes/Bend/Full>
+
+                def RigExecBlendSample "Full"
+                {
+                    float rigExec:activation = 1
+                    rel rigExec:blendShape = </Asset/Rig/Shapes/Bend/Full/Shape>
+
+                    def BlendShape "Shape"
+                    {
+                        uniform vector3f[] offsets = []
+                        uniform int[] pointIndices = []
+                    }
+                }
+            }
+
+            def RigExecBlendInput "Bump"
+            {
+                float inputs:weight = 0.5
+                rel rigExec:samples = </Asset/Rig/Shapes/Bump/Full>
+
+                def RigExecBlendSample "Full"
+                {
+                    float rigExec:activation = 1
+                    rel rigExec:blendShape = </Asset/Rig/Shapes/Bump/Full/Shape>
+
+                    def BlendShape "Shape"
+                    {
+                        uniform vector3f[] offsets = [(0, 0.5, 0)]
+                        uniform int[] pointIndices = [0]
+                    }
+                }
+            }
+
+            def RigExecBlendInput "Lift"
+            {
+                float inputs:weight = 1
+                rel rigExec:samples = </Asset/Rig/Shapes/Lift/Full>
+
+                def RigExecBlendSample "Full"
+                {
+                    float rigExec:activation = 1
+                    rel rigExec:blendShape = </Asset/Rig/Shapes/Lift/Full/Shape>
+
+                    def BlendShape "Shape"
+                    {
+                        uniform vector3f[] offsets = [(0, 0.1, 0), (0, 0.12, 0), (0, 0.14, 0), (0, 0.16, 0), (0, 0.18, 0), (0, 0.2, 0), (0, 0.22, 0), (0, 0.24, 0), (0, 0.26, 0), (0, 0.28, 0), (0, 0.3, 0), (0, 0.32, 0), (0, 0.34, 0), (0, 0.36, 0), (0, 0.38, 0)]
+                        uniform int[] pointIndices = [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]
+                    }
+                }
+            }
+        }
+
+        def RigExecPoseInterpolator "Poses"
+        {
+            rel rigExec:driver = </Asset/Rig/Arm/Fore>
+
+            def RigExecPose "Neutral"
+            {
+                float outputs:weight = 0
+                uniform token rigExec:poseType = "whole"
+                quatf rigExec:rotation = (1, 0, 0, 0)
+                float rigExec:rotationRadius = 2
+                float rigExec:translationRadius = 0
+            }
+
+            def RigExecPose "Bent"
+            {
+                float outputs:weight = 0
+                uniform token rigExec:poseType = "whole"
+                quatf rigExec:rotation = (0.7071068, 0, 0, 0.7071068)
+                float rigExec:rotationRadius = 2
+                float rigExec:translationRadius = 0
+                rel rigExec:poseControls = </Asset/Rig/Elbow.avars:rz>
+                double[] rigExec:poseControlValues = [90]
+            }
+        }
+    }
+
+    def Mesh "Strip"
+    {
+        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4]
+        int[] faceVertexIndices = [0, 1, 6, 5, 1, 2, 7, 6, 2, 3, 8, 7, 3, 4, 9, 8, 5, 6, 11, 10, 6, 7, 12, 11, 7, 8, 13, 12, 8, 9, 14, 13, 10, 11, 16, 15, 11, 12, 17, 16, 12, 13, 18, 17, 13, 14, 19, 18, 15, 16, 21, 20, 16, 17, 22, 21, 17, 18, 23, 22, 18, 19, 24, 23, 20, 21, 26, 25, 21, 22, 27, 26, 22, 23, 28, 27, 23, 24, 29, 28, 25, 26, 31, 30, 26, 27, 32, 31, 27, 28, 33, 32, 28, 29, 34, 33, 30, 31, 36, 35, 31, 32, 37, 36, 32, 33, 38, 37, 33, 34, 39, 38, 35, 36, 41, 40, 36, 37, 42, 41, 37, 38, 43, 42, 38, 39, 44, 43, 40, 41, 46, 45, 41, 42, 47, 46, 42, 43, 48, 47, 43, 44, 49, 48, 45, 46, 51, 50, 46, 47, 52, 51, 47, 48, 53, 52, 48, 49, 54, 53, 50, 51, 56, 55, 51, 52, 57, 56, 52, 53, 58, 57, 53, 54, 59, 58, 55, 56, 61, 60, 56, 57, 62, 61, 57, 58, 63, 62, 58, 59, 64, 63, 60, 61, 66, 65, 61, 62, 67, 66, 62, 63, 68, 67, 63, 64, 69, 68, 65, 66, 71, 70, 66, 67, 72, 71, 67, 68, 73, 72, 68, 69, 74, 73, 70, 71, 76, 75, 71, 72, 77, 76, 72, 73, 78, 77, 73, 74, 79, 78, 75, 76, 81, 80, 76, 77, 82, 81, 77, 78, 83, 82, 78, 79, 84, 83, 80, 81, 86, 85, 81, 82, 87, 86, 82, 83, 88, 87, 83, 84, 89, 88, 85, 86, 91, 90, 86, 87, 92, 91, 87, 88, 93, 92, 88, 89, 94, 93, 90, 91, 96, 95, 91, 92, 97, 96, 92, 93, 98, 97, 93, 94, 99, 98, 95, 96, 101, 100, 96, 97, 102, 101, 97, 98, 103, 102, 98, 99, 104, 103]
+        point3f[] points = [(0, 0, 0), (0, 0, 0.5), (0, 0, 1), (0, 0, 1.5), (0, 0, 2), (0.3, 0, 0), (0.3, 0, 0.5), (0.3, 0, 1), (0.3, 0, 1.5), (0.3, 0, 2), (0.6, 0, 0), (0.6, 0, 0.5), (0.6, 0, 1), (0.6, 0, 1.5), (0.6, 0, 2), (0.9, 0, 0), (0.9, 0, 0.5), (0.9, 0, 1), (0.9, 0, 1.5), (0.9, 0, 2), (1.2, 0, 0), (1.2, 0, 0.5), (1.2, 0, 1), (1.2, 0, 1.5), (1.2, 0, 2), (1.5, 0, 0), (1.5, 0, 0.5), (1.5, 0, 1), (1.5, 0, 1.5), (1.5, 0, 2), (1.8, 0, 0), (1.8, 0, 0.5), (1.8, 0, 1), (1.8, 0, 1.5), (1.8, 0, 2), (2.1, 0, 0), (2.1, 0, 0.5), (2.1, 0, 1), (2.1, 0, 1.5), (2.1, 0, 2), (2.4, 0, 0), (2.4, 0, 0.5), (2.4, 0, 1), (2.4, 0, 1.5), (2.4, 0, 2), (2.7, 0, 0), (2.7, 0, 0.5), (2.7, 0, 1), (2.7, 0, 1.5), (2.7, 0, 2), (3, 0, 0), (3, 0, 0.5), (3, 0, 1), (3, 0, 1.5), (3, 0, 2), (3.3, 0, 0), (3.3, 0, 0.5), (3.3, 0, 1), (3.3, 0, 1.5), (3.3, 0, 2), (3.6, 0, 0), (3.6, 0, 0.5), (3.6, 0, 1), (3.6, 0, 1.5), (3.6, 0, 2), (3.9, 0, 0), (3.9, 0, 0.5), (3.9, 0, 1), (3.9, 0, 1.5), (3.9, 0, 2), (4.2, 0, 0), (4.2, 0, 0.5), (4.2, 0, 1), (4.2, 0, 1.5), (4.2, 0, 2), (4.5, 0, 0), (4.5, 0, 0.5), (4.5, 0, 1), (4.5, 0, 1.5), (4.5, 0, 2), (4.8, 0, 0), (4.8, 0, 0.5), (4.8, 0, 1), (4.8, 0, 1.5), (4.8, 0, 2), (5.1, 0, 0), (5.1, 0, 0.5), (5.1, 0, 1), (5.1, 0, 1.5), (5.1, 0, 2), (5.4, 0, 0), (5.4, 0, 0.5), (5.4, 0, 1), (5.4, 0, 1.5), (5.4, 0, 2), (5.7, 0, 0), (5.7, 0, 0.5), (5.7, 0, 1), (5.7, 0, 1.5), (5.7, 0, 2), (6, 0, 0), (6, 0, 0.5), (6, 0, 1), (6, 0, 1.5), (6, 0, 2)]
+        uniform token subdivisionScheme = "none"
+    }
+}

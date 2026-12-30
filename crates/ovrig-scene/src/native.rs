@@ -3,7 +3,7 @@
 #![allow(unsafe_code)]
 
 use crate::recall::{asked, Answer, Memo};
-use crate::{PictureJob, PosePacket, Scene, Sculpt, TakenBack};
+use crate::{PictureJob, PosePacket, Scene, Sculpt, TakenBack, Trial};
 use ovrig_core::{Command, Transaction};
 use ovrig_sys as sys;
 use ovrig_types::math::{self, Avars, RotationOrder};
@@ -1383,55 +1383,11 @@ impl NativeScene {
                 }
             }
             Command::Sculpt(stroke) => {
-                let parts = match stroke.target {
-                    SculptTarget::Points { .. } | SculptTarget::Shape { .. } => 3,
-                    _ => 1,
-                };
-                let numbers = stroke.points.len() * parts;
-                if stroke.before.len() != numbers || stroke.after.len() != numbers {
-                    return Err(Error::new(
-                        Status::InvalidArgument,
-                        "a stroke needs a value before and after for each point",
-                    ));
-                }
                 let none = StrokeRows::default();
-                let rows = stroke.rows.as_ref().unwrap_or(&none);
-                let cells = stroke.points.len() * rows.slots as usize;
-                let whole = |(i, w): &(Vec<i32>, Vec<f32>)| i.len() == cells && w.len() == cells;
-                if !whole(&rows.before) || !whole(&rows.after) {
-                    return Err(Error::new(
-                        Status::InvalidArgument,
-                        "a stroke needs a whole row before and after for each point",
-                    ));
-                }
                 let own = (stroke.own.iter())
                     .map(shape_deltas)
                     .collect::<Result<Vec<_>>>()?;
-                let raw = sys::ovrig_stroke_t {
-                    target: sculpt_desc(&stroke.target)?,
-                    point_count: stroke.point_count,
-                    indices: stroke.points.as_ptr(),
-                    before: stroke.before.as_ptr(),
-                    after: stroke.after.as_ptr(),
-                    count: count(stroke.points.len(), "stroke")?,
-                    normalise: stroke.normalise,
-                    dabs: stroke.dabs,
-                    reached: 0,
-                    masked: 0,
-                    locked: 0,
-                    unnormalized: 0,
-                    seconds: stroke.seconds,
-                    slots: rows.slots,
-                    row_influences_before: rows.before.0.as_ptr(),
-                    row_weights_before: rows.before.1.as_ptr(),
-                    row_influences_after: rows.after.0.as_ptr(),
-                    row_weights_after: rows.after.1.as_ptr(),
-                    locks: rows.locked.as_ptr(),
-                    lock_count: count(rows.locked.len(), "locks")?,
-                    pose: stroke.pose,
-                    own: own.as_ptr(),
-                    own_count: count(own.len(), "samples")?,
-                };
+                let raw = stroke_desc(stroke, &none, &own)?;
                 // SAFETY: as above; the arrays hold count entries of the
                 // target's numbers and are borrowed for the call, which
                 // copies them.
@@ -1824,6 +1780,60 @@ impl Drop for NativeScene {
     }
 }
 
+/// A stroke for the library to read, which borrows all of these: `none` is
+/// for one without rows, and `own` what it did to the offsets of several.
+fn stroke_desc(
+    stroke: &SculptStroke,
+    none: &StrokeRows,
+    own: &[sys::ovrig_shape_deltas_t],
+) -> Result<sys::ovrig_stroke_t> {
+    let rows = stroke.rows.as_ref().unwrap_or(none);
+    let parts = match stroke.target {
+        SculptTarget::Points { .. } | SculptTarget::Shape { .. } => 3,
+        _ => 1,
+    };
+    let numbers = stroke.points.len() * parts;
+    if stroke.before.len() != numbers || stroke.after.len() != numbers {
+        return Err(Error::new(
+            Status::InvalidArgument,
+            "a stroke needs a value before and after for each point",
+        ));
+    }
+    let cells = stroke.points.len() * rows.slots as usize;
+    let whole = |(i, w): &(Vec<i32>, Vec<f32>)| i.len() == cells && w.len() == cells;
+    if !whole(&rows.before) || !whole(&rows.after) {
+        return Err(Error::new(
+            Status::InvalidArgument,
+            "a stroke needs a whole row before and after for each point",
+        ));
+    }
+    Ok(sys::ovrig_stroke_t {
+        target: sculpt_desc(&stroke.target)?,
+        point_count: stroke.point_count,
+        indices: stroke.points.as_ptr(),
+        before: stroke.before.as_ptr(),
+        after: stroke.after.as_ptr(),
+        count: count(stroke.points.len(), "stroke")?,
+        normalise: stroke.normalise,
+        dabs: stroke.dabs,
+        reached: 0,
+        masked: 0,
+        locked: 0,
+        unnormalized: 0,
+        seconds: stroke.seconds,
+        slots: rows.slots,
+        row_influences_before: rows.before.0.as_ptr(),
+        row_weights_before: rows.before.1.as_ptr(),
+        row_influences_after: rows.after.0.as_ptr(),
+        row_weights_after: rows.after.1.as_ptr(),
+        locks: rows.locked.as_ptr(),
+        lock_count: count(rows.locked.len(), "locks")?,
+        pose: stroke.pose,
+        own: own.as_ptr(),
+        own_count: count(own.len(), "samples")?,
+    })
+}
+
 /// A target as the call it is for borrows it.
 fn sculpt_desc(target: &SculptTarget) -> Result<sys::ovrig_sculpt_desc_t> {
     let mut desc = sys::ovrig_sculpt_desc_t {
@@ -1962,6 +1972,33 @@ impl Drop for NativeStanding {
     fn drop(&mut self) {
         // SAFETY: it came from ovrig_sculpt_standing and is closed once.
         unsafe { sys::ovrig_standing_close(self.0) };
+    }
+}
+
+/// A stroke the stage is asked about.
+struct NativeTrial(*mut sys::ovrig_trial_t);
+
+// SAFETY: it has all it needs, and what of the mesh it shares it locks.
+unsafe impl Send for NativeTrial {}
+
+impl NativeTrial {
+    fn find(&self) -> Result<()> {
+        // SAFETY: the pointer is live until it is dropped.
+        match unsafe { sys::ovrig_trial_find(self.0) } {
+            0 => Ok(()),
+            raw => {
+                // SAFETY: as in `last_error`.
+                let why = unsafe { sys::ovrig_scene_last_error().to_string_lossy() };
+                Err(Error::new(Status::from_raw(raw), why))
+            }
+        }
+    }
+}
+
+impl Drop for NativeTrial {
+    fn drop(&mut self) {
+        // SAFETY: it came from ovrig_sculpt_trial and is closed once.
+        unsafe { sys::ovrig_trial_close(self.0) };
     }
 }
 
@@ -2140,6 +2177,18 @@ impl Sculpt for NativeSculpt {
         // SAFETY: the mesh is live; stands outlives the call.
         let told = unsafe { sys::ovrig_sculpt_stands(self.raw, &mut stands) };
         (told == 0 && !stands).then(|| self.standing()).flatten()
+    }
+
+    fn trial(&self, stroke: &SculptStroke, n: usize) -> Option<Trial> {
+        let none = StrokeRows::default();
+        let desc = stroke_desc(stroke, &none, &[]).ok()?;
+        let n = u32::try_from(n).ok()?;
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: the mesh is live, desc borrows the stroke for the call,
+        // which copies it, and raw outlives it.
+        let given = unsafe { sys::ovrig_sculpt_trial(self.raw, &desc, n, &mut raw) };
+        let trial = (given == 0).then(|| NativeTrial(raw))?;
+        Some(Box::new(move || trial.find()))
     }
 
     fn shares(&self, points: &[u32]) -> Vec<SkinShare> {
@@ -2622,6 +2671,56 @@ impl Scene for NativeScene {
         }
         // SAFETY: commit takes the edit, whatever it returns.
         check(unsafe { sys::ovrig_edit_commit(edit) }, "commit")
+    }
+
+    fn apply_run(
+        &mut self,
+        transaction: &Transaction,
+        labels: &[String],
+        undone: usize,
+    ) -> std::result::Result<(), (Option<usize>, Error)> {
+        self.wrote();
+        let alone = |error| (None, error);
+        let mut edit = std::ptr::null_mut();
+        // SAFETY: the label is borrowed for the call; edit is owned below.
+        check(
+            unsafe {
+                sys::ovrig_scene_begin_edit(
+                    self.raw,
+                    sys::ovrig_str_t::borrowed(&transaction.label),
+                    &mut edit,
+                )
+            },
+            "begin_edit",
+        )
+        .map_err(alone)?;
+        let names: Vec<_> = labels
+            .iter()
+            .map(|label| sys::ovrig_str_t::borrowed(label))
+            .collect();
+        let recorded = (transaction.commands.iter())
+            .try_for_each(|command| NativeScene::record(edit, command))
+            .and_then(|()| {
+                let (n, undone) = (count(names.len(), "run")?, count(undone, "run")?);
+                // SAFETY: names holds n entries, whose text outlives the call,
+                // which copies it.
+                check(
+                    unsafe { sys::ovrig_edit_run(edit, names.as_ptr(), n, undone) },
+                    "run",
+                )
+            });
+        if let Err(error) = recorded {
+            // SAFETY: the edit is still ours and is dropped once.
+            unsafe { sys::ovrig_edit_cancel(edit) };
+            return Err((None, error));
+        }
+        // SAFETY: commit takes the edit, whatever it returns.
+        check(unsafe { sys::ovrig_edit_commit(edit) }, "commit").map_err(|error| {
+            let mut bad = 0;
+            // SAFETY: raw is live and bad is written to only on success.
+            let known = unsafe { sys::ovrig_scene_run_refused(self.raw, &mut bad) };
+            ((known == 0).then_some(bad as usize), error)
+        })
     }
 
     fn authored(&self) -> u64 {

@@ -11,6 +11,7 @@
 //!
 //! ```text
 //! wait 30                 # let 30 frames go by
+//! rest 0.6                # let frames go by for 0.6 seconds
 //! click 0.5 0.4           # press and release the left button
 //! click 0.5 0.4 shift     # ... with Shift held (shift, ctrl, alt), or the
 //!                         # middle button (middle)
@@ -52,6 +53,10 @@
 //!                         # `dot:Label` for that row's dot
 //! tap view undo           # ... or the viewport's own: the `undo` and
 //!                         # `redo` pucks beside the camera's
+//! tap field x             # ... or the text field that has the keyboard: its
+//!                         # `x`, a filter's `case`, the text's `start` or
+//!                         # `end`, or `at:3`, before that character
+//! ask field end           # the right button on such a thing, let go there
 //! tap chrome maximize     # ... or a button of the strip across the main
 //!                         # window's top: `minimize`, `maximize` (which
 //!                         # puts a maximized window back) or `close`
@@ -142,6 +147,9 @@
 //! expect tool graph_editor open keys=3 # a tool's line on its own state has
 //!                                      # each of these words
 //! expect tool studio !sample=1.00      # ... has not this word
+//! expect tool field text=arm selected=0..3 # ... as has the text field that has
+//!                                      # the keyboard: its text, the caret,
+//!                                      # what is selected and what was copied
 //! expect tool menu title=body_geo      # ... as has the open marking menu's:
 //!                                      # its title, wedges and list rows
 //! expect notice locked                 # the note about a declined input has
@@ -179,6 +187,9 @@
 //! require tool file doc=copy.usda      # as `until`, and the script ends
 //!                                      # here when it never holds: for a
 //!                                      # step the rest would do harm without
+//! stop tool onion_skin offered=no # the script ends here, and well, when a
+//!                                      # check holds: what follows is not
+//!                                      # for this renderer or machine
 //! expect window text open              # an undocked panel's window is on
 //!                                      # show (`hidden`: made but hidden,
 //!                                      # `closed`: there is none,
@@ -273,9 +284,13 @@ pub enum Check {
     /// Some point of a mesh the renderer was given is at least this far
     /// from where `keep points` saw it.
     PointsMoved(f64),
+    /// The same of the points the stage has, without what a hand has of them.
+    StageMoved(f64),
     /// Every point the renderer was given is within this distance of
     /// where `keep points` saw it.
     PointsSame(f64),
+    /// The same of the points the stage has, without what a hand has of them.
+    StageSame(f64),
     /// Some colour of the weight field drawn on the mesh is at least this
     /// far, in a channel, from what `keep heat` saw.
     HeatChanged(f64),
@@ -382,11 +397,14 @@ pub enum WindowState {
     Lifted,
 }
 
+/// Every mesh's points, xyz after xyz.
+type Points = Vec<(ovrig_types::PathId, Vec<f32>)>;
+
 /// What a script has remembered and how its checks have gone.
 #[derive(Debug, Default)]
 pub struct Ledger {
     kept: HashMap<String, math::Vec3>,
-    points: Vec<(ovrig_types::PathId, Vec<f32>)>,
+    points: Points,
     heat: Vec<f32>,
     colours: HashMap<String, [u8; 3]>,
     /// The mean frame time of the last `lap`, in milliseconds.
@@ -570,11 +588,10 @@ impl Ledger {
 
     /// How far the mesh point that moved most is from where `keep_points`
     /// saw it, and how many points were compared.
-    fn points_travelled(&self, app: &App) -> Result<(f64, usize), String> {
+    fn points_travelled(&self, now: Points) -> Result<(f64, usize), String> {
         if self.points.is_empty() {
             return Err("no mesh points were kept".into());
         }
-        let now = app.shown_points();
         let (mut far, mut count) = (0.0f64, 0);
         for (id, kept) in &self.points {
             let shown = now
@@ -720,9 +737,16 @@ impl Ledger {
             Check::File(path, has, words) => file_check(path, *has, words),
             Check::Tool(id, words) => {
                 let line = if id == "timeline" {
-                    format!("{} time={}", app.timeline.describe(), app.session.time())
+                    format!(
+                        "{} time={} playing={}",
+                        app.timeline.describe(),
+                        app.session.time(),
+                        if app.session.playing { "yes" } else { "no" }
+                    )
                 } else if id == "view_cube" {
                     app.viewport.describe_cube()
+                } else if id == "field" {
+                    app.describe_field()
                 } else if id == "menu" {
                     app.viewport.describe_menu()
                 } else {
@@ -746,8 +770,12 @@ impl Ledger {
                     ))
                 }
             }
-            Check::PointsMoved(least) => {
-                let (far, count) = self.points_travelled(app)?;
+            Check::PointsMoved(least) | Check::StageMoved(least) => {
+                let now = match check {
+                    Check::StageMoved(_) => app.stage_points(),
+                    _ => app.shown_points(),
+                };
+                let (far, count) = self.points_travelled(now)?;
                 if far >= *least {
                     Ok(format!("of {count} mesh points one moved {far:.4}"))
                 } else {
@@ -782,8 +810,12 @@ impl Ledger {
                     )),
                 }
             }
-            Check::PointsSame(within) => {
-                let (far, count) = self.points_travelled(app)?;
+            Check::PointsSame(within) | Check::StageSame(within) => {
+                let now = match check {
+                    Check::StageSame(_) => app.stage_points(),
+                    _ => app.shown_points(),
+                };
+                let (far, count) = self.points_travelled(now)?;
                 if far <= *within {
                     Ok(format!(
                         "{count} mesh points are where they were (moved {far:.5})"
@@ -902,6 +934,8 @@ impl Ledger {
 pub enum Step {
     /// Nothing; a frame goes by.
     Wait,
+    /// Nothing for this many seconds, however many frames that is.
+    Rest(f64),
     /// The next steps of this count are played in one frame, as a hand
     /// sends several samples between two frames.
     Together(u32),
@@ -959,6 +993,8 @@ pub enum Step {
     Keep(String),
     /// Remember every mesh point the renderer was last given.
     KeepPoints,
+    /// Have the strokes in a hand written, as a save would.
+    WriteStrokes,
     /// What the meshes are drawn as now is right, for `expect drawn right`.
     KeepDrawn,
     /// Print when the drawn meshes last moved, under a name.
@@ -983,6 +1019,8 @@ pub enum Step {
     /// A mouse sample on something a tool's panel names: the tool's id,
     /// the tool's name for it, and down or up.
     TapOn(String, String, PointerPhase),
+    /// The same with the mouse's right button.
+    AskOn(String, String, PointerPhase),
     /// A mouse sample of a drag that began on something a tool's panel
     /// names: this far from where it began, as fractions of the viewport.
     PullOn {
@@ -1000,6 +1038,9 @@ pub enum Step {
     /// Frames go by until the check holds, for this many seconds at most.
     /// With `true`, the script ends when it never does.
     Until(Check, f64, bool),
+    /// The script ends here when the check holds: the rest is not for this
+    /// renderer or machine.
+    Stop(Check),
     /// Make an empty directory under the temporary directory.
     Scratch(String),
     /// Copy a file to a place under the temporary directory.
@@ -1048,6 +1089,7 @@ impl Step {
         let phase = match self {
             Step::Pointer { phase, .. }
             | Step::TapOn(_, _, phase)
+            | Step::AskOn(_, _, phase)
             | Step::PullOn { phase, .. }
             | Step::Pinch(Pinch { phase, .. }) => *phase,
             Step::Key(_) | Step::KeyDown(_) | Step::Text(_) => return Some(Act::Press),
@@ -1200,6 +1242,11 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
                 .map_err(|_| "bad frame count")?;
             steps.extend((0..frames).map(|_| Step::Wait));
         }
+        "rest" => {
+            let seconds = words.get(1).and_then(|w| w.parse::<f64>().ok());
+            let seconds = seconds.filter(|s| (0.0..=60.0).contains(s));
+            steps.push(Step::Rest(seconds.ok_or("rest needs seconds, up to 60")?));
+        }
         "together" => {
             let count: u32 = words
                 .get(1)
@@ -1345,6 +1392,7 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
         "select" => steps.push(Step::Select(
             words.iter().skip(1).map(|w| w.to_string()).collect(),
         )),
+        "put" if words[1..] == ["strokes"] => steps.push(Step::WriteStrokes),
         "keep" if words.get(1) == Some(&"points") => steps.push(Step::KeepPoints),
         "keep" if words.get(1) == Some(&"drawn") => steps.push(Step::KeepDrawn),
         "keep" if words.get(1) == Some(&"camera") => steps.push(Step::KeepCamera),
@@ -1377,6 +1425,15 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
                 steps.push(Step::Wait);
             }
             _ => return Err("tap needs a tool and what to tap on it".into()),
+        },
+        "ask" => match words[1..] {
+            [tool, what] => {
+                for phase in [PointerPhase::Down, PointerPhase::Up] {
+                    steps.push(Step::AskOn(tool.into(), what.into(), phase));
+                    steps.push(Step::Wait);
+                }
+            }
+            _ => return Err("ask needs a tool and what to ask about on it".into()),
         },
         "pull" => {
             let (Some(tool), Some(what)) = (words.get(1), words.get(2)) else {
@@ -1415,6 +1472,7 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
             UNTIL_SECONDS,
             words[0] == "require",
         )),
+        "stop" => steps.push(Step::Stop(expectation(&words[1..])?)),
         "scratch" => {
             let dir = words.get(1).ok_or("scratch needs a directory")?;
             under_temp(dir)?;
@@ -1493,6 +1551,8 @@ fn expectation(words: &[&str]) -> Result<Check, String> {
         ["framed"] => Ok(Check::Framed),
         ["lap", below] => Ok(Check::Lap(number(below)?)),
         ["points", "moved", least] => Ok(Check::PointsMoved(number(least)?)),
+        ["stage", "moved", least] => Ok(Check::StageMoved(number(least)?)),
+        ["stage", "same", within] => Ok(Check::StageSame(number(within)?)),
         ["points", "same", within] => Ok(Check::PointsSame(number(within)?)),
         ["heat", "changed", least] => Ok(Check::HeatChanged(number(least)?)),
         ["heat", "same"] => Ok(Check::HeatSame),
@@ -1644,6 +1704,8 @@ mod tests {
             "end",
             "repeat x\nend",
             "repeat 2\nrepeat 2\nend",
+            "rest",
+            "rest -1",
         ] {
             assert!(parse(wrong).is_err(), "{wrong}");
         }
@@ -1844,6 +1906,15 @@ mod tests {
                 Step::KeepPoints,
                 Step::Expect(Check::PointsMoved(1.0)),
                 Step::Expect(Check::PointsSame(0.5)),
+            ]
+        );
+        assert_eq!(
+            parse("expect stage moved 1\nexpect stage same 0\nput strokes\nwrite strokes").unwrap(),
+            vec![
+                Step::Expect(Check::StageMoved(1.0)),
+                Step::Expect(Check::StageSame(0.0)),
+                Step::WriteStrokes,
+                Step::Text(TextInput::Insert("strokes".into())),
             ]
         );
         assert!(parse("live").is_err());

@@ -951,6 +951,68 @@ try {
 }
 OVRIG_GUARD
 
+struct ovrig_trial {
+    std::shared_ptr<const ovrig::SculptPose> pose;
+    rigExec::RigExecPointOffsets moves;
+    size_t n = 0;
+};
+
+ovrig_status_t
+ovrig_sculpt_trial(const ovrig_sculpt_t *sculpt, const ovrig_stroke_t *stroke,
+                   uint32_t n, ovrig_trial_t **out_trial)
+try {
+    const std::string call = "ovrig_sculpt_trial: ";
+    if (!sculpt || !out_trial || !stroke ||
+        (stroke->count &&
+         (!stroke->indices || !stroke->before || !stroke->after))) {
+        return SceneFail(OVRIG_INVALID_ARGUMENT, call + "no stroke");
+    }
+    *out_trial = nullptr;
+    if (!sculpt->source.pose || stroke->own_count ||
+        stroke->pose != sculpt->source.pose->id) {
+        return SceneFail(OVRIG_UNAVAILABLE,
+                         call + "it is on no shape in this pose");
+    }
+    auto trial = std::make_unique<ovrig_trial>();
+    trial->pose = sculpt->source.pose;
+    trial->n = n;
+    trial->moves = ovrig::StrokeMoves(stroke->indices, stroke->before,
+                                      stroke->after, stroke->count, nullptr);
+    *out_trial = trial.release();
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+ovrig_status_t
+ovrig_trial_find(ovrig_trial_t *trial)
+try {
+    if (!trial) {
+        return SceneFail(OVRIG_INVALID_ARGUMENT, "ovrig_trial_find: null");
+    }
+    // Held until it is read: a stroke that lands may stand it elsewhere.
+    const ovrig::LayerLock lock;
+    if (trial->pose.use_count() == 1) {
+        return OVRIG_OK; // the mesh was closed while this waited
+    }
+    ovrig::PosedSample &sample = *trial->pose->sample;
+    std::string why;
+    bool known = false;
+    if (!sample.Stand(trial->pose->pose, &why)) {
+        why = "the shape cannot take the stroke: " + why;
+    } else if (sample.Carry(trial->n, trial->moves, &known, &why)) {
+        return OVRIG_OK;
+    }
+    return SceneFail(OVRIG_UNAVAILABLE, why);
+}
+OVRIG_GUARD
+
+void
+ovrig_trial_close(ovrig_trial_t *trial)
+try {
+    delete trial;
+}
+OVRIG_GUARD_VOID
+
 ovrig_status_t
 ovrig_sculpt_stands(const ovrig_sculpt_t *sculpt, bool *out_stands)
 try {

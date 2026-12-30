@@ -1,0 +1,42 @@
+# The timeline's buttons, for a hand with no keyboard.
+#
+#   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --size 1600x900 \
+#         --script checks/timeline_play.script
+#
+# At the timeline's left end: play or stop, with the frame shown written on it,
+# and the first and the last frame of the playback range below.
+
+wait 10
+expect tool timeline time=1001 playing=no buttons=up
+tap timeline last
+wait 2
+expect tool timeline time=1048 playing=no
+tap timeline first
+wait 2
+expect tool timeline time=1001 playing=no
+
+# It plays, and the same button stops it where it is.
+tap timeline play
+expect tool timeline playing=yes
+until tool timeline time=1004
+tap timeline play
+wait 2
+expect tool timeline playing=no !time=1001
+
+# An end pressed while it plays stops it there.
+tap timeline play
+expect tool timeline playing=yes
+tap timeline last
+wait 2
+expect tool timeline time=1048 playing=no
+
+# A press lights the button; let go off it, it has done nothing and scrubbed
+# nothing.
+press 0.0325 1.026
+wait 2
+expect tool timeline buttons=play
+move 0.5 1.026
+wait 2
+release 0.5 1.026
+wait 2
+expect tool timeline buttons=up time=1048 playing=no

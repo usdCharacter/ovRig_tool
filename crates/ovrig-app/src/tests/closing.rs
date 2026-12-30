@@ -532,3 +532,476 @@ fn frames_without_a_window_end_with_edits_unsaved() {
     assert!(!app.closing() && unsaved(&mut app));
     over(&dir);
 }
+
+/// Strokes that are in the hand alone are unsaved work: the question names
+/// them, Cancel leaves them in the hand, and Save has them in the file.
+#[test]
+fn strokes_in_the_hand_are_asked_about_and_saved() {
+    let body = |layer: &str| -> ovrig_types::Result<_> { Ok(Box::new(over_the_body(layer)?) as _) };
+    let (mut app, dir) = app_with_strokes("close_strokes", 2, body);
+    let before = all_text(&dir);
+    assert!(app.may_be_unsaved());
+    asked(&mut app);
+    assert!(words(&mut app).contains("2 strokes on"));
+    tap_file(&mut app, "answer:2");
+    frame(&mut app);
+    assert!(!app.closing());
+    assert_eq!(app.session.unwritten(), 2, "Cancel wrote or lost them");
+    asked(&mut app);
+    app.lag = Duration::from_millis(50);
+    tap_file(&mut app, "answer:0");
+    closes(&mut app);
+    assert_eq!(app.session.unwritten(), 0);
+    assert!(!unsaved(&mut app) && reach(&mut app) > 0.0);
+    assert_ne!(all_text(&dir), before);
+    over(&dir);
+}
+
+#[test]
+fn discard_writes_no_stroke_that_is_in_the_hand() {
+    let body = |layer: &str| -> ovrig_types::Result<_> { Ok(Box::new(over_the_body(layer)?) as _) };
+    let (mut app, dir) = app_with_strokes("close_strokes_drop", 2, body);
+    let (before, landed) = (all_text(&dir), app.commit_log().landed);
+    asked(&mut app);
+    tap_file(&mut app, "answer:1");
+    closes(&mut app);
+    assert_eq!(app.commit_log().landed, landed);
+    assert_eq!(all_text(&dir), before);
+    over(&dir);
+}
+
+/// The stage will not take them: Save does not close the app without them,
+/// and says so.
+#[test]
+fn a_refused_stroke_keeps_the_app_open_until_the_user_lets_go_of_it() {
+    static REFUSES: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+    let (mut app, dir) = app_with_strokes("close_refused", 1, |layer| {
+        let mut scene = over_the_body(layer)?;
+        scene.refuses = Some(REFUSES.get_or_init(Default::default).clone());
+        Ok(Box::new(scene))
+    });
+    REFUSES.get().unwrap().store(true, Ordering::Relaxed);
+    asked(&mut app);
+    tap_file(&mut app, "answer:0");
+    go_until(&mut app, "refused", |app| {
+        !app.closing() && !app.session.kept.is_empty()
+    });
+    stays(&mut app);
+    assert_eq!(app.session.unwritten(), 1);
+    asked(&mut app);
+    assert!(words(&mut app).contains("1 stroke on"));
+    tap_file(&mut app, "answer:0");
+    go_until(&mut app, "refused again", |app| !app.closing());
+    assert!(app.notice().is_some_and(|n| n.contains("Not saved")));
+    asked(&mut app);
+    tap_file(&mut app, "answer:1");
+    closes(&mut app);
+    over(&dir);
+}
+
+/// One of three is refused: Save has the other two in the file, and the app
+/// stays open with the one.
+#[test]
+fn save_on_closing_writes_the_good_strokes_and_stays_for_the_refused_one() {
+    static REFUSES: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+    let (mut app, dir) = app_with_strokes("close_mixed", 2, |layer| {
+        let mut scene = over_the_body(layer)?;
+        scene.refuses = Some(REFUSES.get_or_init(Default::default).clone());
+        Ok(Box::new(scene))
+    });
+    let refuses = REFUSES.get().unwrap();
+    go_until(&mut app, "known to be good", |app| {
+        app.session.untried().is_none()
+    });
+    let before = all_text(&dir);
+    refuses.store(true, Ordering::Relaxed);
+    stroke(&mut app, true);
+    go_until(&mut app, "told", |app| !app.session.kept.is_empty());
+    refuses.store(false, Ordering::Relaxed);
+    asked(&mut app);
+    tap_file(&mut app, "answer:0");
+    go_until(&mut app, "stays", |app| !app.closing());
+    stays(&mut app);
+    assert_eq!(app.session.unwritten(), 1, "only the refused one is left");
+    assert!(!unsaved(&mut app) && reach(&mut app) > 0.0);
+    assert_ne!(all_text(&dir), before, "the two are not in the file");
+    over(&dir);
+}
+
+/// What is done while the scene is away, or before a shape is there to be
+/// drawn on, is held. The question of closing comes before it is played, and
+/// neither Save nor Cancel may lose it, however long the answer takes.
+mod held_behind_the_question {
+    use super::*;
+    use ovrig_tools::avar;
+    use ovrig_types::{math, Vec2};
+    use std::sync::atomic::AtomicU32;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Work {
+        Stroke,
+        Gizmo,
+        Avar,
+    }
+
+    /// Save, Discard and Cancel, late and at once.
+    /// With no question at all it lands too.
+    const CASES: [(&str, bool); 7] = [
+        ("", true),
+        ("answer:0", true),
+        ("answer:0", false),
+        ("answer:1", true),
+        ("answer:1", false),
+        ("answer:2", true),
+        ("answer:2", false),
+    ];
+
+    const SLOW: Duration = Duration::from_millis(300);
+
+    fn app_with(work: Work, name: &str) -> (App, std::path::PathBuf) {
+        let opener: Opener = |layer| {
+            let mut scene = NullScene::new();
+            scene.keep_files(Path::new(layer).parent().unwrap())?;
+            let body = scene.path_id("/Model/Body")?;
+            scene.set_mesh_under(Some(ovrig_types::MeshHit {
+                mesh: body,
+                face: 0,
+                point: 0,
+                edge: [0, 1],
+                position: [0.0; 3],
+                distance: 1.0,
+            }));
+            scene.set_slow_sculpt(SLOW);
+            Ok(Box::new(scene))
+        };
+        let (mut app, dir) = started_app_by(&format!("held_{work:?}_{name}"), opener);
+        if work != Work::Stroke {
+            let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+            app.session
+                .selection
+                .apply(ovrig_core::SelectMode::Replace, &[hand]);
+            app.command("workspace.animate").unwrap();
+            app.key(&KeyChord::plain("f")).unwrap();
+            app.command("gizmo.translate").unwrap();
+            for _ in 0..4 {
+                frame(&mut app);
+            }
+        }
+        (app, dir)
+    }
+
+    fn drag(app: &mut App, from: Vec2) {
+        mouse(app, PointerPhase::Down, (from.x, from.y), false);
+        for n in 1..=4 {
+            let x = from.x + 6.0 * n as f32;
+            mouse(app, PointerPhase::Move, (x, from.y), false);
+            frame(app);
+        }
+        mouse(app, PointerPhase::Up, (from.x + 24.0, from.y), false);
+    }
+
+    /// The value the drags of a gizmo and of an avar's row change.
+    fn tx(app: &mut App) -> f64 {
+        let tx = app.scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        app.scene.attribute_value(tx).map_or(0.0, |v| v[0])
+    }
+
+    /// Where a drag does this work, as found on an app with nothing to wait
+    /// for.
+    fn place(work: Work) -> Vec2 {
+        let (mut app, dir) = app_with(work, "place");
+        let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        let world = app.scene.control_frame(hand).unwrap().world;
+        let centre = app.viewport.view().project(math::translation(&world));
+        let mut at = centre.unwrap();
+        if work == Work::Avar {
+            // The bar of tx, the first row of the panel by the control.
+            let rows = app.scene.channels(hand).len();
+            let own = avar::panel_rect(app.viewport.rect, None, rows);
+            let panels = app.viewport.claims.iter();
+            let panels = panels.filter(|panel| (panel.height() - own.height()).abs() < 1.0);
+            let bars = panels.flat_map(|panel| {
+                let x = panel.min.x + 0.8 * panel.width();
+                let downs = (0..panel.height() as u32).map(move |y| (x, panel.min.y + y as f32));
+                downs.filter_map(|(x, y)| {
+                    let at = Vec2::new(x, y + 6.0);
+                    (avar::hit(*panel, rows, at) == Some(avar::Hit::Row(0))).then_some(at)
+                })
+            });
+            at = bars
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("nowhere {own:?} {:?}", app.viewport.claims));
+        }
+        let before = tx(&mut app);
+        drag(&mut app, at);
+        frame(&mut app);
+        app.wait_for_commits().unwrap();
+        assert_ne!(tx(&mut app), before, "{work:?}: the drag does nothing");
+        over(&dir);
+        at
+    }
+
+    fn kept(work: Work, answer: &str, late: bool) -> bool {
+        let case = format!("{work:?}, {answer}, late: {late}");
+        let at = (work != Work::Stroke).then(|| place(work));
+        let (mut app, dir) = app_with(work, "kept");
+        let before = all_text(&dir);
+        let steps = match at {
+            None => {
+                open_menu(&mut app, Vec2::new(900.0, 200.0));
+                app.command("studio.shape.select ElbowBulge_L").unwrap();
+                app.viewport.close_menu();
+                frame(&mut app);
+                stroke(&mut app, true);
+                1
+            }
+            Some(at) => {
+                app.lag = 5 * SLOW;
+                // Of another control, for the hand's gizmo to stay.
+                let other = app.scene.path_id("/Rig/Root_ctl.avars:tx").unwrap();
+                leave(&mut app, other, 0.5);
+                frame(&mut app);
+                drag(&mut app, at);
+                2
+            }
+        };
+        if app.held.is_empty() {
+            over(&dir);
+            return false; // what it was to wait for was over already
+        }
+        assert!(app.session.history.undo_depth() < steps, "{case}");
+        if !answer.is_empty() {
+            asked(&mut app);
+        }
+        if late {
+            // As a person answers: long after there is anything to wait for.
+            let mut still = 0;
+            for _ in frames_for(SETTLE) {
+                frame(&mut app);
+                std::thread::yield_now();
+                still = if app.busy() { 0 } else { still + 1 };
+                if still > 60 {
+                    break;
+                }
+            }
+            assert!(still > 60, "{case}: the scene never came back");
+            std::thread::sleep(2 * SLOW);
+        }
+        if !answer.is_empty() {
+            tap_file(&mut app, answer);
+        }
+        if answer == "answer:1" {
+            closes(&mut app);
+            assert_eq!(all_text(&dir), before, "{case}: it was let go of");
+            over(&dir);
+            return true;
+        }
+        if answer == "answer:0" {
+            closes(&mut app);
+            assert!(!unsaved(&mut app), "{case}: something is not saved");
+        } else {
+            for _ in frames_for(SETTLE) {
+                frame(&mut app);
+                std::thread::yield_now();
+                if app.session.history.undo_depth() == steps {
+                    break;
+                }
+            }
+            assert!(!app.closing(), "{case}");
+        }
+        let depth = app.session.history.undo_depth();
+        assert_eq!(depth, steps, "{case}: it is lost");
+        if work != Work::Stroke {
+            app.wait_for_commits().unwrap();
+            assert_ne!(tx(&mut app), 0.0, "{case}: it is lost");
+        }
+        over(&dir);
+        true
+    }
+
+    /// Each case, set up again where the machine left no time to hold anything.
+    fn outlives(work: Work) {
+        for (answer, late) in CASES {
+            let held = (0..20).any(|_| kept(work, answer, late));
+            assert!(held, "{work:?}, {answer}, late: {late}: nothing was held");
+        }
+    }
+
+    #[test]
+    fn a_stroke_held_while_its_shape_opens_outlives_the_question() {
+        outlives(Work::Stroke);
+    }
+
+    #[test]
+    fn a_gizmo_drag_held_while_the_app_is_busy_outlives_the_question() {
+        outlives(Work::Gizmo);
+    }
+
+    #[test]
+    fn an_avar_edit_held_while_the_app_is_busy_outlives_the_question() {
+        outlives(Work::Avar);
+    }
+
+    /// The question may be a save's own: the file is another on disk. Returns
+    /// whether it came while the stroke was held; the shape takes longer to
+    /// open with each `go`, for a machine with little time.
+    fn kept_while_a_save_asks(answer: &str, go: u32) -> bool {
+        static GO: AtomicU32 = AtomicU32::new(1);
+        GO.store(go, Ordering::Relaxed);
+        let opener: Opener = |layer| {
+            let mut scene = over_the_body(layer)?;
+            scene.set_slow_sculpt(GO.load(Ordering::Relaxed) * SLOW);
+            Ok(Box::new(scene))
+        };
+        let (mut app, dir) = started_app_by("held_asks", opener);
+        edit(&mut app);
+        app.wait_for_commits().unwrap();
+        // The tool is to know the file as it was opened.
+        for _ in 0..20 * go {
+            frame(&mut app);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if !answer.is_empty() {
+            let theirs = "#usda 1.0\n# theirs, and longer than it was\n";
+            std::fs::write(dir.join("shot.usda"), theirs).unwrap();
+        }
+        let steps = app.session.history.undo_depth();
+        open_menu(&mut app, Vec2::new(900.0, 200.0));
+        app.command("studio.shape.select ElbowBulge_L").unwrap();
+        app.viewport.close_menu();
+        frame(&mut app);
+        app.command("file.save").unwrap();
+        stroke(&mut app, true);
+        // The question may be there before the pen is up.
+        let held = !app.held.is_empty() || !app.aside.is_empty();
+        let saved = |app: &App| app.notice().is_some_and(|n| n.starts_with("Saved"));
+        go_until(&mut app, "asked or saved", |app| {
+            saved(app) || file_says(app, "question=changed")
+        });
+        let asked = file_says(&app, "question=changed");
+        let waits = app.session.history.undo_depth() == steps;
+        if asked {
+            for _ in 0..60 {
+                frame(&mut app);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            tap_file(&mut app, answer);
+        }
+        // Whatever came before what, it is not lost.
+        go_until(&mut app, "played", |app| {
+            app.session.history.undo_depth() == steps + 1
+        });
+        over(&dir);
+        held && (answer.is_empty() || asked && waits)
+    }
+
+    #[test]
+    fn a_stroke_held_when_a_save_asks_outlives_its_question() {
+        // With no question, as a file of its own has none, it lands too.
+        for answer in ["", "answer:0", "answer:1"] {
+            let came = (1..=20).any(|go| kept_while_a_save_asks(answer, go));
+            assert!(came, "{answer}: it never came while the stroke was held");
+        }
+    }
+
+    /// Returns whether the stroke was held.
+    fn kept_if_refused(late: bool) -> bool {
+        static REFUSES: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+        let (mut app, dir) = started_app_by(&format!("held_refused_{late}"), |layer| {
+            let mut scene = over_the_body(layer)?;
+            scene.set_slow_sculpt(SLOW);
+            scene.refuses = Some(REFUSES.get_or_init(Default::default).clone());
+            Ok(Box::new(scene))
+        });
+        let refuses = REFUSES.get().unwrap();
+        refuses.store(false, Ordering::Relaxed);
+        open_menu(&mut app, Vec2::new(900.0, 200.0));
+        app.command("studio.shape.select ElbowBulge_L").unwrap();
+        app.viewport.close_menu();
+        frame(&mut app);
+        stroke(&mut app, true);
+        if app.held.is_empty() {
+            over(&dir);
+            return false;
+        }
+        refuses.store(true, Ordering::Relaxed);
+        asked(&mut app);
+        if late {
+            for _ in 0..60 {
+                frame(&mut app);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        tap_file(&mut app, "answer:0");
+        go_until(&mut app, "refused", |app| {
+            assert!(!app.may_close(), "late: {late}: it is lost");
+            !app.closing() && !app.session.kept.is_empty()
+        });
+        assert_eq!(app.session.unwritten(), 1, "late: {late}");
+        stays(&mut app);
+        over(&dir);
+        true
+    }
+
+    /// One the stage then refuses is no less there: it keeps the app open.
+    #[test]
+    fn a_held_stroke_the_stage_refuses_keeps_the_app_open() {
+        for late in [true, false] {
+            let held = (0..20).any(|_| kept_if_refused(late));
+            assert!(held, "late: {late}: nothing was held");
+        }
+    }
+
+    /// Open comes after the stroke before it: the panel is not there until that
+    /// has landed, and the file to open is asked about.
+    fn asked_when_opening(holds: bool) -> bool {
+        let opener: Opener = |layer| {
+            let mut scene = over_the_body(layer)?;
+            scene.set_slow_sculpt(10 * SLOW); // longer than it takes to pick a file
+            Ok(Box::new(scene))
+        };
+        let (mut app, dir) = started_app_by("held_opens", opener);
+        std::fs::write(dir.join("next.usda"), "#usda 1.0\n").unwrap();
+        let before = all_text(&dir);
+        open_menu(&mut app, Vec2::new(900.0, 200.0));
+        app.command("studio.shape.select ElbowBulge_L").unwrap();
+        app.viewport.close_menu();
+        frame(&mut app);
+        stroke(&mut app, true);
+        if holds && app.held.is_empty() {
+            over(&dir);
+            return false;
+        }
+        if !holds {
+            go_until(&mut app, "landed", |app| {
+                app.session.history.undo_depth() == 1
+            });
+        }
+        app.command("file.open").unwrap();
+        go_until(&mut app, "listed", |app| {
+            file_says(app, "listing=ready") && file_says(app, "row=next.usda:usd")
+        });
+        assert_eq!(app.session.history.undo_depth(), 1, "holds: {holds}");
+        tap_file(&mut app, "row:next.usda");
+        go_until(&mut app, "asked", |app| {
+            let gone = file_says(app, "doc=next.usda");
+            assert!(!gone, "holds: {holds}: it is lost");
+            file_says(app, "question=unsaved")
+        });
+        tap_file(&mut app, "answer:0");
+        go_until(&mut app, "opened", |app| file_says(app, "doc=next.usda"));
+        let after = all_text(&dir);
+        assert_ne!(after, before, "holds: {holds}: not saved");
+        over(&dir);
+        true
+    }
+
+    #[test]
+    fn a_stroke_held_when_another_file_is_opened_is_asked_about() {
+        for holds in [false, true] {
+            let held = (0..20).any(|_| asked_when_opening(holds));
+            assert!(held, "holds: {holds}: nothing was held");
+        }
+    }
+}

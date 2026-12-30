@@ -6,6 +6,11 @@
 //! range bar, read like Maya's range slider: the scene's range at the outer
 //! ends, the playback range between two handles that a pen, a finger or the
 //! mouse drags, and a drag in the middle slides the playback range whole.
+//! At its left end are the buttons that play and stop and go to the ends of the
+//! playback range, for a hand with no keyboard; the frame shown is written on
+//! the first. They have that end to themselves, so no frame and no key is under
+//! them.
+//!
 //! A tap on the scene's first or last frame, at the bar's ends, types a new
 //! one: Enter, or a tap away, authors the stage's range; Escape leaves it.
 //!
@@ -25,8 +30,8 @@
 
 use ovrig_core::{Command, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{theme, DrawList};
-use ovrig_types::{FrameState, Rect, Rgba, Vec2};
+use ovrig_overlay::{theme, DrawList, FieldLook, Icon, TextField, TextOutcome};
+use ovrig_types::{font, FrameState, Rect, Rgba, Vec2};
 
 /// A lane under the ruler.
 #[derive(Clone, Debug, PartialEq)]
@@ -98,9 +103,37 @@ pub enum RangeEnd {
 #[derive(Clone, Debug, PartialEq)]
 struct RangeEdit {
     end: RangeEnd,
-    text: String,
-    /// Nothing typed yet: the first character replaces the shown frame.
-    fresh: bool,
+    field: TextField,
+}
+
+/// A button at the timeline's left end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    /// Plays, or stops.
+    Play,
+    /// To the first frame of the playback range.
+    First,
+    /// To the last one.
+    Last,
+}
+
+impl Transport {
+    /// All of them.
+    pub const ALL: [Transport; 3] = [Transport::Play, Transport::First, Transport::Last];
+
+    /// The command it is a button for, the same as the marking menu's.
+    pub fn command(self) -> &'static str {
+        match self {
+            Transport::Play => "playback.play",
+            Transport::First => "playback.first",
+            Transport::Last => "playback.last",
+        }
+    }
+
+    /// Its name for `--script`.
+    pub fn name(self) -> &'static str {
+        self.command().trim_start_matches("playback.")
+    }
 }
 
 /// Measures the frame rate playback actually reaches.
@@ -124,6 +157,22 @@ pub struct Timeline {
     keys: Option<KeyDrag>,
     moved: Option<KeyMove>,
     edit: Option<RangeEdit>,
+    /// The button a press is on, and whether it still is.
+    held: Option<(Transport, bool)>,
+}
+
+/// The side of a transport button, a fingertip, and the space about it.
+const BUTTON: f32 = 44.0;
+const GAP: f32 = 3.0;
+/// The least width of a timeline with the buttons.
+const ROOMY: f32 = 360.0;
+
+/// What the transport buttons take of a pane of this width at its left.
+pub fn transport_width(pane: f32) -> f32 {
+    match pane >= ROOMY {
+        true => 2.0 * BUTTON + 3.0 * GAP,
+        false => 0.0,
+    }
 }
 
 /// Height of the ruler, pixels.
@@ -132,6 +181,8 @@ pub const RULER: f32 = 22.0;
 pub const LANE: f32 = 16.0;
 /// Height of the range bar, pixels.
 pub const RANGE_BAR: f32 = 16.0;
+/// The size of an end of the range while it is typed.
+const TYPING: Vec2 = Vec2::new(116.0, 26.0);
 /// How near a range handle a drag must start, pixels.
 const HANDLE_REACH: f32 = 10.0;
 /// Least spacing of ruler labels, pixels.
@@ -201,7 +252,60 @@ impl Timeline {
             keys: None,
             moved: None,
             edit: None,
+            held: None,
         }
+    }
+
+    /// The pane without the transport buttons: what frames are laid out in.
+    fn frames_area(&self) -> Rect {
+        let tall = self.rect.height() >= 2.0 * BUTTON + 3.0 * GAP - 1.0;
+        let taken = if tall {
+            transport_width(self.rect.width())
+        } else {
+            0.0
+        };
+        Rect {
+            min: Vec2::new(self.rect.min.x + taken, self.rect.min.y),
+            max: self.rect.max,
+        }
+    }
+
+    /// Where a transport button is; none in a pane too small for them.
+    pub fn transport(&self, button: Transport) -> Option<Rect> {
+        if self.frames_area().min.x <= self.rect.min.x {
+            return None;
+        }
+        let (x, y) = (self.rect.min.x + GAP, self.rect.min.y + GAP);
+        let next = BUTTON + GAP;
+        Some(match button {
+            Transport::Play => Rect::from_xywh(x, y, BUTTON + next, BUTTON),
+            Transport::First => Rect::from_xywh(x, y + next, BUTTON, BUTTON),
+            Transport::Last => Rect::from_xywh(x + next, y + next, BUTTON, BUTTON),
+        })
+    }
+
+    /// Takes a press on a transport button, which lights at once. A frame
+    /// being typed is taken, as by a press anywhere else.
+    pub fn press_transport(&mut self, at: Vec2, session: &mut Session) -> bool {
+        let on = |b: &Transport| self.transport(*b).is_some_and(|r| r.contains(at));
+        self.held = Transport::ALL.into_iter().find(on).map(|b| (b, true));
+        if self.held.is_some() {
+            self.submit_range(session);
+        }
+        self.held.is_some()
+    }
+
+    /// The press on a button moves: off it, it is not to count.
+    pub fn carry_transport(&mut self, at: Vec2) {
+        if let Some((button, _)) = self.held {
+            let on = self.transport(button).is_some_and(|r| r.contains(at));
+            self.held = Some((button, on));
+        }
+    }
+
+    /// The press on a button ends. Returns the button if it was let go on it.
+    pub fn release_transport(&mut self) -> Option<Transport> {
+        self.held.take().filter(|(_, on)| *on).map(|(b, _)| b)
     }
 
     /// Frame under an x position.
@@ -221,16 +325,18 @@ impl Timeline {
     }
 
     /// The frame axis: where the first frame sits, and the width to the
-    /// last. It is inset from the pane by [`EDGE`] at both ends.
+    /// last. It is inset by [`EDGE`] at both ends from what the transport
+    /// buttons leave of the pane.
     fn axis(&self) -> (f32, f32) {
-        let width = (self.rect.width() - 2.0 * EDGE).max(1.0);
-        (self.rect.min.x + EDGE, width)
+        let track = self.frames_area();
+        let width = (track.width() - 2.0 * EDGE).max(1.0);
+        (track.min.x + EDGE, width)
     }
 
     /// The range bar along the bottom.
     pub fn range_bar(&self) -> Rect {
         Rect {
-            min: Vec2::new(self.rect.min.x, self.rect.max.y - RANGE_BAR),
+            min: Vec2::new(self.frames_area().min.x, self.rect.max.y - RANGE_BAR),
             max: self.rect.max,
         }
     }
@@ -239,17 +345,25 @@ impl Timeline {
     /// a tap opens to type into.
     pub fn range_label(&self, session: &Session, end: RangeEnd) -> Rect {
         let bar = self.range_bar();
-        let text = match (&self.edit, end) {
-            (Some(edit), _) if edit.end == end => edit.text.clone(),
-            (_, RangeEnd::Start) => frame_text(session.range.start),
-            (_, RangeEnd::End) => frame_text(session.range.end),
+        let text = match end {
+            RangeEnd::Start => frame_text(session.range.start),
+            RangeEnd::End => frame_text(session.range.end),
         };
-        let width = 6.0 * text.chars().count().max(3) as f32 + 6.0;
+        let (width, height) = match &self.edit {
+            // Room to type in, and for the field's X.
+            Some(edit) if edit.end == end => (TYPING.x, TYPING.y),
+            _ => (6.0 * text.chars().count().max(3) as f32 + 6.0, bar.height()),
+        };
         let x = match end {
             RangeEnd::Start => bar.min.x,
             RangeEnd::End => bar.max.x - width,
         };
-        Rect::from_xywh(x, bar.min.y, width, bar.height())
+        Rect::from_xywh(x, bar.max.y - height, width, height)
+    }
+
+    /// The end of the range being typed.
+    pub fn text_field(&self) -> Option<&TextField> {
+        self.edit.as_ref().map(|edit| &edit.field)
     }
 
     /// Whether an end of the scene's range is being typed: the timeline
@@ -266,8 +380,7 @@ impl Timeline {
         };
         self.edit = Some(RangeEdit {
             end,
-            text: frame_text(frame),
-            fresh: true,
+            field: TextField::new("", &frame_text(frame)).selected(),
         });
     }
 
@@ -278,25 +391,21 @@ impl Timeline {
         let Some(edit) = self.edit.as_mut() else {
             return false;
         };
-        match input {
+        let outcome = match input {
             TextInput::Insert(typed) => {
-                if edit.fresh {
-                    edit.text.clear();
-                    edit.fresh = false;
+                let of_a_frame = |c: &char| c.is_ascii_digit() || *c == '.' || *c == '-';
+                let typed: String = typed.chars().filter(of_a_frame).collect();
+                if typed.is_empty() {
+                    return true;
                 }
-                edit.text.extend(
-                    typed
-                        .chars()
-                        .filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-'),
-                );
+                edit.field.apply(&TextInput::Insert(typed))
             }
-            TextInput::Backspace => {
-                edit.fresh = false;
-                edit.text.pop();
-            }
-            TextInput::Submit => self.submit_range(session),
-            TextInput::Cancel => self.edit = None,
-            _ => {}
+            input => edit.field.apply(input),
+        };
+        match outcome {
+            TextOutcome::Editing => {}
+            TextOutcome::Submitted(_) => self.submit_range(session),
+            TextOutcome::Cancelled => self.edit = None,
         }
         true
     }
@@ -308,7 +417,7 @@ impl Timeline {
         let Some(edit) = self.edit.take() else {
             return;
         };
-        let Ok(frame) = edit.text.trim().parse::<f64>() else {
+        let Ok(frame) = edit.field.text().trim().parse::<f64>() else {
             return;
         };
         if !frame.is_finite() {
@@ -458,8 +567,9 @@ impl Timeline {
             )
         });
         format!(
-            "span={span} selected={} drag={drag}",
-            self.selected_frames().len()
+            "span={span} selected={} drag={drag} buttons={}",
+            self.selected_frames().len(),
+            self.held.map_or("up", |(button, _)| button.name())
         )
     }
 
@@ -516,7 +626,19 @@ impl Timeline {
                 self.submit_range(session);
             }
         }
+        let track = self.frames_area();
         match gesture {
+            // Between the buttons there is no frame.
+            Gesture::Tap { position, .. }
+                if self.rect.contains(*position) && position.x < track.min.x =>
+            {
+                true
+            }
+            Gesture::DragBegin { point, .. }
+                if self.rect.contains(point.position) && point.position.x < track.min.x =>
+            {
+                true
+            }
             Gesture::Tap {
                 position,
                 modifiers,
@@ -622,6 +744,8 @@ impl Timeline {
     /// Draws the ruler, lanes, range bar and playhead.
     pub fn draw(&self, session: &Session, list: &mut DrawList) {
         list.rect(self.rect, 0.0, theme::PANEL, theme::LINE, 0);
+        self.draw_transport(session, list);
+        let track = self.frames_area();
         let range = session.range;
         let (play_start, play_end) = session.play_range();
         let lanes_bottom = self.rect.max.y - RANGE_BAR;
@@ -630,9 +754,9 @@ impl Timeline {
         let shade = Rgba::new(0.0, 0.0, 0.0, 0.25);
         let xs = self.x_at(session, play_start);
         let xe = self.x_at(session, play_end);
-        if xs > self.rect.min.x {
+        if xs > track.min.x {
             let r = Rect {
-                min: self.rect.min,
+                min: track.min,
                 max: Vec2::new(xs, lanes_bottom),
             };
             list.rect(r, 0.0, shade, theme::NONE, 1);
@@ -653,7 +777,7 @@ impl Timeline {
         };
         let readout_x =
             self.rect.max.x - 6.0 * readout.as_ref().map_or(0, |r| r.len()) as f32 - 6.0;
-        let step = ruler_step(range.end - range.start, self.rect.width(), LABEL_SPACING);
+        let step = ruler_step(range.end - range.start, track.width(), LABEL_SPACING);
         let mut frame = (range.start / step).ceil() * step;
         while frame <= range.end {
             let x = self.x_at(session, frame);
@@ -750,7 +874,7 @@ impl Timeline {
                         }
                     }
                     if let Lane::AnimLayer { name, .. } = lane {
-                        let at = Vec2::new(self.rect.min.x + 4.0, y);
+                        let at = Vec2::new(track.min.x + 4.0, y);
                         list.text(at, 10.0, theme::TEXT, name, 2);
                     }
                 }
@@ -758,7 +882,7 @@ impl Timeline {
                     // One cell per frame, centred on the frame.
                     for (i, state) in states.iter().enumerate() {
                         let frame = range.start + i as f64;
-                        let x0 = self.x_at(session, frame - 0.5).max(self.rect.min.x);
+                        let x0 = self.x_at(session, frame - 0.5).max(track.min.x);
                         let x1 = self.x_at(session, frame + 0.5).min(self.rect.max.x);
                         if x1 <= x0 {
                             continue;
@@ -796,33 +920,27 @@ impl Timeline {
         // type into.
         for end in [RangeEnd::Start, RangeEnd::End] {
             let plate = self.range_label(session, end);
-            let typing = self.edit.as_ref().filter(|e| e.end == end);
-            let text = match (typing, end) {
-                (Some(edit), _) => edit.text.clone(),
-                (None, RangeEnd::Start) => frame_text(range.start),
-                (None, RangeEnd::End) => frame_text(range.end),
+            if let Some(edit) = self.edit.as_ref().filter(|e| e.end == end) {
+                list.rect(plate, 4.0, theme::PANEL, theme::ACTIVE, 4);
+                let look = FieldLook {
+                    size: 13.0,
+                    typed: true,
+                    alpha: 1.0,
+                    layer: 5,
+                    spare: 0.0,
+                };
+                edit.field.draw_in(list, plate, look);
+                continue;
+            }
+            let text = match end {
+                RangeEnd::Start => frame_text(range.start),
+                RangeEnd::End => frame_text(range.end),
             };
-            let (fill, edge) = match typing {
-                Some(_) => (theme::PANEL, theme::ACTIVE),
-                // Opaque, over a playback handle at the scene's end.
-                None => (PLATE, theme::NONE),
-            };
-            list.rect(plate, 2.0, fill, edge, 4);
+            // Opaque, over a playback handle at the scene's end.
+            list.rect(plate, 2.0, PLATE, theme::NONE, 4);
             let width = 6.0 * text.chars().count() as f32;
             let x = plate.min.x + (plate.width() - width) * 0.5;
             list.text(Vec2::new(x, label_y), 9.0, theme::TEXT, &text, 5);
-            if typing.is_some_and(|e| !e.fresh) {
-                let caret = x + width + 1.0;
-                list.polyline(
-                    &[
-                        Vec2::new(caret, plate.min.y + 3.0),
-                        Vec2::new(caret, plate.max.y - 3.0),
-                    ],
-                    1.0,
-                    theme::ACTIVE,
-                    5,
-                );
-            }
         }
         if (play_start, play_end) != (range.start, range.end) {
             let text = format!("{play_start} - {play_end}");
@@ -834,6 +952,53 @@ impl Timeline {
         let x = self.x_at(session, session.time());
         let head = [Vec2::new(x, self.rect.min.y), Vec2::new(x, lanes_bottom)];
         list.polyline(&head, 2.0, theme::ACTIVE, 3);
+    }
+}
+
+impl Timeline {
+    fn draw_transport(&self, session: &Session, list: &mut DrawList) {
+        for button in Transport::ALL {
+            let Some(rect) = self.transport(button) else {
+                return;
+            };
+            let lit = self.held == Some((button, true));
+            let face = if lit { theme::ACTIVE } else { PLATE };
+            let ink = match lit {
+                true => KEY_OUTLINE,
+                false if button == Transport::Play && session.playing => theme::ACTIVE,
+                false => theme::TEXT,
+            };
+            list.rect(rect, 10.0, face, theme::LINE, 1);
+            let middle = (rect.min.y + rect.max.y) * 0.5;
+            let centre = Vec2::new((rect.min.x + rect.max.x) * 0.5, middle);
+            match button {
+                Transport::Play => {
+                    let icon = if session.playing {
+                        Icon::Stop
+                    } else {
+                        Icon::Play
+                    };
+                    icon.draw(list, Vec2::new(rect.min.x + 20.0, middle), 18.0, ink, 2);
+                    let text = frame_text((session.time() * 10.0).round() / 10.0);
+                    let room = rect.width() - 42.0;
+                    let size = (13.0 * room / font::width(&text, 13.0).max(1.0)).min(13.0);
+                    let at = Vec2::new(rect.min.x + 38.0, middle - size * 0.5);
+                    list.text(at, size, ink, &text, 2);
+                }
+                // The icon points to the last frame; turned about, to the first.
+                Transport::First | Transport::Last => {
+                    let way = if button == Transport::Last { 7.0 } else { -7.0 };
+                    let p = |x: f32, y: f32| Vec2::new(centre.x + x * way, centre.y + y);
+                    list.polygon(
+                        &[p(-0.8, -6.5), p(0.55, 0.0), p(-0.8, 6.5)],
+                        ink,
+                        theme::NONE,
+                        2,
+                    );
+                    list.polyline(&[p(0.95, -6.5), p(0.95, 6.5)], 2.0, ink, 2);
+                }
+            }
+        }
     }
 }
 
@@ -1018,7 +1183,10 @@ mod tests {
         assert_eq!(timeline.span(), Some((8.0, 30.0)));
         assert_eq!(timeline.selected_frames(), vec![11.0, 21.0]);
         assert_eq!(session.time(), 5.0);
-        assert_eq!(timeline.describe(), "span=8..30 selected=2 drag=none");
+        assert_eq!(
+            timeline.describe(),
+            "span=8..30 selected=2 drag=none buttons=up"
+        );
         // Shift and a click: one frame.
         let tap = |x: f32, shift: bool| Gesture::Tap {
             device: PointerDevice::Mouse,
@@ -1182,6 +1350,43 @@ mod tests {
         session.toggle_play();
         timeline.observe(1.0, &session);
         assert_eq!(timeline.measured_fps(), None);
+    }
+
+    #[test]
+    fn the_transport_buttons_are_a_fingertip_wide_and_cover_no_frame() {
+        let mut session = Session::new(TimeRange {
+            start: 1.0,
+            end: 101.0,
+            fps: 24.0,
+        });
+        let mut timeline = Timeline::new(Rect::from_xywh(0.0, 600.0, 1000.0, 96.0));
+        let first = timeline.x_at(&session, 1.0) - KEY_REACH;
+        for button in Transport::ALL {
+            let rect = timeline.transport(button).unwrap();
+            assert!(rect.width() >= 44.0 && rect.height() >= 44.0);
+            assert!(rect.max.x < first && timeline.rect.contains(rect.max));
+            let at = Vec2::new(rect.min.x + 5.0, rect.min.y + 5.0);
+            // Let go on it, it counts; let go off it, it does not.
+            assert!(timeline.press_transport(at, &mut session));
+            assert_eq!(timeline.release_transport(), Some(button));
+            assert!(timeline.press_transport(at, &mut session));
+            timeline.carry_transport(Vec2::new(500.0, 500.0));
+            assert_eq!(timeline.release_transport(), None);
+        }
+        assert!(!timeline.press_transport(Vec2::new(500.0, 610.0), &mut session));
+        // The space about them is no frame's.
+        session.set_time(50.0);
+        let between = Gesture::Tap {
+            device: PointerDevice::Touch,
+            position: Vec2::new(1.0, 601.0),
+            modifiers: Modifiers::default(),
+        };
+        assert!(timeline.handle(&between, &mut session));
+        assert_eq!(session.time(), 50.0);
+        // A pane with no room for them has the frames alone.
+        timeline.rect = Rect::from_xywh(0.0, 0.0, 300.0, 96.0);
+        assert!(timeline.transport(Transport::Play).is_none());
+        assert_eq!(timeline.x_at(&session, 1.0), EDGE);
     }
 
     #[test]

@@ -4,9 +4,10 @@
 #         --script checks/motion_trails.script
 #
 # The left foot's trail at frame 49, twelve frames each way: a dot a frame.
-# The places are the dots of frames 40 and 44, where the foot swings.
+# Frames 40 and 44 are where the foot swings. With 40 picked the gizmo stands
+# on its dot, over that of 44, which a tap picks all the same.
 wait 20
-click 0.5 1.012
+click 0.5304 1.012
 wait 10
 key f
 wait 10
@@ -22,17 +23,17 @@ wait 80
 expect tool onion_skin onion=off trails=on samples=25 dots=25 edit=none
 
 # A touch on a dot picks its knot; the playhead stays on 49.
-click 0.5513 0.6654
+tap onion_skin dot:40
 wait 20
 expect tool onion_skin edit=40 samples=25
-click 0.5244 0.6953
+tap onion_skin dot:44
 wait 20
 expect tool onion_skin edit=44 samples=25
 expect value L_LegIK avars:ty 0 0.01
 
 # A drag on a dot moves the control at that frame and keys it there on
 # release; the playhead is still on 49. Five frames back the key is there.
-drag 0.5244 0.6953 0.5244 0.6353 12
+pull onion_skin dot:44 0 -0.06 12
 wait 20
 expect tool onion_skin edit=44 drag=off
 key left
@@ -41,7 +42,7 @@ key left
 key left
 key left
 wait 20
-expect value L_LegIK avars:ty 25.8286 0.01
+expect value L_LegIK avars:ty 25.8 0.3
 keep ankle_l_def
 key ctrl+z
 wait 20

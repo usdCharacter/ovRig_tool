@@ -10,13 +10,28 @@
 
 use ovrig_core::{Command, Panel, PlaybackRate, SelectMode, Session, Transaction, WorkspaceId};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{close::Back, Closer, MarkingMenu, MenuContent, MenuItem, MenuRow};
+use ovrig_overlay::{
+    close::Back, layers, Closer, MarkingMenu, MenuContent, MenuItem, MenuRow, TextField,
+};
 use ovrig_scene::{AvarIds, Scene};
 use ovrig_timeline::{Lane, Timeline};
 use ovrig_tools::{catalogue, Brushed, Tool, ToolContext};
 use ovrig_types::{Error, PathId, PointerDevice, Rect, Result, Status, Vec2};
 use ovrig_viewport::{ViewState, Viewport, ViewportEvent};
 use std::collections::BTreeMap;
+
+/// A text field on show ([`Host::text_fields`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Field<'a> {
+    /// The tool that drew it.
+    pub tool: &'static str,
+    /// Its place among the tool's fields.
+    pub at: usize,
+    /// The field.
+    pub field: &'a TextField,
+    /// It has the keyboard.
+    pub typed: bool,
+}
 
 /// What a workspace is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -952,6 +967,29 @@ impl Host {
             && !tools.iter_mut().any(|t| t.grabs(&mut ctx, at))
     }
 
+    /// Whether a hand that comes down here is on a handle of an active tool
+    /// ([`Tool::grabs`]): a mouse or a pen pulls it from the press.
+    pub fn grabs_at(
+        &mut self,
+        at: Vec2,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        view: &ViewState,
+    ) -> bool {
+        if self.modal(session) {
+            return false;
+        }
+        let active = self.active(session).clone();
+        let mut ctx = ToolContext {
+            session,
+            scene,
+            view,
+        };
+        (self.tools.iter_mut())
+            .filter(|t| active.tools.contains(&t.info().id))
+            .any(|t| t.grabs(&mut ctx, at))
+    }
+
     /// What an active tool has a mesh in hand for ([`Tool::brushes`]).
     pub fn brushes(&self, session: &Session) -> Option<Brushed> {
         let active = self.active(session);
@@ -1116,6 +1154,67 @@ impl Host {
         self.tools
             .iter()
             .any(|t| active.tools.contains(&t.info().id) && (t.wants_text() || t.wants_keys()))
+    }
+
+    /// The text fields on show, with their tool, their place among its fields
+    /// and whether each has the keyboard. Behind a modal panel there is only
+    /// what is on that, and a panel in front comes before the others.
+    pub fn text_fields(&self, session: &Session, window: Option<Panel>) -> Vec<Field<'_>> {
+        let active = self.active(session);
+        let modal = self.modal(session);
+        let mut fields = Vec::new();
+        for front in [true, false] {
+            for tool in &self.tools {
+                let id = tool.info().id;
+                if tool.front() != front
+                    || !active.tools.contains(&id)
+                    || (modal && window.is_none() && !tool.modal())
+                {
+                    continue;
+                }
+                let its = tool.text_fields(window).into_iter().enumerate();
+                fields.extend(its.map(|(at, (field, typed))| Field {
+                    tool: id,
+                    at,
+                    field,
+                    typed,
+                }));
+            }
+        }
+        fields
+    }
+
+    /// Whether another tool's panel is over one of [`Host::text_fields`] at a
+    /// place: a press there is that panel's. Which is on top goes as for an X
+    /// ([`Host::closer_at`]), and of two alike the one drawn last.
+    pub fn covered(&self, field: &Field<'_>, at: Vec2) -> bool {
+        let place = |id: &str| {
+            let n = self.tools.iter().position(|t| t.info().id == id);
+            let n = n.unwrap_or_default();
+            let layers = self
+                .closers
+                .iter()
+                .filter(|x| x.tool == id)
+                .map(|x| x.layer);
+            let layer = layers.max().unwrap_or(layers::HUD + 4);
+            let tool = self.tools.get(n);
+            let rank = tool.map(|t| (t.modal(), t.front()));
+            (rank, layer, n)
+        };
+        let own = place(field.tool);
+        let mut its = self.panels.iter().filter(|(tool, _)| *tool == field.tool);
+        // A finger's room round an X can reach past the panel it is on.
+        let on = its.any(|(_, part)| part.contains(at))
+            || field.field.frame().is_some_and(|frame| frame.contains(at));
+        let mut others = self.panels.iter().filter(|(tool, _)| *tool != field.tool);
+        others.any(|(tool, part)| part.contains(at) && (!on || place(tool) > own))
+    }
+
+    /// Gives the keyboard to one of [`Host::text_fields`].
+    pub fn focus_field(&mut self, window: Option<Panel>, tool: &str, at: usize) {
+        if let Some(tool) = self.tools.iter_mut().find(|t| t.info().id == tool) {
+            tool.focus_field(window, at);
+        }
     }
 
     /// A tap or a drag began at `position`: an active tool whose focused

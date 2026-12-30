@@ -154,6 +154,11 @@ impl MeshInHand {
         }
     }
 
+    /// What is in hand.
+    pub fn target(&self) -> Option<&SculptTarget> {
+        self.hand.as_ref().map(InHand::target)
+    }
+
     /// Whether it is this that is in hand.
     pub fn holds(&self, target: &SculptTarget) -> bool {
         self.hand
@@ -183,7 +188,9 @@ impl MeshInHand {
     /// Reads the mesh again if the stage has moved, once everything on its
     /// way there has landed. Says what is new.
     pub fn sync(&mut self, scene: &mut dyn Scene, session: &Session) -> Option<SculptNews> {
-        if !self.behind || self.stroking || session.unsettled() {
+        // Nor while it has strokes the stage has not.
+        let ahead = session.run().is_some();
+        if !self.behind || self.stroking || ahead || session.unsettled() {
             return None;
         }
         // What was refused may be otherwise now, a shape that was off for one.
@@ -410,6 +417,37 @@ impl MeshInHand {
         }
         self.stroking = false;
         self.now()?.end()
+    }
+
+    /// Whether the rig has been held in another pose since the mesh was read.
+    pub fn posed(&self) -> bool {
+        self.posed
+    }
+
+    /// Puts the points of a finished stroke where it had them, or where they
+    /// were before it. A point that others have moved since goes by as much.
+    pub fn turn_back(&mut self, stroke: &SculptStroke, back: bool) -> Result<(Vec<u32>, Vec<f32>)> {
+        let (from, to) = match back {
+            true => (&stroke.after, &stroke.before),
+            false => (&stroke.before, &stroke.after),
+        };
+        let mesh = self.now()?;
+        let now = mesh.values();
+        let mut places = Vec::with_capacity(to.len());
+        for (n, i) in stroke.points.iter().enumerate() {
+            let is = now.get(*i as usize * 3..*i as usize * 3 + 3);
+            for k in 0..3 {
+                let (from, to) = (from[3 * n + k], to[3 * n + k]);
+                places.push(match is.map(|is| is[k]) {
+                    Some(is) if is != from => f64::from(is) + f64::from(to) - f64::from(from),
+                    _ => f64::from(to),
+                });
+            }
+        }
+        let change = mesh.hold(&stroke.points, &places)?;
+        let moved = (change.points.to_vec(), change.values.to_vec());
+        mesh.keep()?;
+        Ok(moved)
     }
 
     /// Drops the stroke: every point goes back.

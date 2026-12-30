@@ -14,7 +14,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 pub mod onion;
+mod run;
 pub use onion::{OnionSkin, PoseCache};
+use run::Shelves;
+pub use run::{Kept, LeftOut, Run, RunStroke, Untried};
 
 /// What is selected, in pick order. The first entry is the lead.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -268,8 +271,8 @@ pub enum Command {
     },
     /// Lands a finished stroke (`ovrig_edit_sculpt`). Where something else
     /// has changed a point since the stroke began, what the stroke added
-    /// goes on what is there.
-    Sculpt(SculptStroke),
+    /// goes on what is there. A mesh in a hand may still have it.
+    Sculpt(Arc<SculptStroke>),
     /// Edits a mesh's blend shapes and the poses that drive them
     /// (`ovrig_edit_shape`).
     Shape(ShapeEdit),
@@ -369,6 +372,17 @@ pub enum Step {
     /// Applies its transaction.
     #[default]
     Edit,
+    /// Applies the strokes that are its transaction as one change, and keeps
+    /// an undo step for each.
+    Run {
+        /// The steps' labels.
+        labels: Vec<String>,
+        /// Their numbers in the history, which has them already; none when it
+        /// is to have them once they are there.
+        numbers: Vec<u64>,
+        /// How many of them, the last ones, are taken back already.
+        undone: usize,
+    },
     /// Takes back the newest step.
     Undo,
     /// Puts back the step last taken back.
@@ -431,6 +445,11 @@ pub struct UndoHistory {
     /// How many were ever recorded: the last one's number.
     recorded: u64,
     changes: u64,
+    /// What the strokes noted took the place of. The stage has it still until
+    /// one of them is there.
+    shelves: Shelves<(u64, String)>,
+    /// The next stroke noted is the first of another run.
+    parted: bool,
 }
 
 impl UndoHistory {
@@ -439,6 +458,51 @@ impl UndoHistory {
         self.recorded += 1;
         self.done.push((self.recorded, label.into()));
         self.undone.clear();
+        self.shelves = Shelves::default();
+        self.changes += 1;
+    }
+
+    /// As [`UndoHistory::record`], of a stroke in a hand: nothing that is
+    /// read from the stage is another for it. Returns its number.
+    pub(crate) fn note(&mut self, label: String) -> u64 {
+        self.recorded += 1;
+        self.done.push((self.recorded, label));
+        let undone = std::mem::take(&mut self.undone);
+        let first = std::mem::take(&mut self.parted);
+        self.shelves.put(self.recorded, undone, first);
+        self.recorded
+    }
+
+    /// The strokes noted are on their way to the stage, those taken back for
+    /// it to put back. It never hears of these.
+    pub(crate) fn part(&mut self, dropped: &[u64]) {
+        self.shelves.drop_these(dropped);
+        self.parted = true;
+    }
+
+    /// The stage has these, and nothing to put back from before them.
+    pub(crate) fn landed(&mut self, numbers: &[u64]) {
+        self.shelves.landed(numbers);
+        self.changes += 1;
+    }
+
+    /// Moves one step back, of a stroke in a hand.
+    pub(crate) fn back(&mut self) {
+        self.undone.extend(self.done.pop());
+    }
+
+    /// Moves one step forward, of a stroke in a hand.
+    pub(crate) fn forth(&mut self) {
+        self.done.extend(self.undone.pop());
+    }
+
+    /// Drops steps that never came to be.
+    pub(crate) fn withdraw(&mut self, numbers: &[u64]) {
+        let stays = |(n, _): &(u64, String)| !numbers.contains(n);
+        self.done.retain(stays);
+        self.undone.retain(stays);
+        self.shelves.drop_these(numbers);
+        self.shelves.take_back(&self.done, &mut self.undone);
         self.changes += 1;
     }
 
@@ -491,10 +555,12 @@ impl UndoHistory {
         self.changes
     }
 
-    /// The scene took its last step back for good; returns its label.
-    pub fn forget(&mut self) -> Option<String> {
+    /// The scene took its last step back for good, which is the last but for
+    /// those with these numbers; returns its label.
+    pub(crate) fn forget(&mut self, but: &[u64]) -> Option<String> {
         self.changes += 1;
-        self.done.pop().map(|(_, label)| label)
+        let at = self.done.iter().rposition(|(n, _)| !but.contains(n))?;
+        Some(self.done.remove(at).1)
     }
 
     /// The scene changed by no step of this history: another participant
@@ -508,6 +574,7 @@ impl UndoHistory {
     pub fn clear(&mut self) {
         self.done.clear();
         self.undone.clear();
+        self.shelves = Shelves::default();
         self.changes += 1;
     }
 }
@@ -1022,6 +1089,8 @@ pub struct Session {
     /// Whether the renderer can draw them without: the menu offers the
     /// switch then.
     pub materials_offered: bool,
+    /// The renderer draws the onion skin's ghosts.
+    pub ghosts_offered: bool,
     /// The frame of the motion trail knot picked for editing. While it is
     /// not the playhead's, the gizmo sits on the control where it is at
     /// that frame and keys there; the playhead stays where it is.
@@ -1036,10 +1105,22 @@ pub struct Session {
     /// The drag now beginning started on a manipulator's handle
     /// (`Tool::grabs`), which comes before whatever is drawn under it.
     pub over_handle: bool,
+    /// The tap being handled came through a gizmo's handle: over nothing it
+    /// leaves the selection as it is.
+    pub through_handle: bool,
+    /// The control whose wire the pointer is within reach of, as of the last
+    /// hover: a press there takes it before whatever is under the wire, so
+    /// that is what lights up there, and not the skin beneath.
+    pub over_wire: Option<PathId>,
     /// Poses at other frames, for the ghosts and the trails.
     pub poses: PoseCache,
     /// Commits waiting for the scene to take them.
     pub outbox: Vec<Commit>,
+    /// The strokes in a tool's hand ([`Session::stroke`]).
+    run: Option<Run>,
+    /// Strokes the stage would not take, for the user to say what becomes of
+    /// them.
+    pub kept: Vec<Kept>,
     asked: Asked,
     /// The switches asked for that the stage does not have yet.
     switches: Vec<Switch>,
@@ -1146,13 +1227,18 @@ impl Session {
             onion: OnionSkin::default(),
             materials: true,
             materials_offered: false,
+            ghosts_offered: true,
             edit_frame: None,
             holds: Holds::default(),
             modifiers: ovrig_types::Modifiers::default(),
             menu_at: None,
             over_handle: false,
+            through_handle: false,
+            over_wire: None,
             poses: PoseCache::default(),
             outbox: Vec::new(),
+            run: None,
+            kept: Vec::new(),
             switches: Vec::new(),
             landing: false,
             underway: Vec::new(),
@@ -1187,8 +1273,9 @@ impl Session {
 
     /// Leaves a transaction for the scene to take when the interaction is
     /// over; `release` drops the preview overrides as it does. Its undo
-    /// step is recorded once it has landed.
+    /// step is recorded once it has landed. Strokes in a hand go first.
     pub fn commit(&mut self, transaction: Transaction, release: bool) {
+        self.write_run();
         self.asked.edits += 1;
         self.outbox.push(Commit {
             step: Step::Edit,
@@ -1200,13 +1287,21 @@ impl Session {
 
     /// Asks for the newest step to be taken back, after the commits already
     /// waiting. The scene does it away from the thread that draws, as it
-    /// takes a commit.
+    /// takes a commit. A stroke in a hand is taken back there.
     pub fn undo(&mut self) {
+        if self.undo_stroke() {
+            return;
+        }
+        self.write_run();
         self.ask(Step::Undo, "Undo");
     }
 
     /// Asks for the step last taken back to be put back.
     pub fn redo(&mut self) {
+        if self.run.is_some() {
+            // Whatever the stage had to put back went with the first stroke.
+            return self.redo_stroke();
+        }
         self.ask(Step::Redo, "Redo");
     }
 
@@ -1214,6 +1309,10 @@ impl Session {
     /// from the thread that draws; until it has, [`Session::switches`] says
     /// what was asked, for a panel to show at once.
     pub fn switch(&mut self, label: &str, switch: Switch) {
+        // Finding a pose changes nothing.
+        if !matches!(switch, Switch::FindPose(_)) {
+            self.write_run();
+        }
         self.switches.push(switch.clone());
         self.ask(Step::Switch(switch), label);
     }
@@ -1262,9 +1361,10 @@ impl Session {
     }
 
     /// Whether anything done here has yet to reach the stage: an edit, an
-    /// undo or a redo that waits, or is away with the scene.
+    /// undo or a redo that waits, or is away with the scene, and strokes in
+    /// a hand or refused.
     pub fn holds_work(&self) -> bool {
-        !self.outbox.is_empty() || !self.underway.is_empty()
+        !self.outbox.is_empty() || !self.underway.is_empty() || self.unwritten() > 0
     }
 
     /// Sends what is done here and not yet written on its way to the stage,
@@ -1272,6 +1372,7 @@ impl Session {
     /// ask again until none is. What the stage would not have stays, and
     /// [`Session::holds_work`] goes on saying so.
     pub fn write_work(&mut self) -> bool {
+        self.write_run();
         self.unsettled()
     }
 
@@ -1313,6 +1414,15 @@ impl Session {
                     undone.clear();
                     continue;
                 }
+                Step::Run {
+                    labels, numbers, ..
+                } => {
+                    if numbers.is_empty() {
+                        done.extend(labels.iter().map(String::as_str));
+                        undone.clear();
+                    }
+                    continue;
+                }
                 Step::Switch(_) => continue,
             };
             last = Some((step, label));
@@ -1332,7 +1442,7 @@ impl Session {
     /// The scene would not take a step.
     pub fn turned_down(&mut self, step: &Step, label: &str, why: &str) {
         self.over(step);
-        if *step == Step::Edit {
+        if matches!(step, Step::Edit | Step::Run { .. }) {
             self.refused = Some((label.into(), why.into()));
         }
     }
@@ -1345,6 +1455,14 @@ impl Session {
             // No step of the history, but views of the stage are stale.
             Step::Switch(_) => self.history.touch(),
             Step::Edit => self.history.record(label),
+            Step::Run {
+                labels, numbers, ..
+            } if numbers.is_empty() => {
+                for label in labels {
+                    self.history.record(label);
+                }
+            }
+            Step::Run { numbers, .. } => self.history.landed(&numbers),
             Step::Undo => {
                 self.history.undo();
             }

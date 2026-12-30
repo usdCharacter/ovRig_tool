@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -21,6 +22,15 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#include <tlhelp32.h>
+// Words that windows.h takes.
+#undef near
+#undef far
+#endif
 
 // The Rust mirror in ovrig-sys asserts the same sizes.
 static_assert(sizeof(void *) != 8 || sizeof(ovrig_stack_opinion_t) == 168,
@@ -1037,7 +1047,26 @@ CheckLimbs(const char *layer)
     }
     const double target = toIk ? arm->ik_value : 1.0 - arm->ik_value;
     ovrig_edit_set_doubles(edit, arm->switch_attribute, time, &target, 1);
+    // The first value the edit layer gives these avars, the rig's own
+    // (the switch, the stretch) among them, is a pose: the rig is the one
+    // it was, and nothing that lists it is made again for it.
+    std::vector<ovrig_change_t> changes(1024);
+    uint32_t changed = 0;
+    ovrig_scene_poll_changes(scene, changes.data(), 1024, &changed);
+    const auto posesOnly = [&] {
+        changed = 0;
+        ovrig_scene_poll_changes(scene, changes.data(), 1024, &changed);
+        return changed > 0 && changed <= 1024 &&
+               std::all_of(changes.begin(), changes.begin() + changed,
+                           [](const ovrig_change_t &change) {
+                               return change.kind == OVRIG_CHANGE_VALUE;
+                           });
+    };
     Check(ovrig_edit_commit(edit) == OVRIG_OK, "the switch commits");
+    Check(posesOnly(), "a switch changes values and no rig");
+    Check(ovrig_scene_limbs(scene, nullptr, 0, &count) == OVRIG_OK &&
+              count == 4,
+          "the limbs are the four they were");
     double after[16];
     Check(ovrig_scene_acquire_pose(scene, &packet) == OVRIG_OK &&
               PacketMatrix(packet, arm->joints[2], after),
@@ -1051,6 +1080,49 @@ CheckLimbs(const char *layer)
                                           &n) == OVRIG_OK &&
               std::abs(now - (1.0 - target)) < std::abs(now - target),
           "undo hands the limb back");
+    Check(posesOnly(), "its undo changes values and no rig");
+    Check(ovrig_scene_redo(scene) == OVRIG_OK && posesOnly(),
+          "nor does its redo");
+    // Taking the layer's say on them away again leaves the avars the rig
+    // came with.
+    Check(ovrig_scene_begin_edit(scene, Str("Clear L_Arm"), &edit) == OVRIG_OK,
+          "a clearing edit begins");
+    for (const ovrig_path_id_t avar :
+         {arm->switch_attribute, arm->fk_channels[5], arm->ik_channels[9]}) {
+        Check(ovrig_edit_clear(edit, avar) == OVRIG_OK, "an avar clears");
+    }
+    Check(ovrig_edit_commit(edit) == OVRIG_OK && posesOnly(),
+          "clearing the avars changes values and no rig");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK && posesOnly(),
+          "nor does putting them back");
+    Check(ovrig_scene_limbs(scene, nullptr, 0, &count) == OVRIG_OK &&
+              count == 4,
+          "and the limbs are still the four");
+    // A panel asks for the movers in every frame: once the list is built an
+    // edit of values, which leaves a pose to be made, makes nobody who
+    // only wants the list wait for it.
+    ovrig_path_id_t root = OVRIG_INVALID_PATH_ID;
+    uint32_t movers = 0, again = 0;
+    uint64_t evalsBefore = 0, evals = 0;
+    ovrig_mover_info_t info;
+    Check(ovrig_scene_rig_root(scene, 0, &root) == OVRIG_OK &&
+              ovrig_scene_mover_count(scene, root, &movers) == OVRIG_OK &&
+              movers > 0,
+          "the biped has movers");
+    Check(ovrig_scene_redo(scene) == OVRIG_OK && posesOnly() &&
+              ovrig_scene_evaluations(scene, &evalsBefore) == OVRIG_OK,
+          "values are edited again");
+    Check(ovrig_scene_mover_count(scene, root, &again) == OVRIG_OK &&
+              again == movers &&
+              ovrig_scene_mover_info(scene, root, 0, &info) == OVRIG_OK &&
+              ovrig_scene_evaluations(scene, &evals) == OVRIG_OK &&
+              evals == evalsBefore,
+          "the list of movers is read without an evaluation");
+    Check(ovrig_scene_acquire_pose(scene, &packet) == OVRIG_OK &&
+              ovrig_scene_evaluations(scene, &evals) == OVRIG_OK &&
+              evals > evalsBefore,
+          "which the pose then asks for");
+    ovrig_scene_release_pose(scene, &packet);
     ovrig_scene_close(scene);
 }
 
@@ -6339,6 +6411,116 @@ CheckTouchOfACache(const char *directory)
     }
 }
 
+#ifdef _WIN32
+// This process's threads that yield to the others, as the ones that warm
+// frames do.
+std::vector<DWORD>
+YieldingThreads()
+{
+    std::vector<DWORD> found;
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    THREADENTRY32 entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL more = Thread32First(all, &entry); more;
+         more = Thread32Next(all, &entry)) {
+        if (entry.th32OwnerProcessID != GetCurrentProcessId()) {
+            continue;
+        }
+        if (const HANDLE thread = OpenThread(THREAD_QUERY_INFORMATION, FALSE,
+                                             entry.th32ThreadID)) {
+            if (GetThreadPriority(thread) == THREAD_PRIORITY_BELOW_NORMAL) {
+                found.push_back(entry.th32ThreadID);
+            }
+            CloseHandle(thread);
+        }
+    }
+    CloseHandle(all);
+    return found;
+}
+
+// Closing a scene waits for the threads that warmed its frames. On a busy
+// machine they get no turn for seconds: here they are held still. An edit and
+// an undo of another scene are not to wait for that.
+void
+CheckCloseLeavesOthersAlone(const char *path)
+{
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    desc.load_payloads = true;
+    desc.root_layer = Str(path);
+    ovrig_scene_t *stays = nullptr, *goes = nullptr;
+    if (ovrig_scene_open(&desc, &stays) != OVRIG_OK || !stays) {
+        Check(false, "a scene opens to stay");
+        return;
+    }
+    // Their threads say how they yield once they run.
+    const auto settled = [](size_t atLeast) {
+        std::vector<DWORD> now;
+        for (int i = 0; i < 500; ++i) {
+            const size_t before = now.size();
+            now = YieldingThreads();
+            if (now.size() >= atLeast && now.size() == before) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return now;
+    };
+    const std::vector<DWORD> had = settled(1);
+    if (ovrig_scene_open(&desc, &goes) != OVRIG_OK || !goes) {
+        Check(false, "and one to go");
+        ovrig_scene_close(stays);
+        return;
+    }
+    std::vector<HANDLE> still;
+    for (const DWORD id : settled(2 * had.size())) {
+        if (std::find(had.begin(), had.end(), id) != had.end()) {
+            continue;
+        }
+        // Nothing is asked of them, so they nap and hold nothing.
+        const HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME, FALSE, id);
+        if (thread && SuspendThread(thread) != DWORD(-1)) {
+            still.push_back(thread);
+        }
+    }
+    Check(!still.empty(), "the threads that warm its frames are held still");
+
+    std::atomic<bool> closed{false}, landed{false}, undone{false};
+    std::thread closing([&] {
+        ovrig_scene_close(goes);
+        closed = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    std::thread editing([&] {
+        const ovrig_path_id_t ty =
+            Id(stays, "/Shot/HeroArm/Rig/Controls/HandIK.avars:ty");
+        ovrig_edit_t *edit = nullptr;
+        const double raised = 2.5;
+        landed = ovrig_scene_begin_edit(stays, Str("Raise"), &edit) ==
+                     OVRIG_OK &&
+                 ovrig_edit_set_doubles(edit, ty, 3.0, &raised, 1) ==
+                     OVRIG_OK &&
+                 ovrig_edit_commit(edit) == OVRIG_OK;
+        undone = ovrig_scene_undo(stays) == OVRIG_OK;
+    });
+    for (int i = 0; i < 1000 && !undone; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    const bool waits = !closed, there = landed && undone;
+    for (const HANDLE thread : still) {
+        ResumeThread(thread);
+        CloseHandle(thread);
+    }
+    editing.join();
+    closing.join();
+    Check(waits, "a scene that closes waits for them");
+    Check(there, "an edit and an undo of another scene do not");
+    Check(landed && undone && closed, "and all of it is done in the end");
+    ovrig_scene_close(stays);
+}
+#endif
+
 int
 main(int argc, char **argv)
 {
@@ -6743,6 +6925,9 @@ main(int argc, char **argv)
     }
     if (argc >= 10) {
         CheckWarming(argv[9]);
+#ifdef _WIN32
+        CheckCloseLeavesOthersAlone(argv[9]);
+#endif
     }
     if (argc >= 11) {
         CheckFiles(argv[10]);

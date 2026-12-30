@@ -3,7 +3,7 @@
 //! the tools to be tested without the kernels. The brushes themselves are
 //! usdRig's.
 
-use crate::sculpt::Sculpt;
+use crate::sculpt::{Sculpt, Trial};
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
     Brush, BrushDistance, BrushKind, BrushSample, Error, MeshHit, MeshTopology, PathId, Result,
@@ -12,6 +12,7 @@ use ovrig_types::{
 };
 use std::any::Any;
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 /// Shapes that are on less than this together cannot be sculpted.
@@ -164,10 +165,15 @@ pub(crate) struct NullSculpt {
     /// And the offsets each has.
     pub(crate) own: Vec<HashMap<u32, [f32; 3]>>,
     pub(crate) base: Vec<f32>,
+    /// A stroke on several went into them and has not landed: what each has
+    /// is not known.
+    own_stale: bool,
     pub(crate) pose: (f64, Vec<(PathId, Vec<f64>)>),
     pub(crate) ready: bool,
     /// How long preparing it takes.
     pub(crate) slow: std::time::Duration,
+    /// The scene takes no stroke while this is set.
+    pub(crate) refuses: Option<Arc<AtomicBool>>,
     stroke: Option<Stroke>,
     held: Vec<(u32, [f32; 3])>,
     /// The points, while shapes are shown scaled.
@@ -199,9 +205,11 @@ impl NullSculpt {
             parts: None,
             own: Vec::new(),
             base: Vec::new(),
+            own_stale: false,
             pose: Default::default(),
             ready: false,
             slow: Default::default(),
+            refuses: None,
             stroke: None,
             held: Vec::new(),
             unscaled: None,
@@ -688,6 +696,10 @@ impl Sculpt for NullSculpt {
         if !self.ready || self.stroking() || !mine || brush.radius <= 0.0 {
             return Err(refused("the null scene has no such stroke"));
         }
+        if brush.kind == BrushKind::EraseDelta && self.own_stale {
+            let why = "the last stroke has yet to land";
+            return Err(Error::new(Status::Pending, why));
+        }
         if let Some(axis) = brush.mirror {
             let theirs = self.mirrored(axis)?.influences;
             if let Some(skin) = &mut self.skin {
@@ -816,6 +828,8 @@ impl Sculpt for NullSculpt {
                 }
                 done.own.push(own);
             }
+        } else if self.own.len() > 1 && !done.points.is_empty() {
+            self.own_stale = true;
         }
         self.out.0.clone_from(&done.points);
         Ok((done, self.answer()))
@@ -859,6 +873,16 @@ impl Sculpt for NullSculpt {
     fn keep(&mut self) -> Result<()> {
         self.held.clear();
         Ok(())
+    }
+
+    fn trial(&self, _stroke: &SculptStroke, _n: usize) -> Option<Trial> {
+        let refuses = self.refuses.clone()?;
+        Some(Box::new(move || {
+            match refuses.load(std::sync::atomic::Ordering::Relaxed) {
+                true => Err(Error::new(Status::Unavailable, "the layer is locked")),
+                false => Ok(()),
+            }
+        }))
     }
 
     fn as_any(&mut self) -> &mut dyn Any {

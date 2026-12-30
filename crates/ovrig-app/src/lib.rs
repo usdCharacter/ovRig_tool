@@ -28,6 +28,7 @@ pub use panels::{PanelInput, PanelWindow, Pulled};
 #[cfg(feature = "window")]
 mod chrome;
 pub mod drawn;
+mod fields;
 pub mod hand;
 pub mod icon;
 #[cfg(feature = "window")]
@@ -211,35 +212,14 @@ struct Arrival {
 /// their place. The last `gone` steps before the ones that `landed` were
 /// taken back, and of those the scene has the ones it did not refuse.
 fn forget_undos(waits: &mut Vec<ovrig_core::Commit>, gone: u32, landed: &[Landed]) {
-    // The newest steps there would be, each with whether it is there.
-    let mut steps = vec![false; gone as usize];
+    let mut stack = ovrig_scene::Stack::new(gone as usize);
     for one in landed {
-        match one.step {
-            Step::Edit | Step::Redo => steps.push(one.result.is_ok()),
-            Step::Undo => {
-                steps.pop();
-            }
-            Step::Switch(_) => {}
-        }
+        stack.step(&one.step, one.result.is_ok(), &one.left);
     }
-    let mut undone = Vec::new();
-    waits.retain(|commit| match commit.step {
-        Step::Edit => {
-            undone.clear();
-            steps.push(true);
-            true
-        }
-        Step::Undo => {
-            let there = steps.pop().unwrap_or(true);
-            undone.push(there);
-            there
-        }
-        Step::Redo => {
-            let there = undone.pop().unwrap_or(true);
-            steps.push(there);
-            there
-        }
-        Step::Switch(_) => true,
+    waits.retain(|commit| {
+        let there = stack.there(&commit.step);
+        stack.step(&commit.step, there, &[]);
+        there
     });
 }
 
@@ -442,11 +422,21 @@ pub struct App {
     /// The commit thread, while the scene is with it.
     flight: Option<Flying>,
     held: Vec<Held>,
+    /// What was held when a panel came up that everything waits behind: it is
+    /// for what lies under that, and played once that is gone.
+    aside: Vec<Held>,
+    /// Such a panel is on show, and what is held is for it.
+    behind: bool,
     /// The user has asked to close twice, and a hand still down is not waited
     /// for.
     insisted: bool,
     /// The tool with a stroke it began without the scene, and what draws it.
     going: Option<(&'static str, ovrig_types::PointerDevice)>,
+    /// What a hand does on a text field.
+    fields: fields::FieldHands,
+    /// Text is copied to the system's clipboard and pasted from it. Off, it
+    /// stays in the app: a script leaves what the user has copied alone.
+    pub system_clipboard: bool,
     /// What drags on the timeline.
     scrubs: Option<ovrig_types::PointerDevice>,
     /// The contacts that are down and a tool's own, and whose.
@@ -485,6 +475,10 @@ pub struct App {
     pub timeline: Timeline,
     // What the key lane shows of the selection.
     key_lane: ovrig_tools::key_shift::LaneKeys,
+    /// A handle was just given back for a tap on what lies beneath it.
+    through: bool,
+    /// The contact that is on one of the timeline's buttons.
+    transport: Option<(ovrig_types::PointerDevice, u32)>,
     /// How far the keys a drag on the timeline has in hand are shown gone.
     key_preview: Option<f64>,
     /// What was selected, and the scene's count of writes, when its shapes
@@ -570,6 +564,26 @@ fn on_a_question(chord: &KeyChord) -> Option<&'static str> {
         ("left", _) | ("tab", true) => Some("answer.previous"),
         _ => None,
     }
+}
+
+/// The end of a drag held without one: the rest of it went elsewhere.
+fn unended(held: &[Held]) -> Option<Held> {
+    let mut going = None;
+    for held in held {
+        match held {
+            Held::Gesture(Gesture::DragBegin { device, point, .. }) => {
+                going = Some((*device, *point));
+            }
+            Held::Gesture(Gesture::Drag { device, point }) => {
+                going = going.map(|_| (*device, *point));
+            }
+            Held::Gesture(Gesture::DragEnd { .. } | Gesture::DragLost { .. } | Gesture::Cancel) => {
+                going = None
+            }
+            _ => {}
+        }
+    }
+    going.map(|(device, point)| Held::Gesture(Gesture::DragEnd { device, point }))
 }
 
 /// What of the input made while a stage loaded is for that stage: all but
@@ -668,6 +682,7 @@ impl App {
         let mut host = Host::new(scene.as_ref())?;
         host.switch(&mut session, &options.workspace)?;
         session.materials_offered = renderer.takes_solids();
+        session.ghosts_offered = renderer.draws_ghosts();
         let timeline = Timeline::new(timeline_rect(width, height));
         let mut viewport = Viewport::new(renderer, width, view_height);
         viewport.frame_first_pose = !layer.is_empty();
@@ -676,10 +691,14 @@ impl App {
             scene,
             flight: None,
             held: Vec::new(),
+            aside: Vec::new(),
+            behind: false,
             insisted: false,
             going: None,
             scrubs: None,
             claimed: Vec::new(),
+            transport: None,
+            through: false,
             authored: 0,
             authored_away: 0,
             authored_before: 0,
@@ -723,6 +742,8 @@ impl App {
             touches: hand::Touches::default(),
             panels: Default::default(),
             dock_hint: None,
+            fields: fields::FieldHands::default(),
+            system_clipboard: false,
             grip: None,
         })
     }
@@ -829,17 +850,15 @@ impl App {
     /// Whether to have the rigs prepared for the workers that warm frames.
     /// The scene is away for that as long as for an edit, so it is left until
     /// the hand has been still a while and has no brush, whose every stroke
-    /// makes it due again. Copying a character's program takes seconds, so
-    /// one that long is not copied while it plays, which would stand still
-    /// for that and evaluates its frames here instead; nor where rigs are
-    /// worked on, where each edit makes another program and the next press
-    /// would wait.
+    /// makes it due again. Copying a character's program takes a third of a
+    /// second after each edit and more the first time, and the next press
+    /// would wait for it: one that would be felt is not copied, and its
+    /// frames are evaluated here as they are shown.
     fn warms(&self) -> bool {
         self.scene.warm_due()
             && !self.recognizer.pressed()
             && self.is_still()
-            && (!self.session.playing && !self.session.workspace.starts_with("rig.")
-                || self.scene.warm_cost() < WARM_UNFELT_MS)
+            && self.scene.warm_cost() < WARM_UNFELT_MS
             && self.host.brushes(&self.session).is_none()
     }
 
@@ -938,6 +957,16 @@ impl App {
             return Ok(());
         }
         let mut commits = std::mem::take(&mut self.session.outbox);
+        // Strokes go behind an edit once its rig has compiled, or they would
+        // be taken back with it if that fails.
+        let edit = commits.iter().position(|c| c.step == Step::Edit);
+        let runs = commits
+            .iter()
+            .enumerate()
+            .skip(edit.unwrap_or(commits.len()));
+        if let Some((at, _)) = { runs }.find(|(_, c)| matches!(c.step, Step::Run { .. })) {
+            self.session.outbox = commits.split_off(at);
+        }
         let leaves = commits.iter();
         let leaves = leaves.map(|c| (c.step.clone(), c.transaction.label.clone()));
         self.session.underway = leaves.collect();
@@ -970,7 +999,11 @@ impl App {
     /// thread: the text can be megabytes and an edit recomposes the stage.
     /// The scene goes with the request as it does with a commit.
     fn launch_text(&mut self, memo: Option<Memo>) -> Result<()> {
-        if self.away() || !self.session.outbox.is_empty() {
+        if self.away() || self.session.text_request.is_none() {
+            return Ok(());
+        }
+        // It is to read and to edit what the hand has made too.
+        if self.session.write_run() || !self.session.outbox.is_empty() {
             return Ok(());
         }
         let Some(request) = self.session.text_request.take() else {
@@ -1013,6 +1046,8 @@ impl App {
     /// into the scene, and views that go by the history read again.
     fn pump_live(&mut self) {
         if self.scene.pump_live() > 0 {
+            // What a hand holds is from before what somebody else did.
+            self.session.write_run();
             self.session.history.touch();
         }
     }
@@ -1025,7 +1060,37 @@ impl App {
 
     /// Whether input waits behind other input that does, or for the scene.
     fn queues(&self) -> bool {
-        self.waits() || self.held.iter().any(Held::first)
+        self.waits() || self.queued()
+    }
+
+    /// Whether there is input that what is done now has to wait behind.
+    fn queued(&self) -> bool {
+        self.held.iter().any(Held::first)
+            || !self.aside.is_empty() && !self.host.modal(&self.session)
+    }
+
+    /// Whether anything done by hand waits, wherever that is: an edit nobody
+    /// has seen to yet.
+    fn holds_input(&self) -> bool {
+        self.held.iter().any(Held::first) || !self.aside.is_empty()
+    }
+
+    /// Called once the tools are drawn: puts what is held aside when a panel
+    /// came up over it, and back when that is gone. A panel takes what is in
+    /// its place until a frame was drawn without it.
+    fn see_behind(&mut self) {
+        let modal = self.host.modal(&self.session);
+        if modal && !self.behind && self.held.iter().any(Held::first) {
+            if self.recognizer.pressed() {
+                return; // what the hand goes on with belongs to it
+            }
+            self.aside.append(&mut self.held);
+            self.aside.extend(unended(&self.aside));
+        } else if !modal && !self.behind && !self.aside.is_empty() {
+            self.aside.append(&mut self.held);
+            std::mem::swap(&mut self.aside, &mut self.held);
+        }
+        self.behind = modal;
     }
 
     /// Whether input waits for the scene. While a rig is compiled it does
@@ -1059,6 +1124,10 @@ impl App {
         if self.waits() || self.asks_to_close() || std::mem::take(&mut self.swapped) {
             return;
         }
+        // Nor is it for a panel that has come up since.
+        if self.host.modal(&self.session) && !self.behind {
+            return;
+        }
         for held in std::mem::take(&mut self.held) {
             if self.queues() {
                 self.held.push(held);
@@ -1085,9 +1154,29 @@ impl App {
         if self.busy() || self.opening.is_some() {
             return Ok(());
         }
+        if self.session.stage.next().is_some()
+            && (self.session.write_run() || !self.session.outbox.is_empty())
+        {
+            // The strokes in a hand go to the stage first.
+            return Ok(());
+        }
         let Some((ask, request)) = self.session.stage.take() else {
             return Ok(());
         };
+        let whole = !matches!(
+            request,
+            StageRequest::Open { .. } | StageRequest::Adopt { .. }
+        );
+        let run = self.session.kept.iter().find(|kept| !kept.alone);
+        if let Some(kept) = run.filter(|_| whole) {
+            // What is to have everything would be without them.
+            let why = format!(
+                "strokes on {} could not be written: {}",
+                kept.name, kept.why
+            );
+            self.session.stage.answer(ask, Err(why));
+            return Ok(());
+        }
         if let StageRequest::Open { layer, agreed } = request {
             if self.forsakes(agreed) {
                 self.session.stage.answer(ask, Err(EDITED.into()));
@@ -1167,16 +1256,17 @@ impl App {
     pub fn may_be_unsaved(&self) -> bool {
         self.session.closing.unsaved
             || self.session.holds_work()
-            || self.held.iter().any(Held::first)
+            || self.holds_input()
             || self.closing()
     }
 
     /// Tells the question what only the app knows.
     fn see_closing(&mut self) {
         let hand = self.recognizer.pressed() && !self.viewport.steering() || self.in_hand();
+        let held = self.holds_input();
         let closing = &mut self.session.closing;
         self.insisted &= closing.leave != Leave::Not;
-        closing.held = self.held.iter().any(Held::first);
+        closing.held = held;
         // Once the question is on show, a hand down is answering it.
         let before = matches!(closing.leave, Leave::Not | Leave::Asked | Leave::Saving);
         closing.hand = hand && before && !self.insisted;
@@ -1199,8 +1289,12 @@ impl App {
     }
 
     /// Whether the stage on show has unsaved edits that were made after the
-    /// user had let go of those there were.
+    /// user had let go of those there were. A stroke in a hand is one: those
+    /// from before are written by then.
     fn forsakes(&mut self, agreed: u64) -> bool {
+        if self.session.run().is_some() {
+            return true;
+        }
         self.scene.authored() != agreed && self.scene.file_layers().iter().any(|l| l.dirty)
     }
 
@@ -1396,6 +1490,7 @@ impl App {
         host.switch(&mut session, self.session.workspace)?;
         session.materials = self.session.materials;
         session.materials_offered = self.session.materials_offered;
+        session.ghosts_offered = self.session.ghosts_offered;
         // The File panel is one of the old host's until the tool moves.
         let modal = self.host.modal(&self.session);
         host.keep_tool(&mut self.host, "file");
@@ -1406,7 +1501,9 @@ impl App {
         if let Some(ask) = asked {
             session.stage.answer(ask, Ok(()));
         }
-        let held = std::mem::take(&mut self.held);
+        let mut held = std::mem::take(&mut self.aside);
+        held.append(&mut self.held);
+        self.behind = false;
         // One that everything waits behind claims the view whole: the panel
         // itself is where its X is.
         let panels = self.host.closers().iter().map(|x| x.panel);
@@ -1491,7 +1588,7 @@ impl App {
         if let Some(back) = errand.taken_back {
             // In the order they were made, so the first is told of last.
             for _ in 0..back.steps {
-                let label = self.session.history.forget().unwrap_or_default();
+                let label = self.session.forget_step().unwrap_or_default();
                 self.turn_down(&Step::Edit, &label, &back.why);
             }
         }
@@ -1503,11 +1600,17 @@ impl App {
             step,
             label,
             result,
+            left,
+            back,
         } in errand.landed
         {
             self.session.over(&step);
             match result {
                 Ok(()) => {
+                    for one in &left {
+                        self.turn_down(&step, &label, &one.why);
+                    }
+                    let step = self.session.left_out(step, &label, left);
                     self.session.stepped(step, label);
                     self.commits.landed += 1;
                 }
@@ -1515,7 +1618,13 @@ impl App {
                 Err(error)
                     if matches!(step, Step::Undo | Step::Redo)
                         && error.status == Status::NotFound => {}
-                Err(error) => self.turn_down(&step, &label, &error.to_string()),
+                Err(error) => {
+                    if let Some(transaction) = back {
+                        let why = notice_text(&error.to_string());
+                        self.session.run_refused(&step, transaction, &why);
+                    }
+                    self.turn_down(&step, &label, &error.to_string());
+                }
             }
         }
         self.catch_up(&flying.left);
@@ -1887,6 +1996,19 @@ impl App {
             )?;
             return Ok(true);
         }
+        // A field that is typed in has the keys that edit, and none of those
+        // reaches the scene.
+        if self.wants_text() {
+            if let Some(input) = TextInput::from_chord(chord) {
+                self.text(&input)?;
+                return Ok(true);
+            }
+        }
+        self.hotkey(chord)
+    }
+
+    /// Runs what a key is bound to.
+    fn hotkey(&mut self, chord: &KeyChord) -> Result<bool> {
         // A held key is in force at once, whatever else is going on.
         if let Some(ovrig_input::Action::Hold(hold)) = self.input_map.action_for_key(chord) {
             let hold = *hold;
@@ -1973,6 +2095,17 @@ impl App {
         if self.asks_to_close() {
             return Ok(true);
         }
+        // Escape puts the field's menu away before it leaves the field.
+        if *input == TextInput::Cancel && self.viewport.close_menu() {
+            return Ok(true);
+        }
+        if self.queues() && *input != TextInput::Paste {
+            self.wait_with(Held::Text(input.clone()));
+            return Ok(true);
+        }
+        let Some(input) = &self.with_clipboard(None, input) else {
+            return Ok(true);
+        };
         if self.queues() {
             self.wait_with(Held::Text(input.clone()));
             return Ok(true);
@@ -2108,11 +2241,24 @@ impl App {
     /// Where something on a tool's panel is, for a script to tap there
     /// ([`ovrig_tools::Tool::target`]).
     pub fn target(&mut self, tool: &str, what: &str) -> Option<ovrig_types::Vec2> {
+        if tool == "field" {
+            return self.field_target(None, what);
+        }
         if tool == "menu" {
             return self.viewport.menu_target(what);
         }
         if tool == "view" {
             return self.viewport.target(what);
+        }
+        if tool == "timeline" {
+            let named = |b: &ovrig_timeline::Transport| b.name() == what;
+            let button = ovrig_timeline::Transport::ALL.into_iter().find(named)?;
+            let rect = self.timeline.transport(button)?;
+            let middle = |a: f32, b: f32| (a + b) * 0.5;
+            return Some(ovrig_types::Vec2::new(
+                middle(rect.min.x, rect.max.x),
+                middle(rect.min.y, rect.max.y),
+            ));
         }
         let pane = self.viewport.view().rect;
         self.host.target(tool, pane, what)
@@ -2233,15 +2379,24 @@ impl App {
         Some(ovrig_types::math::translation(&world))
     }
 
-    /// Every mesh's points as the renderer was last given them, for a
-    /// script to check that a rig still deforms what is drawn.
+    /// Every mesh's points as the renderer was last given them, with those a
+    /// hand has ahead of the stage, for a script to check that a rig still
+    /// deforms what is drawn.
     pub fn shown_points(&self) -> Vec<(ovrig_types::PathId, Vec<f32>)> {
-        let mut meshes: Vec<_> = self
-            .viewport
-            .shown_points()
-            .iter()
-            .map(|(id, points)| (*id, points.to_vec()))
-            .collect();
+        let mut meshes = self.stage_points();
+        if let Some(live) = &self.session.live.points {
+            let shown = meshes.iter_mut().find(|(id, _)| *id == live.mesh);
+            if let Some((_, points)) = shown {
+                points.clone_from(&live.points);
+            }
+        }
+        meshes
+    }
+
+    /// The same as the stage has them, without what a hand has.
+    pub fn stage_points(&self) -> Vec<(ovrig_types::PathId, Vec<f32>)> {
+        let posed = self.viewport.shown_points().iter();
+        let mut meshes: Vec<_> = posed.map(|(id, p)| (*id, p.to_vec())).collect();
         meshes.sort_by_key(|(id, _)| id.0);
         meshes
     }
@@ -2398,8 +2553,14 @@ impl App {
         }
         self.touches.feed(sample);
         // The X on a panel takes the pointer before anything else, then a
-        // docked panel's grip.
-        if self.closer_pointer(sample)? || !asks && self.grip_pointer(sample) {
+        // docked panel's grip, then a text field.
+        if self.closer_pointer(sample)?
+            || !asks && self.grip_pointer(sample)
+            || !asks && self.transport_pointer(sample)?
+        {
+            return Ok(());
+        }
+        if !asks && self.field_pointer(None, sample)? {
             return Ok(());
         }
         if asks {
@@ -2418,15 +2579,18 @@ impl App {
                 self.hurry();
             }
         }
-        let claims = sample.phase == PointerPhase::Down && self.claim(sample);
+        let typed = sample.phase == PointerPhase::Down && self.field_takes(sample);
+        let claims = sample.phase == PointerPhase::Down && !typed && self.claim(sample);
         if sample.phase == PointerPhase::Down {
             let takes_back = self.host.takes_back(&self.session);
             self.recognizer.takes_back(takes_back);
         }
         let gestures = if claims {
             self.recognizer.claim(sample)
-        } else if self.draws(sample) {
+        } else if !typed && self.draws(sample) {
             self.recognizer.draw(sample)
+        } else if !typed && self.grips(sample) {
+            self.recognizer.grip(sample)
         } else {
             self.recognizer.feed(sample)
         };
@@ -2465,6 +2629,74 @@ impl App {
             && !self.viewport.menu_open()
             && !self.viewport.steering();
         Ok(begins && self.host.press_closer(&self.session, at, contact))
+    }
+
+    /// A pointer sample for a button of the timeline's: a press lights it,
+    /// also while the scene is away, and let go on it its command runs, as a
+    /// key for it would. Returns whether a button took the sample.
+    fn transport_pointer(&mut self, sample: &PointerSample) -> Result<bool> {
+        let contact = (sample.device, sample.contact);
+        if self.transport == Some(contact) {
+            match sample.phase {
+                PointerPhase::Up | PointerPhase::Cancel => {
+                    self.transport = None;
+                    self.timeline.carry_transport(sample.position);
+                    let button = self.timeline.release_transport();
+                    if let (Some(button), PointerPhase::Up) = (button, sample.phase) {
+                        self.command(button.command())?;
+                    }
+                }
+                _ => self.timeline.carry_transport(sample.position),
+            }
+            return Ok(true);
+        }
+        let begins = sample.phase == PointerPhase::Down
+            && self.transport.is_none()
+            && !sample.buttons.secondary
+            && !sample.buttons.tertiary
+            && !self.viewport.menu_open()
+            && !self.viewport.steering()
+            && !self.host.modal(&self.session);
+        let at = sample.position;
+        if !begins || !self.timeline.press_transport(at, &mut self.session) {
+            return Ok(false);
+        }
+        // An editor with the keyboard lets go of it, as for any press off it.
+        let pane = self.viewport.view().rect;
+        self.host.blur(&self.session, pane, at);
+        self.transport = Some(contact);
+        Ok(true)
+    }
+
+    /// Whether a mouse or a pen comes down on a tool's handle: its drag
+    /// begins with the press, as a brush's does, and the handle follows the
+    /// first move, not the one that has gone far enough to tell a drag from
+    /// a tap. A finger keeps that way to go: it lands less surely, and a tap
+    /// that misses the control beside a handle must not nudge the pose.
+    /// Let go at once where it was pressed, it was a tap on what lies beneath.
+    fn grips(&mut self, sample: &PointerSample) -> bool {
+        let begins = Gesture::DragBegin {
+            device: sample.device,
+            point: ovrig_input::StrokePoint::from_sample(sample),
+            modifiers: sample.modifiers,
+            buttons: sample.buttons,
+        };
+        sample.phase == PointerPhase::Down
+            && matches!(
+                sample.device,
+                ovrig_types::PointerDevice::Mouse | ovrig_types::PointerDevice::Pen
+            )
+            && !sample.buttons.secondary
+            && !sample.buttons.tertiary
+            && !sample.modifiers.alt
+            && !self.session.holds.pick
+            && self.viewport.leaves(&begins)
+            && self.host.grabs_at(
+                sample.position,
+                &mut self.session,
+                self.scene.as_mut(),
+                self.viewport.view(),
+            )
     }
 
     /// Whether a contact comes down with a brush in hand where that draws.
@@ -2552,6 +2784,9 @@ impl App {
     /// Holds input that needs the scene until it is back.
     fn wait_with(&mut self, input: Held) {
         self.hurry();
+        if !self.queued() {
+            self.behind = self.host.modal(&self.session);
+        }
         self.held.push(input);
     }
 
@@ -2559,7 +2794,7 @@ impl App {
     /// nothing done before it still waits.
     fn going_on(&mut self, gesture: &Gesture) -> Option<&'static str> {
         if self.replacing()
-            || self.held.iter().any(Held::first)
+            || self.queued()
             || self.session.reverting()
             || !self.viewport.leaves(gesture)
             || self.input_map.action_for_gesture(gesture).is_some()
@@ -2671,7 +2906,7 @@ impl App {
             return Ok(false);
         };
         if self.leaving()
-            || self.held.iter().any(Held::first)
+            || self.queued()
             || self.in_hand()
             || self.viewport.menu_open()
             || self.host.modal(&self.session)
@@ -2778,6 +3013,9 @@ impl App {
                 self.host.give("file", &gesture, session, scene, view)?;
                 continue;
             }
+            if self.field_gesture(None, &gesture)? {
+                continue;
+            }
             if self.away() {
                 self.route_away(gesture)?;
                 continue;
@@ -2787,7 +3025,12 @@ impl App {
                 self.route_away(gesture)?;
                 continue;
             }
+            // A handle let go at once comes with a tap on what lies beneath:
+            // with nothing there, what is selected stays in hand.
+            let through = std::mem::take(&mut self.through);
+            self.session.through_handle = through && matches!(gesture, Gesture::Tap { .. });
             if let Gesture::DragLost { device, .. } = gesture {
+                self.through = true;
                 if self.take_back(device)? {
                     continue;
                 }
@@ -2819,7 +3062,11 @@ impl App {
             }
             // A tap or a drag off a tool's focused editor takes the
             // keyboard from it, whoever the gesture then goes to.
+            let on_a_field = self.fields.menu && self.viewport.menu_open();
+            self.fields.menu = on_a_field;
             match &gesture {
+                // What is chosen from a field's menu is for that field.
+                _ if on_a_field => {}
                 Gesture::Tap { position, .. } => self.host.blur(&self.session, pane, *position),
                 Gesture::DragBegin { point, .. } => {
                     self.host.blur(&self.session, pane, point.position)
@@ -2852,6 +3099,17 @@ impl App {
             let mut events = self.viewport.handle(&gesture, &self.session, &menu)?;
             // From the brush's own wheel to the one it stood in for, at the
             // same place.
+            let mut edits = Vec::new();
+            events.retain(|e| match e {
+                ovrig_viewport::ViewportEvent::MenuChosen(id) if on_a_field => {
+                    edits.push(id.clone());
+                    false
+                }
+                _ => true,
+            });
+            for id in edits {
+                self.chosen_for_field(None, &id)?;
+            }
             let asks = |e: &ovrig_viewport::ViewportEvent| {
                 matches!(e, ovrig_viewport::ViewportEvent::MenuChosen(id)
                     if id == ovrig_tools::studio::RIG_MENU)
@@ -2873,7 +3131,7 @@ impl App {
                 self.viewport.view(),
             )?;
             for gesture in &declined {
-                self.viewport.decline(gesture)?;
+                self.viewport.decline(gesture, &self.session)?;
             }
             if self.viewport.menu_stale() {
                 let content = if self.viewport.menu_of_tool() {
@@ -3097,10 +3355,9 @@ impl App {
         // The text editor, an undo or a live participant can move the
         // stage's startTimeCode or endTimeCode; the timeline follows.
         self.session.set_range(self.scene.time_range().working());
-        let viewport = &self.viewport;
-        let held = self.recognizer.tick(now, |at| !viewport.claimed_at(at));
+        let held = self.held_still(now);
         self.route(held)?;
-        self.see_panels(now);
+        self.see_panels(now)?;
         self.session.advance(dt);
         self.timeline.observe(now, &self.session);
         // The scene leaves at the end of a frame that was drawn with what
@@ -3108,6 +3365,9 @@ impl App {
         // frame is what the next ones go by until it is back.
         // Nothing is begun, a save least of all, once the edits are let go of.
         let let_go = self.session.closing.leave > Leave::Saving;
+        if !let_go {
+            self.session.leave_run();
+        }
         let leaves = self.errands() && !self.in_hand() && !let_go;
         // The docked panels say where they are, and their grips, as they
         // draw.
@@ -3168,15 +3428,27 @@ impl App {
         }
     }
 
+    /// What contacts that are held still come to: a menu over the scene, or
+    /// that of a text field.
+    fn held_still(&mut self, now: f64) -> Vec<Gesture> {
+        let (host, timeline, session) = (&self.host, &self.timeline, &self.session);
+        let viewport = &self.viewport;
+        self.recognizer.tick(now, |at| {
+            let on = (at, ovrig_types::PointerDevice::Touch);
+            !viewport.claimed_at(at) && !timeline.rect.contains(at)
+                || fields::field_at(host, timeline, session, None, on).is_some()
+        })
+    }
+
     /// Draws a frame while the scene is away: the picture as it was, from
     /// where the camera now is, under the panels and handles drawn from what
     /// the scene last said.
     fn still(&mut self, now: f64) -> Result<()> {
         self.commits.held_frames += 1;
         self.show_early()?;
-        let viewport = &self.viewport;
-        let gestures = self.recognizer.tick(now, |at| !viewport.claimed_at(at));
+        let gestures = self.held_still(now);
         self.route(gestures)?;
+        self.see_closing();
         if !self.flight.as_ref().is_some_and(|f| f.recalls) {
             return self.viewport.hold();
         }
@@ -3201,6 +3473,7 @@ impl App {
 
     /// What the app itself draws over the tools.
     fn draw_over(&mut self, now: f64) {
+        self.see_behind();
         if let Some(text) = self.session.said.take() {
             self.say(&text);
         }
@@ -3232,6 +3505,8 @@ mod tests {
     use ovrig_types::{PointerDevice, PointerPhase};
 
     mod closing;
+    mod fields;
+    mod walk;
 
     #[test]
     fn the_strip_and_the_timeline_look_as_if_drawn_every_frame() {
@@ -3429,6 +3704,8 @@ mod tests {
             let landed: Vec<Landed> = landed
                 .iter()
                 .map(|(step, taken)| Landed {
+                    left: Vec::new(),
+                    back: None,
                     step: step.clone(),
                     label: String::new(),
                     result: match taken {
@@ -3686,7 +3963,7 @@ mod tests {
             app.scene = Box::new(scene);
             app
         };
-        let mut app = unprepared(2000.0);
+        let mut app = unprepared(WARM_UNFELT_MS / 2.0);
         // A press that has yet to become a drag, then a hand just gone.
         mouse(&mut app, PointerPhase::Down, (600.0, 200.0), false);
         app.frame(1.0, 1.0 / 60.0).unwrap();
@@ -3701,9 +3978,9 @@ mod tests {
         assert!(!app.scene.warm_due());
         app.frame(4.0, 1.0 / 60.0).unwrap();
         assert!(!app.busy(), "and once is enough");
-        // Playback would stand still for it, and rigs are edited: only one
-        // that takes no time is prepared there.
-        for (workspace, playing) in [("animate", true), ("rig.rig", false)] {
+        // A press or playback would wait for it: only one that takes no time
+        // is prepared, however long the hand is still.
+        for (workspace, playing) in [("animate", false), ("animate", true), ("rig.rig", false)] {
             for (cost, waits) in [(WARM_UNFELT_MS, true), (WARM_UNFELT_MS / 2.0, false)] {
                 let mut app = unprepared(cost);
                 app.session.workspace = workspace;
@@ -3932,7 +4209,7 @@ mod tests {
         let y = app.timeline.rect.min.y + 20.0;
         let x = app.timeline.rect.max.x;
         for (phase, t, px) in [
-            (PointerPhase::Down, 0.0, 10.0),
+            (PointerPhase::Down, 0.0, 120.0),
             (PointerPhase::Move, 0.05, x),
             (PointerPhase::Up, 0.1, x),
         ] {
@@ -3940,6 +4217,45 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(app.session.time(), app.session.range.end);
+    }
+
+    #[test]
+    fn the_timelines_buttons_play_stop_and_go_to_the_ends() {
+        let mut app = null_app("animate");
+        let at = |app: &mut App, what| app.target("timeline", what).unwrap();
+        let range = app.session.play_range();
+        let last = at(&mut app, "last");
+        tap(&mut app, last).unwrap();
+        assert_eq!(app.session.time(), range.1);
+        let first = at(&mut app, "first");
+        tap(&mut app, first).unwrap();
+        assert_eq!(app.session.time(), range.0);
+        let play = at(&mut app, "play");
+        tap(&mut app, play).unwrap();
+        assert!(app.session.playing);
+        tap(&mut app, play).unwrap();
+        assert!(!app.session.playing);
+        // Let go beside the button, a finger has changed its mind, and it
+        // has scrubbed nothing on the way.
+        let time = app.session.time();
+        let away = ovrig_types::Vec2::new(play.x + 400.0, play.y);
+        for (phase, p) in [
+            (PointerPhase::Down, play),
+            (PointerPhase::Move, away),
+            (PointerPhase::Up, away),
+        ] {
+            app.pointer(&PointerSample::new(
+                PointerDevice::Touch,
+                phase,
+                1,
+                0.0,
+                p.x,
+                p.y,
+            ))
+            .unwrap();
+        }
+        assert!(!app.session.playing && app.transport.is_none());
+        assert_eq!(app.session.time(), time);
     }
 
     #[test]
@@ -3979,6 +4295,140 @@ mod tests {
         assert_eq!(app.authored_here(), 0, "nor does an undo write here");
         let undone = math::translation(&app.scene.control_frame(hand).unwrap().world);
         assert!(math::length(math::sub(undone, before)) < 1e-9);
+    }
+
+    /// With a knot of a trail picked the gizmo stands over the dots beside
+    /// it: a tap there picks a dot, and a drag still has the handle.
+    #[test]
+    fn a_trails_dot_under_a_handle_is_tapped_and_the_handle_dragged() {
+        use ovrig_core::SelectMode;
+        use ovrig_types::math;
+        for device in [PointerDevice::Mouse, PointerDevice::Pen] {
+            let mut app = null_app("animate");
+            let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+            app.session.selection.apply(SelectMode::Replace, &[hand]);
+            app.key(&KeyChord::plain("f")).unwrap();
+            app.session.onion.trails = true;
+            for i in 0..80 {
+                app.frame(f64::from(i) / 60.0, 1.0 / 60.0).unwrap();
+            }
+            let world = app.scene.control_frame(hand).unwrap().world;
+            let centre = app.viewport.view().project(math::translation(&world));
+            let centre = centre.unwrap();
+            let point = |app: &mut App, phase, t: f64, dx: f32| {
+                let mut sample = PointerSample::new(device, phase, 1, t, centre.x + dx, centre.y);
+                sample.pressure = if phase == PointerPhase::Up { 0.0 } else { 0.6 };
+                app.pointer(&sample).unwrap();
+            };
+            assert_eq!(app.session.edit_frame, None);
+            point(&mut app, PointerPhase::Down, 2.0, 0.0);
+            point(&mut app, PointerPhase::Up, 2.05, 0.0);
+            assert!(app.session.edit_frame.is_some(), "{device:?}: no dot");
+            app.session.edit_frame = None;
+            app.frame(2.1, 0.0).unwrap();
+            point(&mut app, PointerPhase::Hover, 2.15, 0.0);
+            point(&mut app, PointerPhase::Down, 2.2, 0.0);
+            point(&mut app, PointerPhase::Move, 2.25, 20.0);
+            let gizmo = app.host.describe("gizmo").unwrap();
+            assert!(!gizmo.contains("drag=none"), "{device:?}: {gizmo}");
+        }
+    }
+
+    /// The CPU's renderer draws no ghosts: turned on, the onion skin says so,
+    /// and no pose is worked out for them.
+    #[test]
+    fn onion_skin_says_that_a_renderer_draws_no_ghosts() {
+        let mut app = null_app("animate");
+        app.command("onion_skin.toggle").unwrap();
+        for i in 0..30 {
+            app.frame(f64::from(i) / 60.0, 1.0 / 60.0).unwrap();
+        }
+        let notice = app.notice().unwrap_or_default();
+        assert_eq!(notice, "Onion skin isn't drawn on this renderer yet");
+        let line = app.host.describe("onion_skin").unwrap();
+        assert!(line.contains("onion=on") && line.contains("offered=no"));
+        assert!(line.contains("ghosts=0 drawn=0"), "{line}");
+    }
+
+    /// A click on a handle picks the control beneath it, and one over nothing
+    /// leaves the selection as it was. Neither writes anything.
+    #[test]
+    fn a_click_on_a_handle_picks_the_control_beneath_it() {
+        use ovrig_core::SelectMode;
+        use ovrig_types::math;
+        for beneath in [None, Some("/Rig/Arm_R/hand_ctl")] {
+            let mut app = null_app("rig.rig");
+            let mut renderer = ovrig_render::NullRenderer::new(1, 1);
+            let hit = |path: &str| ovrig_render::PickHit {
+                prim_path: path.into(),
+                world_position: [0.0; 3],
+            };
+            renderer.scripted_hits = beneath.map(hit).into_iter().collect();
+            let (width, height) = app.view_size();
+            app.viewport = Viewport::new(Box::new(renderer), width, height);
+            let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+            app.session.selection.apply(SelectMode::Replace, &[hand]);
+            app.key(&KeyChord::plain("f")).unwrap();
+            app.frame(0.0, 0.0).unwrap();
+            let world = app.scene.control_frame(hand).unwrap().world;
+            let centre = app.viewport.view().project(math::translation(&world));
+            let centre = centre.unwrap();
+            for (phase, t) in [(PointerPhase::Down, 1.0), (PointerPhase::Up, 1.05)] {
+                let sample =
+                    PointerSample::new(PointerDevice::Mouse, phase, 0, t, centre.x, centre.y);
+                app.pointer(&sample).unwrap();
+            }
+            for i in 0..3 {
+                app.frame(1.1 + f64::from(i) / 60.0, 1.0 / 60.0).unwrap();
+            }
+            let selected = beneath.map_or(hand, |path| app.scene.path_id(path).unwrap());
+            assert_eq!(app.session.selection.items(), [selected], "{beneath:?}");
+            assert!(!app.scene.overriding());
+            assert_eq!(app.commit_log().landed, 0);
+            assert_eq!(app.session.history.undo_depth(), 0);
+        }
+    }
+
+    #[test]
+    fn a_mouse_or_a_pen_pulls_a_handle_from_the_press_and_a_finger_does_not() {
+        use ovrig_core::SelectMode;
+        use ovrig_types::math;
+        use PointerDevice::{Mouse, Pen, Touch};
+        for (device, from_the_press) in [(Mouse, true), (Pen, true), (Touch, false)] {
+            let mut app = null_app("animate");
+            let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+            app.session.selection.apply(SelectMode::Replace, &[hand]);
+            app.key(&KeyChord::plain("f")).unwrap();
+            app.frame(0.0, 0.0).unwrap();
+            let before = math::translation(&app.scene.control_frame(hand).unwrap().world);
+            let centre = app.viewport.view().project(before).unwrap();
+            let point = |app: &mut App, phase, t: f64, dx: f32| {
+                let mut sample = PointerSample::new(device, phase, 1, t, centre.x + dx, centre.y);
+                sample.pressure = if phase == PointerPhase::Up { 0.0 } else { 0.6 };
+                app.pointer(&sample).unwrap();
+            };
+            // Pressed and let go where it was: nothing is authored and
+            // there is no step to undo, whatever pressed.
+            point(&mut app, PointerPhase::Down, 0.0, 0.0);
+            point(&mut app, PointerPhase::Up, 0.05, 0.0);
+            app.frame(0.1, 0.0).unwrap();
+            app.wait_for_commits().unwrap();
+            assert_eq!(app.commit_log().landed, 0, "{device:?}");
+            assert_eq!(app.authored_here(), 0);
+            assert_eq!(app.session.history.undo_depth(), 0, "{device:?}");
+            assert!(!app.scene.overriding(), "{device:?}");
+            // A move too short to tell a drag from a tap: the handle goes
+            // with it for a mouse and a pen, and waits for more of a finger.
+            point(&mut app, PointerPhase::Down, 1.0, 0.0);
+            point(&mut app, PointerPhase::Move, 1.02, 2.0);
+            assert_eq!(app.scene.overriding(), from_the_press, "{device:?}");
+            point(&mut app, PointerPhase::Move, 1.05, 40.0);
+            assert!(app.scene.overriding(), "{device:?}");
+            point(&mut app, PointerPhase::Up, 1.1, 40.0);
+            app.frame(1.2, 0.0).unwrap();
+            app.wait_for_commits().unwrap();
+            assert_eq!(app.session.history.undo_depth(), 1, "{device:?}");
+        }
     }
 
     #[test]
@@ -4203,7 +4653,11 @@ mod tests {
         for _ in 0..2 {
             app.frame(app.clock + 0.016, 0.016).unwrap();
         }
-        while app.too_soon(&begins) {
+        let opening = |app: &App| {
+            let studio = app.host.describe("studio");
+            studio.is_some_and(|s| s.contains("state=opening"))
+        };
+        while app.away() || opening(app) || app.too_soon(&begins) {
             assert!(began.elapsed().as_secs() < 10, "it is never ready");
             // The app's clock stands: the hand has not been still for long.
             app.frame(app.clock, 0.0).unwrap();
@@ -4433,6 +4887,8 @@ mod tests {
             assert!(began.elapsed().as_secs() < 10, "{}", said(&app));
             app.frame(app.clock + 0.0001, 0.0001).unwrap();
         }
+        // Made once the pose is written, it is still in the hand.
+        app.session.write_run();
         app.wait_for_commits().unwrap();
         assert_ne!(offsets(&mut app, "ElbowBulge_L"), before);
         app.frame(app.clock + 0.016, 0.016).unwrap();
@@ -4470,7 +4926,13 @@ mod tests {
         assert_ne!(at(&app), goal, "on the way");
         stroke(&mut app, false);
         let said = |app: &App| app.host.describe("studio").unwrap();
-        for _ in 0..60 {
+        // The pose is found on a thread, for as long as that takes.
+        let mut drawn = 0;
+        for _ in frames_for(SETTLE) {
+            drawn += usize::from(said(&app).contains("stroke=yes"));
+            if drawn > 60 {
+                break;
+            }
             if !app.busy() && said(&app).contains("stroke=yes") {
                 assert_eq!(at(&app), goal, "{}", said(&app));
                 assert!(said(&app).contains("way=1.00"), "{}", said(&app));
@@ -4507,6 +4969,7 @@ mod tests {
             let began = std::time::Instant::now();
             while offsets(&mut app, "ElbowBulge_L").is_none_or(|d| d.offsets.is_empty()) {
                 assert!(began.elapsed().as_secs() < 10, "no stroke");
+                app.session.write_run();
                 settle(&mut app);
             }
             // Part of the way there, where the mesh is in hand as it is.
@@ -4715,6 +5178,7 @@ mod tests {
                 assert!(began.elapsed().as_secs() < 10, "{edit}: lost, {said:?}");
                 app.frame(app.clock + 0.016, 0.016).unwrap();
             }
+            app.session.write_run();
             app.wait_for_commits().unwrap();
             if !takes.ends_with("_copy") {
                 assert_ne!(offsets(&mut app, takes), before, "{edit}: drawn there");
@@ -5884,6 +6348,269 @@ mod tests {
             .iter()
             .filter_map(|f| std::fs::read_to_string(f.path()).ok())
             .collect()
+    }
+
+    /// An app with a shape in hand in a stage that has a file, and strokes
+    /// drawn on it that nothing has written.
+    fn app_with_strokes(name: &str, strokes: usize, opener: Opener) -> (App, std::path::PathBuf) {
+        let (mut app, dir) = started_app_by(name, opener);
+        open_menu(&mut app, ovrig_types::Vec2::new(900.0, 200.0));
+        app.command("studio.shape.select ElbowBulge_L").unwrap();
+        app.viewport.close_menu();
+        until_ready(&mut app);
+        for _ in 0..8 {
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+            app.wait_for_commits().unwrap();
+        }
+        for _ in 0..strokes {
+            stroke(&mut app, true);
+        }
+        (app, dir)
+    }
+
+    /// A scene with files, and its body under every pointer.
+    fn over_the_body(layer: &str) -> ovrig_types::Result<NullScene> {
+        let mut scene = NullScene::new();
+        scene.keep_files(std::path::Path::new(layer).parent().unwrap())?;
+        let body = scene.path_id("/Model/Body")?;
+        scene.set_mesh_under(Some(ovrig_types::MeshHit {
+            mesh: body,
+            face: 0,
+            point: 0,
+            edge: [0, 1],
+            position: [0.0; 3],
+            distance: 1.0,
+        }));
+        Ok(scene)
+    }
+
+    /// What the shape in hand has on the stage, as far as its strokes went.
+    fn reach(app: &mut App) -> f32 {
+        let of = offsets(app, "ElbowBulge_L").unwrap_or_default();
+        of.offsets.iter().flatten().map(|v| v.abs()).sum()
+    }
+
+    fn drawn(app: &App) -> Vec<f32> {
+        app.session.live.points.as_ref().unwrap().points.clone()
+    }
+
+    #[test]
+    fn strokes_on_a_shape_write_nothing_until_the_tool_is_done() {
+        let (mut app, dir) =
+            app_with_strokes("run", 0, |layer| Ok(Box::new(over_the_body(layer)?)));
+        let (authored, landed) = (app.authored_here(), app.commit_log().landed);
+        let steps = app.session.history.undo_depth();
+        let none = reach(&mut app);
+        let mut states = Vec::new();
+        for _ in 0..3 {
+            stroke(&mut app, true);
+            states.push(drawn(&app));
+        }
+        assert!(states[0] != states[1] && states[1] != states[2]);
+        assert_eq!(app.session.history.undo_depth(), steps + 3);
+        for back in [1, 0] {
+            assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+            assert_eq!(drawn(&app), states[back], "shown in the same frame");
+        }
+        app.session.redo();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert_eq!(drawn(&app), states[1]);
+        assert!(!app.busy() && !app.session.unsettled());
+        assert_eq!(
+            (app.authored_here(), app.commit_log().landed),
+            (authored, landed),
+            "nothing was written"
+        );
+        assert_eq!(reach(&mut app), none);
+        // Put down, it is one landing and a step each.
+        app.command("studio.close").unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.commit_log().landed, landed + 1);
+        let two = reach(&mut app);
+        assert!(two > none);
+        app.session.redo();
+        app.wait_for_commits().unwrap();
+        let three = reach(&mut app);
+        assert!(three > two, "the one taken back in the hand comes back");
+        for less in [two, (none + two) / 2.0, none] {
+            app.session.undo();
+            app.wait_for_commits().unwrap();
+            assert!((reach(&mut app) - less).abs() < 1e-3 * three);
+        }
+        assert_eq!(app.session.history.undo_depth(), steps);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_save_right_after_strokes_has_all_of_them() {
+        let (mut app, dir) =
+            app_with_strokes("run_save", 3, |layer| Ok(Box::new(over_the_body(layer)?)));
+        app.lag = std::time::Duration::from_secs(1);
+        app.command("file.save").unwrap();
+        let mut longest = std::time::Duration::ZERO;
+        for _ in frames_for(SETTLE) {
+            let began = std::time::Instant::now();
+            app.frame(app.clock + 1.0 / 60.0, 1.0 / 60.0).unwrap();
+            longest = longest.max(began.elapsed());
+            if app.notice() == Some("Saved 1 layer") {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(app.notice(), Some("Saved 1 layer"));
+        assert!(longest < app.lag, "no frame waited for it: {longest:?}");
+        assert_eq!(app.session.unwritten(), 0);
+        assert!(!unsaved(&mut app) && reach(&mut app) > 0.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_save_while_a_rig_compiles_waits_for_it_and_has_the_strokes() {
+        static COMPILED: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+        let (mut app, dir) = app_with_strokes("run_compile", 0, |layer| {
+            let mut scene = over_the_body(layer)?;
+            scene.compiles = Some(COMPILED.get_or_init(Default::default).clone());
+            Ok(Box::new(scene))
+        });
+        let compiled = COMPILED.get().unwrap();
+        edit(&mut app);
+        go_until(&mut app, "compiling", |app| app.scene.compiling());
+        stroke(&mut app, true);
+        stroke(&mut app, true);
+        app.command("file.save").unwrap();
+        app.command("studio.close").unwrap();
+        for _ in 0..100 {
+            app.frame(app.clock + 1.0 / 60.0, 1.0 / 60.0).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        compiled.store(true, Ordering::Relaxed);
+        go_until(&mut app, "saved", |app| {
+            app.notice().is_some_and(|n| n.starts_with("Saved"))
+        });
+        assert!(!unsaved(&mut app) && reach(&mut app) > 0.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_undo_pressed_while_a_run_is_on_its_way_takes_back_its_last_stroke() {
+        let (mut app, dir) =
+            app_with_strokes("run_undo", 2, |layer| Ok(Box::new(over_the_body(layer)?)));
+        let steps = app.session.history.undo_depth();
+        app.lag = std::time::Duration::from_millis(100);
+        app.command("studio.close").unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(app.busy(), "it is on its way");
+        assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.session.history.undo_depth(), steps - 1);
+        let one = reach(&mut app);
+        app.session.redo();
+        app.wait_for_commits().unwrap();
+        assert!(one > 0.0 && reach(&mut app) > one);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An artist hears of a stroke that cannot be written right after it,
+    /// and not at the end of the work: it goes from the mesh by itself, and
+    /// the others neither wait for it nor for the user's word.
+    #[test]
+    fn a_stroke_the_stage_will_not_take_is_told_at_once_and_holds_no_other() {
+        static REFUSES: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+        let (mut app, dir) = app_with_strokes("run_trial", 0, |layer| {
+            let mut scene = over_the_body(layer)?;
+            scene.refuses = Some(REFUSES.get_or_init(Default::default).clone());
+            Ok(Box::new(scene))
+        });
+        let steps = app.session.history.undo_depth();
+        let refuses = REFUSES.get().unwrap();
+        stroke(&mut app, true);
+        go_until(&mut app, "known to be good", |app| {
+            let there = app.session.history.undo_depth() == steps + 1;
+            assert!(!there || app.session.live.points.is_some());
+            there && app.session.untried().is_none()
+        });
+        let one = drawn(&app);
+        refuses.store(true, Ordering::Relaxed);
+        stroke(&mut app, true);
+        go_until(&mut app, "told", |app| {
+            // A stroke in the hand is on the mesh in every frame.
+            assert!(app.session.live.points.is_some());
+            !app.session.kept.is_empty()
+        });
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert_eq!(drawn(&app), one, "the mesh is without it");
+        assert_eq!(app.session.history.undo_depth(), steps + 1);
+        assert_eq!(app.commit_log().refused, 0, "nothing was written for it");
+        let leave = app.target("studio", "fix:leave").expect("a button");
+        refuses.store(false, Ordering::Relaxed);
+        stroke(&mut app, true);
+        app.command("file.save").unwrap();
+        go_until(&mut app, "saved", |app| {
+            app.notice()
+                .is_some_and(|n| n.starts_with("Saved 1 layer, without 1 stroke on"))
+        });
+        assert_eq!(app.session.history.undo_depth(), steps + 2);
+        assert_eq!(app.session.unwritten(), 1, "it is still there to be tried");
+        tap(&mut app, leave).unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert_eq!(app.session.unwritten(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_hundred_strokes_are_one_landing_and_a_hundred_steps() {
+        let (mut app, dir) =
+            app_with_strokes("run_long", 100, |layer| Ok(Box::new(over_the_body(layer)?)));
+        let (steps, landed) = (app.session.history.undo_depth(), app.commit_log().landed);
+        assert_eq!(app.session.unwritten(), 100);
+        let authored = app.scene.authored();
+        assert!(
+            app.forsakes(authored),
+            "another stage must not take its place"
+        );
+        app.command("studio.close").unwrap();
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.commit_log().landed, landed + 1);
+        let all = reach(&mut app);
+        for _ in 0..100 {
+            app.session.undo();
+        }
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.session.history.undo_depth(), steps - 100);
+        assert!(reach(&mut app) < 1e-3 * all);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn strokes_the_stage_will_not_take_are_kept_and_no_save_goes_without_them() {
+        static REFUSES: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+        let (mut app, dir) = app_with_strokes("run_refused", 2, |layer| {
+            let mut scene = over_the_body(layer)?;
+            scene.refuses = Some(REFUSES.get_or_init(Default::default).clone());
+            Ok(Box::new(scene))
+        });
+        let steps = app.session.history.undo_depth();
+        let refuses = REFUSES.get().unwrap();
+        refuses.store(true, Ordering::Relaxed);
+        app.command("file.save").unwrap();
+        go_until(&mut app, "refused", |app| {
+            !app.busy() && file_says(app, "job=none")
+        });
+        assert_eq!(app.session.unwritten(), 2, "both are kept");
+        assert_eq!(app.session.history.undo_depth(), steps - 2);
+        assert!(!app.notice().is_some_and(|n| n.starts_with("Saved")));
+        // An undo now is of nothing of theirs, and they are not lost by it.
+        refuses.store(false, Ordering::Relaxed);
+        app.session.try_kept();
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.session.unwritten(), 0);
+        assert_eq!(app.session.history.undo_depth(), steps);
+        assert!(reach(&mut app) > 0.0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -749,7 +749,7 @@ mod tests {
         scene
             .apply(&Transaction {
                 label: "Stroke".into(),
-                commands: vec![Command::Sculpt(moved.stroke.clone())],
+                commands: vec![Command::Sculpt(moved.stroke.clone().into())],
             })
             .unwrap();
     }

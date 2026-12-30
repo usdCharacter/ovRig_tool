@@ -465,6 +465,47 @@ goes when the hand lets go. The scene is also sent away to ready the rigs for
 until the pointer and the keys have been still for half a second and no brush
 has a mesh in hand (`Tool::brushes`).
 
+### Strokes that stay in the hand
+
+A stroke on a shape in Shape Studio is no commit. It stays with the mesh in
+hand, in the session's run (`Session::stroke`, `ovrig-core/src/run.rs`), and
+its undo and redo move the points in the hand and nothing else. The history
+has its label at once.
+
+`Session::write_run` sends the run to the stage as one commit (`Step::Run`):
+one change of the layer, made on the commit thread, with an undo step for each
+stroke. A stroke taken back in the hand is a step to redo. So undo goes on past
+the write as if it had not been there. It is called
+
+- when the work ends: the panel closes, another workspace, shape or mesh is
+  taken, or the rig is put in another pose;
+- by `Session::commit`, `undo` past the first stroke, and `switch`, so that
+  whatever changes the stage finds the strokes there;
+- when a brush is taken that works on the offsets each of several shapes has,
+  as those are the stage's;
+- by whatever reads the whole stage: Save, Save As, Open, the text editor,
+  joining and leaving a live session. These wait for it as they do for any
+  commit, and frames go on.
+
+In a live session nothing stays in the hand: each stroke is written at pen up,
+as the others see only what is in the session's layer.
+
+Right after each stroke a thread asks the rig whether the shape can take it
+(`Sculpt::trial`, `ovrig_sculpt_trial`). What it works out the write need not.
+A stroke that is refused goes off the mesh at once, and into `Session::kept`;
+the notice names the reason and has Leave out and Try again. The others are
+written without it, and so they are when a refusal only shows at the write.
+A Save then says what it is without. When a run is refused for something that
+is no stroke's fault, such as a locked layer, all of it is kept and Save stops.
+
+Painted weights, a mesh's own points, and the brushes that work on the offsets
+of several shapes at once still commit at the end of each stroke.
+
+`ovrig-app/src/tests/walk.rs` does random work twice, once with the strokes in
+the hand and once with each written at pen up, and the two stages must agree.
+`OVRIG_WALK=<seed>` does one seed again. With the `native-scene` feature it also
+goes over a rig with every brush of the engine.
+
 ### Compiles
 
 A shape made with its pose and drive, copied, removed, turned on or off, any of
@@ -1078,6 +1119,9 @@ The scene side is `prim_children`, `prim_info`, `properties`,
 `property_links` and `prim_types` on the `Scene` trait, backed by
 `ovrig_scene_prim_children` and its siblings in `ovrig/scene.h`.
 
+The field across its top filters the tree (Text entry): a match shows under its
+parents, and Enter selects the first and opens the tree to it.
+
 ## Property editor
 
 `ovrig-tools::munge` edits any property by moving its value with a finger or
@@ -1224,7 +1268,10 @@ is prepared, and what a live session sent waits for a later frame. An edit of
 the shapes themselves has both rigs compiled again. The thread that compiles the
 scene's holds the lock and has the second take the edit in beside it
 (`ovrig::WarmingBeside`); the next commit waits for both, so nothing is written,
-an undo least of all, before either is through ([Compiles](#compiles)).
+an undo least of all, before either is through ([Compiles](#compiles)). A scene
+that closes waits for its compile and for the threads that warmed its frames
+before it takes the lock: those yield to every other thread, and on a busy
+machine whoever waited for the lock would wait for them.
 
 `Scene::shapes` lists a mesh's shapes with their weights in the pose, and
 `Scene::firing` those that are on, for some points or all of them.
@@ -1525,7 +1572,7 @@ with a bar for its live weight (the value the rig published this
 evaluation), the corrective it drives and a switch. A tap on a name opens or
 closes an interpolator and selects its driver joint; a tap on a switch turns
 the interpolator or pose on or off as one undo step. Find filters as you type
-by every word in any order, and Firing keeps only the poses carrying weight.
+by the filter every list has (Text entry, below), and Firing keeps only the poses carrying weight.
 The list reads the interpolators again only when the stage's structure or
 the undo history moves, and the weights every frame. It routes gestures
 before the gizmo, so a drag on it scrolls.
@@ -1907,7 +1954,8 @@ A `UsdGeomSubset` names some of a mesh's faces, points or edges.
 `ovrig-tools::subsets` lists and edits them. The rigging menu on a mesh
 has a Subsets row saying how many it has, in Rig: Rig and Rig: Prim and
 Layer; it opens a panel that floats, opens clear of the mesh and moves by
-its header as the weights panel does. One of the two has the mesh at a
+its header as the weights panel does. A filter over the list (Text entry)
+narrows it, and Enter takes the first subset it keeps. One of the two has the mesh at a
 time (`Session::mesh_panel`): opening either closes the other.
 
 | | |
@@ -2045,7 +2093,7 @@ the operations the compile set aside, marked `off` with its reason. When the
 workspace is indexed off a rigExec space, the list keeps the entries authored
 in that space, the space itself and those writing under it. The type groups
 of the old panel come back as a filter chip, find keeps rows whose type, name
-or targets hold every word, and a tap on a row selects its prim so the other
+or targets match the filter every list has, and a tap on a row selects its prim so the other
 tools follow. A drag over the rows scrolls them; a drag from the summary
 line, or from the bar between the find box and the chip, moves the panel,
 which stays whole inside the pane. The list reads the stack again when the stage's structure, the
@@ -2121,10 +2169,12 @@ pressure, tilt, twist, hover and contact id, then into gestures:
 | Select, drag | tip | one finger | left button |
 | Marking menu | barrel button, or press and hold off a brush's mesh | long press | right button, or held hotkey |
 | Brush in hand, on its mesh | draws from the press | draws from the press; resting for a long press, or a second finger, takes that back | draws from the press |
+| Gizmo handle | pulls from the press; let go at once, a tap on what lies beneath | pulls once it has gone too far for a tap | pulls from the press; a click is one on what lies beneath |
 | Orbit, pan, zoom | drag from a navigation puck (bottom right) | two-finger rotate, pan, pinch, or the pucks | Alt with left, middle or right button; middle alone pans; wheel |
 | Undo, redo | the Undo and Redo pucks (bottom right, beside the navigation pucks) | the pucks, or a two-finger and a three-finger tap | Ctrl+Z; Shift+Z or Ctrl+Y; the pucks |
 | Go to a view | tap a face, edge or corner of the view cube (top right), or its house for home; drag on the cube to tumble | the same | the same; Shift+V hides the cube |
 | Frame selection | F | F | F; with the subsets panel open, what the active subset holds |
+| Play or stop, go to the first or last frame | the buttons at the timeline's left end | the same | the same; Space |
 | Scrub time | drag on timeline | one finger on timeline | drag on timeline |
 | Select frames | not yet | not yet | Shift with a click or drag on the timeline |
 | Move or copy keys | not yet | not yet | middle drag in the selected frames or on a key; Shift copies |
@@ -2192,14 +2242,46 @@ is up.
 
 Some tools need a typed value, such as an asset path, a prim path or a variant
 name. They show an `ovrig-overlay` `TextField` in their viewport panel: a
-single line with a caret and up to six completions under it, which a tap, a
-click or Tab picks. While an active tool's `wants_text` is true, the shell
-routes keys as `TextInput` (insert, backspace, delete, caret moves, Enter to
-submit, Escape to cancel, Tab to complete) to `Tool::on_text` instead of the
-hotkey map, lets keys repeat, and turns on the platform IME so a pen or touch
-device shows its on-screen keyboard and committed IME text arrives as an
-insert. Ctrl and Alt chords, and keys that type nothing, stay hotkeys, so undo
-still works mid-edit. When no field is open, every key is a hotkey as before.
+single line with a caret, a selection and up to six completions under it, which
+a tap, a click or Tab picks. While an active tool's `wants_text` is true, the
+shell routes keys as `TextInput` to `Tool::on_text` instead of the hotkey map,
+lets keys repeat, and turns on the platform IME so a pen or touch device shows
+its on-screen keyboard and committed IME text arrives as an insert. When no
+field is open, every key is a hotkey as before.
+
+The keys are those of any line edit (`TextInput::from_chord`): Shift with the
+arrows, Home and End selects, Ctrl with the arrows goes by word, Ctrl+A selects
+everything, Ctrl+C, X and V are the clipboard's, and Ctrl+Z and Ctrl+Y are the
+field's own undo. None of these reaches the scene while a field has the
+keyboard; other Ctrl and Alt chords, and keys that type nothing, stay hotkeys.
+Enter submits and Escape cancels, which in a find field also empties it.
+
+Pointers are the app's (`ovrig-app/src/fields.rs`), for every field alike. A
+field keeps where it was last drawn, and a tool lists its fields
+(`Tool::text_fields`), those on show without the keyboard too. A press puts the
+caret, a drag selects, a second tap takes the word and a third everything. The
+X at the right end, there while the field holds text, clears it and leaves the
+keyboard in it. The right button or a long press opens a small wheel with
+Select all, Copy, Paste, Cut and Clear. Each is a `TextInput` to the tool, so a
+list that narrows as text is typed answers them the same. A tool that draws the
+box itself draws what is in it with `TextField::draw_in`. The clipboard is the
+app's to read and write; a script leaves the system's alone
+(`ovrig_render::clipboard::keep_away`). Where another tool's panel is over a
+field, a press is that panel's (`Host::covered`). A field marked
+`secret` shows a mark for each character and is never copied.
+
+A field that filters a list is made by `TextField::for_filter`. It has a search
+icon, an example of what may be typed while it is empty, and an Aa toggle that
+minds case. What it keeps is an `ovrig_overlay::Filter`, one set of rules for
+every list, those of nxt's node search: a term is found anywhere in a name, `*`
+is anything, `,` or `|` parts terms any of which may match, a term with a `/` is
+of the whole path, and every other character is itself, so no half-typed
+pattern empties a list. A filter of nothing but `*` and separators keeps
+everything. A tree keeps what a match is under. Enter goes to the first match
+and leaves the filter; Escape takes it away. A list sifts its rows only when the
+filter or the rows are others, and a key reads nothing from the stage. The
+outliner's reads all the prims once, 3 ms of a frame at a time, when its field
+is opened.
 
 The hotkeys are the usdview plugin's where it had one. Undo is Ctrl+Z and
 redo Ctrl+Shift+Z, Shift+Z or Ctrl+Y. A binding can be a hold
@@ -2256,6 +2338,14 @@ handles on the range bar along the timeline's bottom (Maya's range slider):
 | Loop or once | Loops by default; once stops on the last frame, and Play starts it again from the first |
 | Measured rate | While playing, the ruler shows the rate playback reaches beside the scene's rate |
 
+At the timeline's left end are the buttons to play or stop, with the frame shown
+written on it, and to go to the first and the last frame of the playback range.
+Each is 44 points high and wide or more and runs the command of the marking
+menu's Playback wedge. They have that end to themselves: the frame axis, the
+docked graph editor's too, starts to the right of them (`transport_width`). A
+timeline under 360 points wide has no buttons. A press lights a button at once,
+and one let go off it does nothing.
+
 The timeline's lanes come from the active workspace. The key lane shows the
 selection's keys from `Scene::key_times`, on the active animation layer
 alone where the rig has layers (`key_shift::LaneKeys`: the avars' own keys
@@ -2302,12 +2392,11 @@ half a second the first time, when the program is frozen), so no frame does
 it. Eight calls after the last change `ovrig_scene_warm_due` says it is due,
 and the app has `ovrig_scene_prepare_warm` do it on a thread of its own, a
 step at a time, for as long as no hand wants the scene
-([Commits](#commits)). It does so once the hand has been still for a while,
-not while the scene plays, which would stand still for it, and not in a
-rigging workspace, where each edit makes another program. A rig that takes
-under 16 ms by `ovrig_scene_warm_cost` (its program's size times what an input
-has cost so far) is prepared there too, as nobody feels that. Until it is done
-a frame is evaluated when it is shown, and kept.
+([Commits](#commits)). A press that comes meanwhile waits for the step under
+way, and a hand on the rig goes before frames worked out ahead: only a rig that
+takes under 16 ms by `ovrig_scene_warm_cost` (its program's size times what an
+input has cost so far) is prepared, once the hand has been still for a while.
+The frames of a heavier one are evaluated when they are shown, and kept.
 
 `OVRIG_WARM_WORKERS` (0 to 4; by default a quarter of the cores, at least
 one) and `OVRIG_WARM_CACHE_MB` (1024 by default; the frames farthest from

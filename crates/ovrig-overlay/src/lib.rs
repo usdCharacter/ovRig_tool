@@ -16,6 +16,7 @@ pub use ovrig_types::draw::{DrawList, Prim, PrimKind};
 pub mod close;
 pub mod code;
 pub mod feel;
+pub mod filter;
 pub mod grip;
 pub mod icons;
 pub mod ink;
@@ -24,9 +25,10 @@ pub mod studio;
 pub mod text;
 pub mod usda;
 pub use close::Closer;
+pub use filter::Filter;
 pub use icons::Icon;
 pub use spring::Spring;
-pub use text::{FieldHit, TextField, TextFieldLayout, TextOutcome};
+pub use text::{FieldHit, FieldLook, FieldPart, TextField, TextFieldLayout, TextOutcome};
 
 /// Theme colours. One theme, tuned for an animation viewport: low chrome,
 /// high contrast on the active item.

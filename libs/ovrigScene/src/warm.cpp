@@ -488,6 +488,12 @@ Warmer::Warmer() : _impl(std::make_unique<Impl>())
 
 Warmer::~Warmer()
 {
+    Stop();
+}
+
+void
+Warmer::Stop()
+{
     _impl->cancel.Cancel();
     _impl->stop.store(true, std::memory_order_release);
     for (size_t w = 0; w < _impl->workerCount; ++w) {
@@ -499,7 +505,9 @@ Warmer::~Warmer()
         while (Job *job = worker.out.Pop()) {
             delete job;
         }
+        worker.held = 0;
     }
+    _impl->workerCount = 0;
 }
 
 bool

@@ -42,7 +42,7 @@ use crate::{Tool, ToolContext, ToolInfo};
 use browser::{Act, Browser, Focus, Kind, Listing, Purpose, Question, Row, Typed};
 use ovrig_core::{Leave, Panel, Session, StageAsk, StageRequest};
 use ovrig_input::{Gesture, KeyChord, TextInput};
-use ovrig_overlay::{grip, layers, Closer, MenuItem};
+use ovrig_overlay::{grip, layers, Closer, MenuItem, TextField};
 use ovrig_storage::{address, Detail, Dirs, Poll, Reply, Storage, Ticket};
 use ovrig_types::{FileLayer, Rect, Result, Vec2};
 use ovrig_viewport::Viewport;
@@ -173,6 +173,10 @@ impl Job {
 
 /// What a question on show is about.
 enum Ask {
+    /// Strokes the stage would not take are all that is not saved.
+    Refused {
+        address: String,
+    },
     Unsaved {
         address: String,
     },
@@ -216,6 +220,30 @@ pub struct File {
 fn names(layers: &[String]) -> String {
     let names: Vec<String> = layers.iter().map(|l| file_name(l)).collect();
     names.join(", ")
+}
+
+/// Strokes that could not be written, in words.
+fn strokes_on(kept: &ovrig_core::Kept) -> String {
+    format!("{} on {}", count(kept.strokes.len(), "stroke"), kept.name)
+}
+
+/// Asks what becomes of strokes that a save has gone without, or that kept it
+/// from being made. `goes` is the button that goes on and drops them. A run
+/// that was refused whole can be tried again but not left out: there may be
+/// nothing wrong with any of it.
+fn refused_strokes(kept: &[ovrig_core::Kept], goes: &'static str) -> Question {
+    let strokes = kept.iter().map(|kept| kept.strokes.len()).sum();
+    let why = kept.iter().map(|k| format!("{}: {}", strokes_on(k), k.why));
+    let first = match kept.iter().all(|kept| kept.alone) {
+        true => "Leave out",
+        false => "Try again",
+    };
+    Question {
+        kind: "refused",
+        text: format!("{} could not be saved", count(strokes, "stroke")),
+        detail: why.collect::<Vec<_>>().join(". "),
+        answers: vec![first, goes, "Cancel"],
+    }
 }
 
 fn file_name(path: &str) -> String {
@@ -579,14 +607,20 @@ impl File {
 
     /// Open: asks first when the stage has unsaved edits.
     fn begin_open(&mut self, ctx: &mut ToolContext<'_>, address: String) {
+        ctx.session.write_run();
         if ctx.session.unsettled() {
             self.job = Job::Settling(Next::Open(address));
             return self.working(ctx.session, "Loading\u{2026}");
         }
-        let dirty = self.unsaved(ctx);
-        if dirty.is_empty() {
+        let mut dirty = self.unsaved(ctx);
+        if dirty.is_empty() && ctx.session.kept.is_empty() {
             return self.fetch(ctx, address);
         }
+        if dirty.is_empty() {
+            let question = refused_strokes(&ctx.session.kept, "Discard and open");
+            return self.ask(Ask::Refused { address }, question);
+        }
+        dirty.extend(ctx.session.kept.iter().map(strokes_on));
         let question = Question {
             kind: "unsaved",
             text: format!("Save the edits to {} first?", self.doc.name),
@@ -626,9 +660,19 @@ impl File {
     /// whether each file is still the one that was opened. `then` is the
     /// stage to open once they are saved.
     fn start_save(&mut self, ctx: &mut ToolContext<'_>, then: Option<String>) {
+        ctx.session.write_run();
         if ctx.session.unsettled() {
             self.job = Job::Settling(Next::Save(then));
             return self.working(ctx.session, "Saving\u{2026}");
+        }
+        if let Some(kept) = ctx.session.kept.iter().find(|kept| !kept.alone) {
+            // A file without them would pass for one that has them.
+            let why = format!(
+                "Not saved: {} could not be written: {}",
+                strokes_on(kept),
+                kept.why
+            );
+            return self.fail(ctx.session, &why);
         }
         let layers = ctx.scene.file_layers();
         let dirty: Vec<&FileLayer> = layers.iter().filter(|l| l.dirty).collect();
@@ -791,6 +835,12 @@ impl File {
         match (ask, index) {
             (Ask::Unsaved { address }, 0) => self.start_save(ctx, Some(address)),
             (Ask::Unsaved { address }, 1) => self.fetch(ctx, address),
+            // It stays, as it does with the same button at the brush.
+            (Ask::Refused { .. }, 0) if ctx.session.kept.iter().all(|kept| kept.alone) => {
+                ctx.session.kept.clear();
+            }
+            (Ask::Refused { .. }, 0) => ctx.session.try_kept(),
+            (Ask::Refused { address }, 1) => self.fetch(ctx, address),
             (Ask::Overwrite { address, temp }, 0) => self.put(ctx.session, address, temp, false),
             (Ask::Overwrite { temp, .. }, _) => {
                 let _ = std::fs::remove_file(temp);
@@ -881,7 +931,13 @@ impl File {
                     self.doc.known = false;
                     self.looked = 0;
                     ctx.session.saves += 1;
-                    ctx.session.said = Some(format!("Saved {}", count(saved, "layer")));
+                    let without = match ctx.session.kept.as_slice() {
+                        [] => String::new(),
+                        [one] => format!(", without {}: {}", strokes_on(one), one.why),
+                        some => format!(", without {} strokes that were refused", some.len()),
+                    };
+                    let what = count(saved, "layer");
+                    ctx.session.said = Some(format!("Saved {what}{without}"));
                     // Asks again where a layer could not be saved.
                     if let Some(address) = then {
                         self.begin_open(ctx, address);
@@ -1253,13 +1309,20 @@ impl Tool for File {
         let dirty: Vec<&FileLayer> = self.layers.iter().filter(|l| l.dirty).collect();
         // The opinion debugger is a rigging tool: Animate has no Opinions.
         let animate = session.workspace == "animate";
+        let strokes = match session.unwritten() {
+            0 => String::new(),
+            n => format!(", with {}", count(n, "stroke")),
+        };
         let items = ITEMS
             .iter()
             .filter(|(id, _)| !(animate && *id == "file.opinions"))
             .map(|(id, label)| match (*id, dirty.as_slice()) {
-                ("file.save", [one]) => MenuItem::new(id, &format!("Save {}", one.name)),
+                ("file.save", [one]) => MenuItem::new(id, &format!("Save {}{strokes}", one.name)),
                 ("file.save", [_, _, ..]) => {
-                    MenuItem::new(id, &format!("Save {} layers", dirty.len()))
+                    MenuItem::new(id, &format!("Save {} layers{strokes}", dirty.len()))
+                }
+                ("file.save", []) if !strokes.is_empty() => {
+                    MenuItem::new(id, &format!("{label}{strokes}"))
                 }
                 _ => MenuItem::new(id, label),
             })
@@ -1414,6 +1477,34 @@ impl Tool for File {
             viewport.claims.push(viewport.rect);
         }
         Ok(())
+    }
+
+    fn text_fields(&self, window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        let own = self.text.undocked().then_some(Panel::Text);
+        if window.is_some() {
+            return match window == own {
+                true => self.text.text_fields(),
+                false => Vec::new(),
+            };
+        }
+        if self.way_out.question.is_some() {
+            return Vec::new();
+        }
+        match &self.browser {
+            Some(panel) => panel.text_fields(),
+            None if self.live.is_open() => self.live.text_fields(),
+            None if own.is_none() => self.text.text_fields(),
+            None => Vec::new(),
+        }
+    }
+
+    fn focus_field(&mut self, window: Option<Panel>, field: usize) {
+        match &mut self.browser {
+            _ if window.is_some() => self.text.focus_find(),
+            Some(panel) => panel.focus_field(field),
+            None if self.live.is_open() => self.live.focus_field(field),
+            None => self.text.focus_find(),
+        }
     }
 
     fn wants_text(&self) -> bool {
@@ -2369,6 +2460,72 @@ mod tests {
         );
         assert!(bench.dirty().is_empty());
         assert!(bench.has("doc=anim.usda panel=closed"));
+    }
+
+    fn keep_stroke(bench: &mut Bench, alone: bool) {
+        let stroke = ovrig_types::SculptStroke {
+            target: ovrig_types::SculptTarget::Shape {
+                mesh: ovrig_types::PathId(1),
+                samples: vec![ovrig_types::PathId(2)],
+            },
+            point_count: 1,
+            points: vec![0],
+            before: vec![0.0; 3],
+            after: vec![1.0; 3],
+            normalise: false,
+            rows: None,
+            dabs: 1,
+            seconds: 0.0,
+            pose: 1,
+            own: Vec::new(),
+        };
+        bench.session.kept.push(ovrig_core::Kept {
+            name: "Smile".into(),
+            strokes: vec![("Grab on Smile".into(), std::sync::Arc::new(stroke))],
+            alone,
+            why: "no offset moves these points".into(),
+        });
+    }
+
+    /// Save and then open goes no further than a stroke that could not be
+    /// saved, and only the user lets go of it.
+    #[test]
+    fn a_stage_with_a_refused_stroke_is_not_left_without_the_users_word() {
+        let mut bench = Bench::new("refused");
+        bench.edit();
+        keep_stroke(&mut bench, true);
+        let opens = |bench: &Bench| {
+            let is = |r: &&StageRequest| matches!(r, StageRequest::Open { .. });
+            bench.requests.iter().filter(is).count()
+        };
+        bench.command("file.open").unwrap();
+        bench.tap("row:rig.usda");
+        assert!(bench.has("question=unsaved"), "{}", bench.line());
+        bench.tap("answer:0");
+        bench.frames(4);
+        assert!(bench.dirty().is_empty(), "the rest is saved");
+        assert!(bench.has("question=refused"), "{}", bench.line());
+        assert_eq!(opens(&bench), 0);
+        // Cancel, and Esc: it is still there.
+        bench.tap("answer:2");
+        assert_eq!((opens(&bench), bench.session.kept.len()), (0, 1));
+        bench.command("file.open").unwrap();
+        bench.tap("row:rig.usda");
+        assert!(bench.has("question=refused"), "{}", bench.line());
+        bench.command("dismiss").unwrap();
+        assert_eq!((opens(&bench), bench.session.kept.len()), (0, 1));
+        // Left out, and the stage stays.
+        bench.command("file.open").unwrap();
+        bench.tap("row:rig.usda");
+        bench.tap("answer:0");
+        bench.frames(2);
+        assert_eq!((opens(&bench), bench.session.kept.len()), (0, 0));
+        // Discarded.
+        keep_stroke(&mut bench, false);
+        bench.command("file.open").unwrap();
+        bench.tap("row:rig.usda");
+        bench.tap("answer:1");
+        assert_eq!(opens(&bench), 1);
     }
 
     #[test]

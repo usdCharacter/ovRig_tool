@@ -24,10 +24,11 @@
 //! A window carried by its grip back onto its panel's place docks the
 //! panel, and so does closing the window ([`App::dock`]).
 
+use crate::fields::field_at;
 use crate::{App, Held};
 use ovrig_core::Panel;
 use ovrig_input::{Gesture, GestureRecognizer, KeyChord, TextInput};
-use ovrig_overlay::grip;
+use ovrig_overlay::{grip, layers, MarkingMenu, MenuOutcome};
 use ovrig_types::draw::DrawList;
 use ovrig_types::{PointerSample, Rect, Result, Rgba, Vec2};
 use ovrig_viewport::ViewState;
@@ -108,6 +109,8 @@ pub(crate) struct PanelView {
     list: DrawList,
     /// The draw list being built, kept for its allocations.
     scratch: DrawList,
+    /// The menu of a text field, while it is open.
+    pub(crate) menu: Option<MarkingMenu>,
     /// The next draw is handed over even when it is the last one: the
     /// window is new or was sized.
     fresh: bool,
@@ -301,6 +304,12 @@ impl App {
             // The question in the main window comes first.
             return Ok(true);
         }
+        if let PanelInput::Key(chord) = &input {
+            let types = self.panel_wants_text(panel) && !self.panel_wants_keys(panel);
+            if let Some(edit) = TextInput::from_chord(chord).filter(|_| types) {
+                return self.panel_input(panel, PanelInput::Text(edit));
+            }
+        }
         if self.waits() {
             self.wait_with(Held::Panel(panel, input));
             return Ok(true);
@@ -312,16 +321,15 @@ impl App {
         let taken = match input {
             PanelInput::Pointer(sample) => {
                 view.pointer_at = sample.position;
-                let gestures = view.recognizer.feed(&sample);
+                if self.field_pointer(Some(panel), &sample)? {
+                    return Ok(true);
+                }
+                let Some(view) = self.panels.get_mut(&panel) else {
+                    return Ok(false);
+                };
                 let mut taken = false;
-                for gesture in gestures {
-                    taken |= self.host.window_gesture(
-                        panel,
-                        &gesture,
-                        &mut self.session,
-                        self.scene.as_mut(),
-                        &state,
-                    )?;
+                for gesture in view.recognizer.feed(&sample) {
+                    taken |= self.panel_gesture(panel, &gesture)?;
                 }
                 taken
             }
@@ -330,13 +338,7 @@ impl App {
                     position: view.pointer_at,
                     lines,
                 };
-                self.host.window_gesture(
-                    panel,
-                    &wheel,
-                    &mut self.session,
-                    self.scene.as_mut(),
-                    &state,
-                )?
+                self.panel_gesture(panel, &wheel)?
             }
             PanelInput::Key(chord) => {
                 let taken = self.host.window_key(
@@ -348,16 +350,26 @@ impl App {
                 )?;
                 // Ctrl+Z, Space, F and the rest work from a panel's window
                 // as they do from the main one.
-                taken || self.key(&chord)?
+                taken || self.hotkey(&chord)?
             }
-            PanelInput::Text(text) => self.host.window_text(
-                panel,
-                &text,
-                &mut self.session,
-                self.scene.as_mut(),
-                &state,
-            )?,
+            PanelInput::Text(TextInput::Cancel) if view.menu.is_some() => {
+                view.menu = None;
+                true
+            }
+            PanelInput::Text(text) => {
+                let Some(text) = self.with_clipboard(Some(panel), &text) else {
+                    return Ok(true);
+                };
+                self.host.window_text(
+                    panel,
+                    &text,
+                    &mut self.session,
+                    self.scene.as_mut(),
+                    &state,
+                )?
+            }
             PanelInput::Focus(focused) => {
+                view.menu = None;
                 self.host.window_focus(&self.session, panel, focused);
                 true
             }
@@ -367,10 +379,51 @@ impl App {
 
     /// A frame at `now` sees what is down in the panels' windows. Not one
     /// drawn without the scene, for which their input waits.
-    pub(crate) fn see_panels(&mut self, now: f64) {
-        for view in self.panels.values_mut() {
-            view.recognizer.tick(now, |_| false);
+    pub(crate) fn see_panels(&mut self, now: f64) -> Result<()> {
+        let (host, timeline, session) = (&self.host, &self.timeline, &self.session);
+        let mut held = Vec::new();
+        for (panel, view) in &mut self.panels {
+            // Only a text field has a menu there.
+            let gestures = view.recognizer.tick(now, |at| {
+                let on = (at, ovrig_types::PointerDevice::Touch);
+                field_at(host, timeline, session, Some(*panel), on).is_some()
+            });
+            held.extend(gestures.into_iter().map(|gesture| (*panel, gesture)));
         }
+        for (panel, gesture) in held {
+            self.panel_gesture(panel, &gesture)?;
+        }
+        Ok(())
+    }
+
+    /// A gesture in a panel's window: a text field's, or its menu's, or the
+    /// panel's.
+    fn panel_gesture(&mut self, panel: Panel, gesture: &Gesture) -> Result<bool> {
+        if self.field_gesture(Some(panel), gesture)? {
+            return Ok(true);
+        }
+        let Some(view) = self.panels.get_mut(&panel) else {
+            return Ok(false);
+        };
+        let state = view.view();
+        if let Some(menu) = &mut view.menu {
+            match menu.handle(gesture) {
+                MenuOutcome::Open => {}
+                MenuOutcome::Dismissed => view.menu = None,
+                MenuOutcome::Chosen(id) | MenuOutcome::Applied(id) => {
+                    view.menu = None;
+                    self.chosen_for_field(Some(panel), &id)?;
+                }
+            }
+            return Ok(true);
+        }
+        self.host.window_gesture(
+            panel,
+            gesture,
+            &mut self.session,
+            self.scene.as_mut(),
+            &state,
+        )
     }
 
     /// Whether a drag is under way in a panel's own window.
@@ -401,6 +454,9 @@ impl App {
         let Some(view) = self.panels.get_mut(&panel) else {
             return Ok(None);
         };
+        if let Some(menu) = &view.menu {
+            menu.draw(&mut list, layers::MENU);
+        }
         if list == view.list && !view.fresh {
             view.scratch = list;
             return Ok(None);
@@ -466,6 +522,9 @@ impl App {
 
     /// Where something on a panel is in its window, for a script to tap.
     pub fn panel_target(&mut self, panel: Panel, what: &str) -> Option<Vec2> {
+        if let Some(what) = what.strip_prefix("field:") {
+            return self.field_target(Some(panel), what);
+        }
         let (width, height) = self.panels.get(&panel)?.size;
         let rect = Rect::from_xywh(0.0, 0.0, width as f32, height as f32);
         self.host.window_target(&self.session, panel, rect, what)

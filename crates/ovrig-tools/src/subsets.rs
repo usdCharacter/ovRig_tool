@@ -69,9 +69,11 @@ use crate::lasso::{self, Lasso};
 use crate::mesh_loops::Links;
 use crate::mesh_marks::{self, MeshMarks};
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, Heat, Session, Transaction, WorkspaceId};
+use ovrig_core::{Command, Heat, Panel, Session, Transaction, WorkspaceId};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{close, layers, theme, Closer, Icon, MenuRow, TextField, TextOutcome};
+use ovrig_overlay::{
+    close, layers, theme, Closer, FieldLook, Icon, MenuRow, TextField, TextOutcome,
+};
 use ovrig_types::draw::DrawList;
 use ovrig_types::math;
 use ovrig_types::{
@@ -114,6 +116,8 @@ const WIRE: Rgba = Rgba::new(0.0, 0.0, 0.0, 0.55);
 const AXES: [&str; 3] = ["X", "Y", "Z"];
 /// How many subsets the list shows at once.
 const LIST_ROWS: usize = 8;
+/// The height of the filter over the list.
+const FIND: f32 = 30.0;
 const LAYER: u32 = layers::EDITOR;
 
 const DIM: Rgba = Rgba::new(0.55, 0.56, 0.6, 1.0);
@@ -228,6 +232,7 @@ fn wrapped(text: &str, width: f32, size: f32, most: usize) -> Vec<String> {
 #[derive(Clone, Debug)]
 struct Entry {
     subset: Subset,
+    path: String,
     /// What it holds, as it is drawn: a stroke under way has changed it
     /// here and nowhere else.
     keys: BTreeSet<Key>,
@@ -289,6 +294,8 @@ enum Naming {
 enum What {
     Header,
     Label,
+    /// The filter over the list.
+    Find,
     /// Why something was refused, or what is wrong with a family.
     Wrong,
     Row(usize),
@@ -400,6 +407,9 @@ struct Subsets {
     mesh: Option<PathId>,
     mesh_name: String,
     list: Vec<Entry>,
+    /// The filter over the list, and whether it has the keyboard.
+    find: TextField,
+    finding: bool,
     /// The subsets put away, by name.
     hidden: BTreeSet<String>,
     /// The colour each subset has, by name: its place in [`PALETTE`].
@@ -587,6 +597,7 @@ impl Subsets {
             .map(|subset| {
                 let indices = ctx.scene.subset_indices(subset.prim);
                 Entry {
+                    path: ctx.scene.path_text(subset.prim).unwrap_or_default(),
                     keys: keys_of(subset.element, &indices),
                     subset,
                 }
@@ -609,8 +620,22 @@ impl Subsets {
                 self.slots.push((name.to_string(), free));
             }
         }
-        self.top = self.top.min(self.list.len().saturating_sub(LIST_ROWS));
+        if !self.find.filters() {
+            self.find = TextField::for_filter("Find a subset");
+        }
+        self.finding &= !self.list.is_empty();
+        self.scroll(0);
         self.shown += 1;
+    }
+
+    /// The subsets the filter keeps, by their place in the list.
+    fn kept(&self) -> Vec<usize> {
+        let filter = self.find.filter();
+        let keeps = |i: &usize| {
+            let entry = &self.list[*i];
+            filter.keeps(&entry.subset.name, &entry.path)
+        };
+        (0..self.list.len()).filter(keeps).collect()
     }
 
     /// Reads the list again when an edit, an undo or the time has changed
@@ -1283,6 +1308,7 @@ impl Subsets {
                     }
                 }
             }
+            What::Find => self.finding = true,
             What::Invert => self.invert(ctx),
             What::Eye(i) => {
                 if let Some(entry) = self.list.get(i) {
@@ -1413,6 +1439,10 @@ impl Subsets {
                         indices: Vec::new(),
                     },
                 );
+                if !self.find.filter().keeps(&text, "") {
+                    // What was just made is not left out of sight.
+                    self.find.apply(&TextInput::Clear);
+                }
                 self.active = Some(text);
             }
             Naming::Rename(name) => {
@@ -1488,8 +1518,28 @@ impl Subsets {
                 false,
             )]);
         }
+        let kept = self.kept();
+        if !self.list.is_empty() {
+            let wide = WIDTH - PAD * 2.0 - 2.0;
+            b.items.push(Item {
+                rect: Rect::from_xywh(origin.x + PAD + 1.0, b.y + 2.0, wide, FIND - 4.0),
+                what: What::Find,
+                text: String::new(),
+                detail: String::new(),
+                on: self.finding,
+            });
+            b.y += FIND;
+            if kept.is_empty() {
+                b.line(vec![cell(
+                    What::Label,
+                    "Nothing has that in its name",
+                    false,
+                )]);
+            }
+        }
         let active = self.active.as_deref();
-        for (i, entry) in self.list.iter().enumerate().skip(self.top).take(LIST_ROWS) {
+        for &i in kept.iter().skip(self.top).take(LIST_ROWS) {
+            let entry = &self.list[i];
             let subset = &entry.subset;
             let held = counted(subset.element, entry.keys.len());
             let detail = match (subset.family.is_empty(), subset.problem.is_empty()) {
@@ -1514,14 +1564,14 @@ impl Subsets {
                 });
             }
         }
-        if self.list.len() > LIST_ROWS {
+        if kept.len() > LIST_ROWS {
             b.line(vec![cell(
                 What::Label,
                 &format!(
                     "{} to {} of {}",
                     self.top + 1,
-                    (self.top + LIST_ROWS).min(self.list.len()),
-                    self.list.len()
+                    (self.top + LIST_ROWS).min(kept.len()),
+                    kept.len()
                 ),
                 false,
             )]);
@@ -1621,6 +1671,7 @@ impl Subsets {
         match what {
             What::Header => "header".into(),
             What::Label => "label".into(),
+            What::Find => "find".into(),
             What::Wrong => "wrong".into(),
             What::Row(i) => format!("row:{}", named(i)),
             What::Eye(i) => format!("eye:{}", named(i)),
@@ -1649,7 +1700,7 @@ impl Subsets {
     }
 
     fn scroll(&mut self, rows: i64) {
-        let most = self.list.len().saturating_sub(LIST_ROWS) as i64;
+        let most = self.kept().len().saturating_sub(LIST_ROWS) as i64;
         self.top = (self.top as i64 + rows).clamp(0, most) as usize;
     }
 
@@ -1662,6 +1713,18 @@ impl Subsets {
                 What::Header => {
                     let text = font::fit(&item.text, r.width() - close::ROOM - 8.0, 13.0);
                     list.text(text_at, 13.0, HEADER, &text, LAYER + 2);
+                }
+                What::Find => {
+                    let edge = if item.on { theme::ACTIVE } else { theme::LINE };
+                    list.rect(r, 4.0, WELL, edge, LAYER + 1);
+                    let look = FieldLook {
+                        size: 12.0,
+                        typed: item.on,
+                        alpha: 1.0,
+                        layer: LAYER + 1,
+                        spare: 0.0,
+                    };
+                    self.find.draw_in(list, r, look);
                 }
                 What::Label | What::Wrong => {
                     let colour = if item.what == What::Wrong { WRONG } else { DIM };
@@ -2071,6 +2134,7 @@ impl Tool for Subsets {
         let mut words = vec![
             format!("open={}", self.mesh_name),
             format!("subsets={}", self.list.len()),
+            format!("rows={}", self.kept().len()),
             format!(
                 "active={}",
                 active.map_or("none", |e| e.subset.name.as_str())
@@ -2158,8 +2222,10 @@ impl Tool for Subsets {
         // A subset out of the list's sight is brought into it.
         let name = what.strip_prefix("row:").or(what.strip_prefix("eye:"));
         if let Some(at) = name.and_then(|name| self.entry(name)) {
+            let at = self.kept().iter().position(|i| *i == at)?;
             if at < self.top || at >= self.top + LIST_ROWS {
-                self.top = at.min(self.list.len().saturating_sub(LIST_ROWS));
+                self.top = at;
+                self.scroll(0);
             }
         }
         let layout = self.layout(pane);
@@ -2222,13 +2288,46 @@ impl Tool for Subsets {
         }
     }
 
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        let find =
+            (self.mesh.is_some() && !self.list.is_empty()).then_some((&self.find, self.finding));
+        let naming = self.naming.iter().map(|(_, field)| (field, true));
+        find.into_iter().chain(naming).collect()
+    }
+
+    fn focus_field(&mut self, _window: Option<Panel>, _field: usize) {
+        // One that is typed in has the keyboard already: it is the filter.
+        self.naming = None;
+        self.finding = true;
+    }
+
     fn wants_text(&self) -> bool {
-        self.naming.is_some()
+        self.naming.is_some() || self.finding
     }
 
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
         let Some((naming, field)) = self.naming.as_mut() else {
-            return Ok(false);
+            if !self.finding {
+                return Ok(false);
+            }
+            let before = self.find.filter().clone();
+            let outcome = self.find.apply(input);
+            self.finding = outcome == TextOutcome::Editing;
+            if outcome == TextOutcome::Cancelled {
+                self.find.set_text("");
+            }
+            if *self.find.filter() != before {
+                self.top = 0;
+            }
+            // Enter takes the first there is.
+            if matches!(outcome, TextOutcome::Submitted(_)) && !self.find.filter().is_empty() {
+                if let Some(first) = self.kept().first() {
+                    self.active = Some(self.list[*first].subset.name.clone());
+                    self.shown += 1;
+                    self.top = 0;
+                }
+            }
+            return Ok(true);
         };
         let naming = naming.clone();
         match field.apply(input) {
@@ -2265,6 +2364,7 @@ impl Tool for Subsets {
                 device,
                 modifiers,
             } => {
+                self.finding = false;
                 if layout.panel.contains(*position) {
                     self.naming = None;
                     let hit = layout
@@ -3763,6 +3863,30 @@ mod tests {
         r.frame();
         assert!(r.says("open=Body") && r.says("subsets=1"));
         assert_eq!(r.face_colour(1), lit(PALETTE[0]));
+    }
+
+    #[test]
+    fn the_list_is_filtered_and_enter_takes_the_first() {
+        let mut r = Rig::open();
+        assert!(!r.has("find"), "there is nothing to find");
+        for name in ["lip_up", "lip_low", "cheek"] {
+            r.add("point", name);
+        }
+        r.tap("find");
+        assert!(r.tool.wants_text());
+        r.type_in("");
+        assert!(r.says("active=cheek") && r.says("rows=3"), "{}", r.said());
+        r.tap("find");
+        r.type_in("LIP*w|brow");
+        assert!(!r.tool.wants_text());
+        assert!(r.says("active=lip_low") && r.says("rows=1"), "{}", r.said());
+        assert!(!r.has("row:cheek") && r.has("eye:lip_low"));
+        // One that is made shows, whatever was looked for.
+        r.add("point", "chin");
+        assert!(r.says("rows=4") && r.has("row:chin"));
+        r.tap("find");
+        r.type_in("nothing[");
+        assert!(r.says("rows=0") && r.says("active=chin"), "{}", r.said());
     }
 
     #[test]

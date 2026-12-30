@@ -221,6 +221,21 @@ impl Coming {
         }
     }
 
+    /// Strokes that were in a hand go to the stage. They are the newest
+    /// steps, which this may have seen already or not.
+    fn run(&mut self, labels: &[String], numbers: &[u64], undone: usize) {
+        let theirs = |turn: &Turn| matches!(turn, Turn::Known(step) if numbers.contains(step));
+        self.done.retain(|turn| !theirs(turn));
+        self.undone.clear();
+        let mut turns: Vec<Turn> = match numbers {
+            [] => vec![Turn::Other; labels.len()],
+            some => some.iter().map(|step| Turn::Known(*step)).collect(),
+        };
+        let back = turns.split_off(turns.len() - undone);
+        self.done.extend(turns);
+        self.undone.extend(back.into_iter().rev());
+    }
+
     fn edit(&mut self, making: Option<&Making>, renamed: &[[PathId; 2]]) {
         let before = (self.hand.clone(), self.there.clone());
         self.undone.clear();
@@ -349,6 +364,11 @@ impl Studio {
             }
             match step {
                 Step::Undo | Step::Redo => coming.turn(step, &self.shifts, &self.renamed),
+                Step::Run {
+                    labels,
+                    numbers,
+                    undone,
+                } => coming.run(labels, numbers, *undone),
                 Step::Edit => {
                     let number = asked - (steps.len() - 1 - n) as u64;
                     let theirs = |m: &&Making| m.step == number && !m.left;

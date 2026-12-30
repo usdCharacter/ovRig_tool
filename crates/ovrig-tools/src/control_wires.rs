@@ -71,7 +71,7 @@ struct Drawn {
 #[derive(Default)]
 pub struct ControlWires {
     lines: Vec<GuideLine>,
-    stamp: Option<(u64, u64)>,
+    stamp: Option<(u64, u64, u64)>,
     drawn: Vec<Drawn>,
     picked: Option<PathId>,
     occlusion: Occlusion,
@@ -97,16 +97,26 @@ struct Occlusion {
 impl Occlusion {
     /// Brings the answers up to `middles`, which `key` stands for. While they
     /// move (`rolling`) the older answers do for a while; those that hold
-    /// still are asked for, once.
+    /// still are asked for, once. A scene that is `away` with an edit casts
+    /// no rays, and says that nothing is hidden: the older answers do until
+    /// it is back, and what it says meanwhile is not kept as the answer.
     fn renew(
         &mut self,
         key: u64,
         middles: &[math::Vec3],
         rolling: bool,
+        away: bool,
         ask: impl FnOnce(&[math::Vec3]) -> Vec<bool>,
     ) {
         let still = std::mem::replace(&mut self.last, key) == key;
         if self.key == Some(key) {
+            return;
+        }
+        if away {
+            if self.hidden.len() != middles.len() {
+                self.hidden = ask(middles);
+            }
+            self.key = None;
             return;
         }
         self.old += 1;
@@ -166,7 +176,13 @@ fn distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
 impl ControlWires {
     /// Reads the guides again when the rig or the time has changed.
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session) {
-        let stamp = (session.structure_epoch, session.time().to_bits());
+        // A wire's colour and how faint it is can follow a value, an IK/FK
+        // switch's say, so an edit that changes no structure is one too.
+        let stamp = (
+            session.structure_epoch,
+            session.time().to_bits(),
+            session.history.changes(),
+        );
         if self.stamp != Some(stamp) {
             self.lines = scene.guide_lines();
             self.stamp = Some(stamp);
@@ -229,9 +245,10 @@ impl ControlWires {
         let time = session.time().to_bits();
         let runs = std::mem::replace(&mut self.time, time) != time;
         let rolling = scene.overriding() && !session.unsettled() || runs || session.playing;
-        self.occlusion.renew(key, &middles, rolling, |points| {
-            scene.touch_occluded(eye, points)
-        });
+        self.occlusion
+            .renew(key, &middles, rolling, session.landing, |points| {
+                scene.touch_occluded(eye, points)
+            });
         let covered = &self.occlusion.hidden[..];
 
         let projector = view.projector();
@@ -332,6 +349,12 @@ impl Tool for ControlWires {
     }
 
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
+        if let Gesture::Hover { position, .. } = gesture {
+            // By the wires as last drawn: what a press here would take.
+            let on = active(ctx.session) && !ctx.session.playing;
+            ctx.session.over_wire = on.then(|| self.control_at(*position)).flatten();
+            return Ok(false);
+        }
         if !active(ctx.session) || ctx.session.playing {
             return Ok(false);
         }
@@ -383,7 +406,9 @@ impl Tool for ControlWires {
                 min: Vec2::new(wire.bounds.min.x - pad.x, wire.bounds.min.y - pad.y),
                 max: Vec2::new(wire.bounds.max.x + pad.x, wire.bounds.max.y + pad.y),
             });
-            let chosen = selected.contains(&wire.control);
+            // The wire a press would take is lit as a chosen one is.
+            let chosen =
+                selected.contains(&wire.control) || ctx.session.over_wire == Some(wire.control);
             let (width, colour) = if chosen {
                 let c = wire.colour;
                 let lift = |v: f32| v + (1.0 - v) * 0.5;
@@ -405,7 +430,8 @@ impl Tool for ControlWires {
 
     fn describe(&self) -> Option<String> {
         let covered = self.occlusion.hidden.iter().filter(|h| **h).count();
-        let mut text = format!("wires={} covered={covered}", self.drawn.len());
+        let faint = self.drawn.iter().filter(|w| w.colour.a < 1.0).count();
+        let mut text = format!("wires={} covered={covered} faint={faint}", self.drawn.len());
         if let Some(picked) = self.picked {
             text.push_str(&format!(" picked={}", picked.0));
         }
@@ -475,13 +501,42 @@ mod tests {
     }
 
     #[test]
+    fn what_a_scene_that_is_away_says_is_not_kept() {
+        let middles: Vec<math::Vec3> = (0..20).map(|i| [f64::from(i), 0.0, 0.0]).collect();
+        let mut occlusion = Occlusion::default();
+        // Whether it asks, and how many are hidden then. Away, none are.
+        let renew = |o: &mut Occlusion, key, away: bool| {
+            let mut asked = false;
+            o.renew(key, &middles, false, away, |points| {
+                asked = true;
+                points.iter().map(|p| !away && p[0] >= 15.0).collect()
+            });
+            (asked, o.hidden.iter().filter(|h| **h).count())
+        };
+        assert_eq!(renew(&mut occlusion, 1, false), (true, 5));
+        // An undo lands: its pose is shown while the scene is still away.
+        assert_eq!(renew(&mut occlusion, 2, true), (false, 5), "the older do");
+        assert_eq!(renew(&mut occlusion, 2, true), (false, 5));
+        assert_eq!(
+            renew(&mut occlusion, 2, false),
+            (true, 5),
+            "asked once back"
+        );
+        assert_eq!(renew(&mut occlusion, 2, false), (false, 5));
+        // With none of that size to go by it shows all, and asks again.
+        let mut fresh = Occlusion::default();
+        assert_eq!(renew(&mut fresh, 1, true), (true, 0));
+        assert_eq!(renew(&mut fresh, 1, false), (true, 5), "not kept");
+    }
+
+    #[test]
     fn a_drag_goes_by_older_answers_until_it_holds_still_or_ends() {
         let middles: Vec<math::Vec3> = (0..20).map(|i| [f64::from(i), 0.0, 0.0]).collect();
         let mut occlusion = Occlusion::default();
         // Whether it asks, and how many are hidden then: all past `edge`.
         let renew = |o: &mut Occlusion, key, rolling, edge: f64| {
             let mut asked = false;
-            o.renew(key, &middles, rolling, |points| {
+            o.renew(key, &middles, rolling, false, |points| {
                 asked = true;
                 points.iter().map(|p| p[0] >= edge).collect()
             });
@@ -525,6 +580,30 @@ mod tests {
         r.session.hidden.insert(all[0]);
         r.session.mesh_panel = "";
         assert_eq!(drawn(&mut r), all[1..]);
+    }
+
+    #[test]
+    fn a_pointer_within_reach_of_a_wire_says_whose_it_is() {
+        let mut r = rig();
+        let mut tool = ControlWires::default();
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(800, 600)), 800, 600);
+        tool.draw(&mut ctx(&mut r), &mut viewport).unwrap();
+        let control = tool.drawn[0].control;
+        let at = on_wire(&tool, control);
+        let hover = |position| Gesture::Hover {
+            device: PointerDevice::Mouse,
+            position,
+        };
+        assert!(!tool.on_gesture(&mut ctx(&mut r), &hover(at)).unwrap());
+        assert_eq!(r.session.over_wire, Some(control), "what a tap here takes");
+        let off = Vec2::new(-50.0, -50.0);
+        assert!(!tool.on_gesture(&mut ctx(&mut r), &hover(off)).unwrap());
+        assert_eq!(r.session.over_wire, None);
+        // Not while it plays: a tap takes no wire then.
+        tool.on_gesture(&mut ctx(&mut r), &hover(at)).unwrap();
+        r.session.playing = true;
+        tool.on_gesture(&mut ctx(&mut r), &hover(at)).unwrap();
+        assert_eq!(r.session.over_wire, None);
     }
 
     #[test]

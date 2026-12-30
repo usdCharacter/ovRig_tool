@@ -42,7 +42,7 @@
 //! Replaces: graphEditorModel, graphEditorUI, graphModel, graphCanvas, graphScreen, pathCurveModel.
 
 use crate::{picker, Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, SelectMode, Session, Transaction};
+use ovrig_core::{Command, Panel, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::{close, layers, theme, Closer, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
@@ -542,10 +542,13 @@ pub fn dock_pane(view: Rect) -> Rect {
 
 /// The docked editor's plot. Its frame axis is the timeline's: the first
 /// and the last frame of the scene sit [`ovrig_timeline::EDGE`] in from
-/// the pane's sides, so a key is right above its mark in the key lane.
+/// the pane's sides, past the timeline's buttons, so a key is right above its mark in the key lane.
 pub fn dock_plot(pane: Rect) -> Rect {
     Rect {
-        min: Vec2::new(pane.min.x + ovrig_timeline::EDGE, pane.min.y + TOP),
+        min: Vec2::new(
+            pane.min.x + ovrig_timeline::transport_width(pane.width()) + ovrig_timeline::EDGE,
+            pane.min.y + TOP,
+        ),
         max: Vec2::new(pane.max.x - ovrig_timeline::EDGE, pane.max.y - 6.0),
     }
 }
@@ -2669,6 +2672,11 @@ impl Tool for GraphEditor {
         Ok(())
     }
 
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        let typing = self.typing.iter();
+        typing.map(|typing| (&typing.text, true)).collect()
+    }
+
     fn wants_text(&self) -> bool {
         self.typing.is_some()
     }
@@ -3172,7 +3180,8 @@ mod tests {
         );
         let first = frame.to_screen(plot, frame.t0, 0.0).x;
         let last = frame.to_screen(plot, frame.t1, 0.0).x;
-        assert!((first - (pane.min.x + ovrig_timeline::EDGE)).abs() < 1e-3);
+        let left = ovrig_timeline::transport_width(pane.width()) + ovrig_timeline::EDGE;
+        assert!((first - (pane.min.x + left)).abs() < 1e-3);
         assert!((last - (pane.max.x - ovrig_timeline::EDGE)).abs() < 1e-3);
         assert!(command(&mut tool, &mut r, "graph_editor.dock"));
         assert!(drawn(&mut tool, &mut r).editor_overlay.dim_scene > 0.0);
