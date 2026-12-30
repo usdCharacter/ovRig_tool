@@ -120,6 +120,14 @@ pub trait Tool {
         false
     }
 
+    /// Whether the gesture just given to the tool begins work that turned out
+    /// not to be ready after all ([`Tool::not_yet`] is asked first, and the
+    /// answer can change by the time the work begins): nothing was done, and
+    /// it is given again as if that had said so. Tells it once.
+    fn put_off(&mut self) -> bool {
+        false
+    }
+
     /// Whether a command of the tool's asks for what is still being read away
     /// from the thread that draws. It is given again a frame later, before
     /// anything done after it, until this says no.

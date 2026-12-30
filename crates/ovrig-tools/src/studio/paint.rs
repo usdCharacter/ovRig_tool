@@ -14,7 +14,9 @@ use crate::weights::{colour as heat_colour, Display};
 use crate::ToolContext;
 use ovrig_core::{Command, Heat, LivePoints, Session, Transaction};
 use ovrig_overlay::studio::View;
-use ovrig_types::{Brush, PathId, Result, Rgba, SculptTarget, SkinRows, SkinShare, Vec2};
+use ovrig_types::{
+    Brush, Error, PathId, Result, Rgba, SculptTarget, SkinRows, SkinShare, Status, Vec2,
+};
 
 /// What has no weight is shown as: clay, not a colour of the ramp.
 const CLAY: [f32; 3] = [0.4, 0.4, 0.41];
@@ -57,10 +59,23 @@ pub enum Began {
     Missed,
     /// It cannot be drawn, and why.
     Refused(String),
+    /// What it is to be on is still being made ready: it is to be tried
+    /// again.
+    NotYet,
     /// The shape is not on enough to be sculpted, in so many words.
     TooLittle(String),
     /// It is under way.
     Yes,
+}
+
+impl Began {
+    /// What the mesh in hand had against it.
+    pub fn failed(error: Error) -> Began {
+        match error.status {
+            Status::Pending => Began::NotYet,
+            _ => Began::Refused(error.message),
+        }
+    }
 }
 
 /// How a stroke's end went.
@@ -809,7 +824,7 @@ impl Paint {
             let (origin, direction) = ctx.view.ray(at);
             let met = ctx.scene.mesh_cast(origin, direction).map(|hit| hit.mesh);
             return Ok(if met == Some(self.mesh) {
-                Began::Refused(error.message)
+                Began::failed(error)
             } else {
                 Began::Missed
             });
@@ -840,7 +855,7 @@ impl Paint {
             ..brush(radius)
         };
         if let Err(error) = self.pen.begin(ctx, at, hit, &brush, false, press) {
-            return Ok(Began::Refused(error.message));
+            return Ok(Began::failed(error));
         }
         self.lay(ctx)?;
         Ok(Began::Yes)

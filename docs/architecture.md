@@ -561,6 +561,11 @@ is away, but in the workspace where shapes and weights are worked on: the tools
 there write by the outbox, and its gizmo and control wires, which do not move a
 rig that is being compiled, say so by `Tool::not_yet`.
 
+That answer can be out of date by the time the work begins: the mesh in hand turns
+out to be of the pose before and is opened anew. The tool then does nothing with
+the press and says so by `Tool::put_off`, and the app holds it again with all
+that came after it. Only a refusal that stays is said to the artist.
+
 Still made on the thread that draws, because what follows needs the result at
 once: picking a control of the half of a limb that is not in charge (the drag
 that begins there has to find the limb switched, `ikfk::present`), and choosing

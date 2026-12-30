@@ -329,6 +329,7 @@ fn a_locked_joint_refuses_the_pen_and_writes_nothing() {
         "the skin takes the drag, so nothing else does"
     );
     assert!(r.said().contains("refused=\"Hip_is_locked"), "{}", r.said());
+    assert!(!r.tool.put_off(), "and does not have it given again");
     r.end(PEN);
     assert!(r.session.outbox.is_empty());
     r.tap("lock");
@@ -1092,6 +1093,7 @@ fn before_shows_the_mesh_without_the_shape_and_refuses_the_pen() {
     assert!(r.begin(PEN) && r.says("stroke=no"));
     r.end(PEN);
     assert!(r.said().contains("refused=\"Before_shows"), "{}", r.said());
+    assert!(!r.tool.put_off());
     r.release(true);
     r.settle();
     assert!(r.says("mode=none") && !r.scene.overriding());
