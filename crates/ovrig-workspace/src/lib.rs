@@ -868,6 +868,26 @@ impl Host {
         found
     }
 
+    /// Whether an active tool is to be given a command later
+    /// ([`Tool::not_now`]).
+    pub fn not_now(
+        &mut self,
+        command: &str,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        view: &ViewState,
+    ) -> bool {
+        let active = self.active(session).clone();
+        let mut ctx = ToolContext {
+            session,
+            scene,
+            view,
+        };
+        (self.tools.iter_mut())
+            .filter(|t| active.tools.contains(&t.info().id))
+            .any(|t| t.not_now(&mut ctx, command))
+    }
+
     /// Whether an active tool is to be given a gesture later
     /// ([`Tool::not_yet`]).
     pub fn not_yet(

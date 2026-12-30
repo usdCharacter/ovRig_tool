@@ -1249,6 +1249,9 @@ when the wheel opens on the mesh (`Scene::sculpt_ahead`). The wheel then opens
 the skin and the shape under it itself, a frame apart, and the brush that is
 chosen takes the one it needs (`studio/early.rs`); how a shape stands in the
 pose is left until then, as edits wait for it (`InHand::early`).
+What is chosen on the wheel before the shapes are listed waits for them in the
+app's own queue, with all that is done after it, and is given again each frame
+(`Tool::not_now`, `Scene::shapes_ready`): the drawing thread does not.
 
 Compiling that rig takes seconds, on the first shape and after an edit that
 adds, removes or renames one. So the app has it done ahead of time

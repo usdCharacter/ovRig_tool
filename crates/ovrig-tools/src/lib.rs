@@ -120,6 +120,13 @@ pub trait Tool {
         false
     }
 
+    /// Whether a command of the tool's asks for what is still being read away
+    /// from the thread that draws. It is given again a frame later, before
+    /// anything done after it, until this says no.
+    fn not_now(&mut self, _ctx: &mut ToolContext<'_>, _command: &str) -> bool {
+        false
+    }
+
     /// The workspace has been left for one without this tool, so nothing the
     /// tool holds ahead of the stage may stay: no drag, stroke or preview.
     /// Asked once a frame until it returns that nothing is left; an edit on

@@ -1208,6 +1208,56 @@ CheckShapes(const std::string &file)
         ovrig_scene_undo(edited); // the layer is the other scene's too
         ovrig_scene_close(edited);
     }
+    // While another thread lists them, whoever asks whether they are ready is
+    // told at once, and has all of them after.
+    if (ovrig_scene_t *const raced = Open(file)) {
+        const ovrig_path_id_t of = Id(raced, "/Asset/Rig/Shapes");
+        const ovrig_path_id_t bumped = Id(raced, "/Asset/Rig/Shapes/Bump");
+        bool all = true, begun = true, waits = true;
+        for (int i = 0; i < 40; ++i) {
+            ovrig_standing_t *standing = nullptr;
+            ovrig_scene_sculpt_ahead(raced, Id(raced, "/Asset/Strip"),
+                                     &standing);
+            begun = begun && standing;
+            bool early = true;
+            ovrig_scene_shapes_ready(raced, &early);
+            waits = waits && !early;
+            std::thread lists([standing] {
+                ovrig_standing_find(standing);
+                ovrig_standing_close(standing);
+            });
+            if (i % 2) {
+                std::this_thread::sleep_for(std::chrono::microseconds(50 * i));
+            }
+            bool ready = false;
+            while (ovrig_scene_shapes_ready(raced, &ready) == OVRIG_OK &&
+                   !ready) {
+                std::this_thread::yield();
+            }
+            all = all &&
+                  ovrig_scene_shapes(raced, of, shapes, 4, &n) == OVRIG_OK &&
+                  n == 2 && shapes[1].prim == bumped;
+            lists.join();
+            // Prims that come and go have them listed anew.
+            ovrig_edit_t *edit = nullptr;
+            ovrig_scene_begin_edit(raced, Str("Delete"), &edit);
+            ovrig_edit_remove_prim(edit, bumped);
+            all = all && ovrig_edit_commit(edit) == OVRIG_OK &&
+                  ovrig_scene_undo(raced) == OVRIG_OK;
+        }
+        Check(begun && all, "listed by two threads at once they are the same");
+        Check(waits, "and are not ready before the other thread has begun");
+        ovrig_standing_t *dropped = nullptr;
+        bool ready = false;
+        Check(ovrig_scene_sculpt_ahead(raced, Id(raced, "/Asset/Strip"),
+                                       &dropped) == OVRIG_OK &&
+                  dropped,
+              "they are to be listed once more");
+        ovrig_standing_close(dropped);
+        Check(ovrig_scene_shapes_ready(raced, &ready) == OVRIG_OK && ready,
+              "and are nobody's to wait for when that is dropped");
+        ovrig_scene_close(raced);
+    }
     Check(OpenAhead(scene, mesh) && !OpenAhead(scene, bend),
           "of a mesh, and nothing else");
     Check(ovrig_scene_shapes(scene, mover, shapes, 4, &n) == OVRIG_OK &&
