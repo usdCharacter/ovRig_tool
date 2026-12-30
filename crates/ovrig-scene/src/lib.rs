@@ -1854,6 +1854,15 @@ fn arm_order(arm: ArcArm) -> usize {
     }
 }
 
+impl NullScene {
+    /// Counts a pose, if values were put up since the last one.
+    fn pose_now(&mut self) {
+        if std::mem::take(&mut self.unposed) {
+            self.posed.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
 /// An in-memory scene: one rig with a few movers in two spaces, values held
 /// in a map, undo by snapshot. Behaves like the native scene at the API.
 #[derive(Debug)]
@@ -1925,6 +1934,12 @@ pub struct NullScene {
     pub poses_read_by: std::sync::Arc<std::sync::OnceLock<std::thread::ThreadId>>,
     /// [`Scene::warm_cost`], as a test has it.
     pub warm_cost: f64,
+    /// How often the rig was posed for values a drag put up: once when a
+    /// pose is taken, and once for each read of a published value that
+    /// comes after new values and before a pose, as the native scene has
+    /// to evaluate for such a read.
+    pub posed: Arc<std::sync::atomic::AtomicU64>,
+    unposed: bool,
     /// Has edits compile until a test says it is done, and what then keeps
     /// the rig from evaluating with the last of them.
     pub compiles: Option<Arc<AtomicBool>>,
@@ -2424,6 +2439,8 @@ impl NullScene {
             timed: false,
             poses_read_by: Default::default(),
             warm_cost: 0.0,
+            posed: Arc::default(),
+            unposed: false,
             compiles: None,
             refuses: None,
             locked: None,
@@ -3779,6 +3796,7 @@ impl Scene for NullScene {
             return None;
         }
         self.pending = false;
+        self.pose_now();
         self.generation += 1;
         self.cache
             .insert(self.time.round() as i64, FrameState::Cached);
@@ -4536,6 +4554,7 @@ impl Scene for NullScene {
         }
         self.overrides = values.iter().cloned().collect();
         self.pending = true;
+        self.unposed = true;
         Ok(())
     }
 
@@ -6166,6 +6185,7 @@ impl Scene for NullScene {
     }
 
     fn published_values(&mut self, property: PathId) -> Option<Vec<f64>> {
+        self.pose_now();
         if let Some(values) = self.published.get(&property) {
             return Some(values.clone());
         }

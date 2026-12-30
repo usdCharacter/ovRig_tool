@@ -5040,6 +5040,82 @@ mod tests {
         }
     }
 
+    /// A drag made while the scene is away is played when it is back, all
+    /// its moves in one frame. That frame poses the rig for the last
+    /// of them: no tool has the scene evaluate for a move it is given. (The
+    /// shape editor read its weights for every gesture, and a drag of 30
+    /// moves was 32 poses in one frame, a third of a second on a biped.)
+    #[test]
+    fn a_held_drag_is_played_without_a_pose_for_each_move() {
+        use ovrig_types::math;
+        let mut app = null_app("rig.rig");
+        let scene = NullScene::new();
+        let posed = scene.posed.clone();
+        app.scene = Box::new(scene);
+        let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        app.session
+            .selection
+            .apply(ovrig_core::SelectMode::Replace, &[hand]);
+        app.key(&KeyChord::plain("f")).unwrap();
+        for n in 0..4 {
+            app.frame(f64::from(n) / 60.0, 1.0 / 60.0).unwrap();
+        }
+        let tx = app.scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        let before = math::translation(&app.scene.control_frame(hand).unwrap().world);
+        let centre = app.viewport.view().project(before).unwrap();
+        // An edit takes the scene away for a while.
+        app.lag = std::time::Duration::from_millis(300);
+        leave(&mut app, tx, 0.0);
+        app.frame(1.0, 1.0 / 60.0).unwrap();
+        assert!(app.busy());
+        app.lag = std::time::Duration::ZERO;
+        let put = |app: &mut App, phase, dx: f32| {
+            let clock = app.clock + 0.004;
+            let mut sample = PointerSample::new(
+                PointerDevice::Mouse,
+                phase,
+                1,
+                clock,
+                centre.x + dx,
+                centre.y,
+            );
+            sample.pressure = if phase == PointerPhase::Up { 0.0 } else { 0.6 };
+            app.pointer(&sample).unwrap();
+        };
+        put(&mut app, PointerPhase::Down, 0.0);
+        for step in 1..=30 {
+            put(&mut app, PointerPhase::Move, 3.0 * step as f32);
+        }
+        put(&mut app, PointerPhase::Up, 90.0);
+        assert!(app.busy(), "the drag was made while the scene was away");
+        assert!(app.held.len() >= 30, "{} held", app.held.len());
+        let (was, depth) = (
+            posed.load(Ordering::Relaxed),
+            app.session.history.undo_depth(),
+        );
+        // The scene comes back, and the frame it comes back in plays them.
+        let began = std::time::Instant::now();
+        while app.busy() && app.session.history.undo_depth() == depth {
+            assert!(began.elapsed().as_secs() < 20, "never back");
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+        }
+        let poses = posed.load(Ordering::Relaxed) - was;
+        for _ in 0..3 {
+            app.wait_for_commits().unwrap();
+            app.frame(app.clock + 1.0, 0.016).unwrap();
+        }
+        assert!(app.held.is_empty());
+        // The edit that had the scene, and the drag as one step.
+        assert_eq!(app.session.history.undo_depth(), depth + 2);
+        let after = math::translation(&app.scene.control_frame(hand).unwrap().world);
+        assert!(
+            math::length(math::sub(after, before)) > 0.01,
+            "the hand moved"
+        );
+        // One for what the drag put up, one for its end taking that down.
+        assert!(poses <= 2, "{poses} poses for one frame's held moves");
+    }
+
     /// An app over the demo rig with its hand selected and every errand of
     /// the scene's taking a while.
     fn slow_app(workspace: &str) -> (App, ovrig_types::PathId) {
