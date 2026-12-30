@@ -1,6 +1,7 @@
 // Sculpting blend shapes in a pose -- see shapes.h.
 #include "shapes.h"
 #include "ovrig/guard.h"
+#include "rigExec/api/stageReading.h"
 
 #include "pxr/base/gf/range3d.h"
 #include "pxr/base/tf/token.h"
@@ -8,8 +9,10 @@
 #include "pxr/usd/usd/relationship.h"
 
 #include <condition_variable>
+#include <chrono>
 #include <exception>
 #include <map>
+#include <optional>
 #include <system_error>
 #include <utility>
 
@@ -61,9 +64,71 @@ ToClose()
     return *closing;
 }
 
+// The compile ahead of time that runs or is about to, and how many wait for
+// the lock who are not to wait for it.
+struct Ahead {
+    std::mutex mutex;
+    std::shared_ptr<rigExec::RigExecStageReading> reading;
+    int wanted = 0;
+};
+
+Ahead &
+TheAhead()
+{
+    static Ahead *const ahead = new Ahead;
+    return *ahead;
+}
+
+// While one stands, the thread's compile can be stopped. Null where someone
+// waits already, and then there is to be none.
+class AheadScope {
+public:
+    AheadScope()
+    {
+        const std::lock_guard<std::mutex> held(TheAhead().mutex);
+        if (TheAhead().wanted == 0) {
+            _reading = std::make_shared<rigExec::RigExecStageReading>();
+            TheAhead().reading = _reading;
+        }
+    }
+    ~AheadScope()
+    {
+        const std::lock_guard<std::mutex> held(TheAhead().mutex);
+        if (TheAhead().reading == _reading) {
+            TheAhead().reading.reset();
+        }
+    }
+    AheadScope(const AheadScope &) = delete;
+    AheadScope &operator=(const AheadScope &) = delete;
+    const std::shared_ptr<rigExec::RigExecStageReading> &Reading() const
+    {
+        return _reading;
+    }
+
+private:
+    std::shared_ptr<rigExec::RigExecStageReading> _reading;
+};
+
 } // namespace
 
 LayerLock::LayerLock() : _held(Layers()) {}
+
+LayerLock::LayerLock(Now) : _held(Layers(), std::try_to_lock)
+{
+    if (_held.owns_lock()) {
+        return;
+    }
+    {
+        const std::lock_guard<std::mutex> held(TheAhead().mutex);
+        ++TheAhead().wanted;
+        if (TheAhead().reading) {
+            TheAhead().reading->Stop();
+        }
+    }
+    _held.lock();
+    const std::lock_guard<std::mutex> held(TheAhead().mutex);
+    --TheAhead().wanted;
+}
 
 LayerLock::LayerLock(std::try_to_lock_t) : _held(Layers(), std::try_to_lock) {}
 
@@ -146,6 +211,8 @@ RigSession::Open(std::string *why)
         try {
             _session =
                 rigExec::RigExecSculptSession::Open(_stage, _rig, &_why);
+        } catch (const rigExec::RigExecStageReadingStopped &) {
+            throw; // it says nothing of the rig
         } catch (const std::exception &error) {
             _why = error.what();
         }
@@ -160,18 +227,61 @@ RigSession::Open(std::string *why)
 void
 RigSession::Warm()
 {
+    // Before the lock: who wants it has to find what to stop.
+    const AheadScope ahead;
+    if (!ahead.Reading()) {
+        return;
+    }
     const LayerLock lock;
     CloseShapes();
     if (!Due()) {
         return;
     }
-    if (_session) {
-        WarmHeld();
-        return;
+    // One that is stopped is good for nothing, so not a session that a shape
+    // is measured on: that has only an edit to take in.
+    const bool spare = !_session || _session.use_count() == 1;
+    try {
+        std::optional<rigExec::RigExecStageReadingScope> stoppable;
+        if (spare) {
+            stoppable.emplace(ahead.Reading());
+        }
+        if (_session) {
+            WarmHeld();
+        } else {
+            const Private here;
+            std::string why;
+            Open(&why);
+        }
+    } catch (const rigExec::RigExecStageReadingStopped &) {
+        _Drop();
     }
-    const Private here;
-    std::string why;
-    Open(&why);
+}
+
+void
+RigSession::WarmBetween(const std::function<bool()> &left)
+{
+    using namespace std::chrono_literals;
+    using Clock = std::chrono::steady_clock;
+    // Someone who poses with a brush in hand has the machine compile once in
+    // a while and not without end. A stroke that lands compiles by itself.
+    for (std::chrono::milliseconds rest = 250ms; Due() && !left();
+         rest = std::min<std::chrono::milliseconds>(2 * rest, 8s)) {
+        Warm();
+        const Clock::time_point until = Clock::now() + rest;
+        while (Due() && !left() && Clock::now() < until) {
+            std::this_thread::sleep_for(20ms);
+        }
+    }
+}
+
+void
+RigSession::_Drop()
+{
+    if (_session) {
+        const std::lock_guard<std::mutex> held(ToClose().mutex);
+        ToClose().left.sessions.push_back(std::move(_session));
+    }
+    CloseShapes();
 }
 
 void
@@ -183,6 +293,8 @@ RigSession::WarmHeld()
     try {
         // A rig that does not evaluate says so where a shape is measured.
         _session->Prepare(&why);
+    } catch (const rigExec::RigExecStageReadingStopped &) {
+        throw;
     } catch (const std::exception &) {
     }
     _seen = now;
