@@ -2014,6 +2014,12 @@ struct ovrig_scene : public TfWeakBase {
         }
     }
 
+    // The rig ovrig_scene_bad_rig tells of, and the packet it was looked for
+    // in.
+    ovrig_bad_rig_t badRig{};
+    std::string badRigReason;
+    ovrig_generation_t badRigOf = 0;
+
     // Works out what of the touch index a changed object leaves standing.
     void TouchChanged(const SdfPath &path)
     {
@@ -6913,6 +6919,153 @@ try {
     // The scene keeps the storage until it evaluates again.
 }
 OVRIG_GUARD_VOID
+
+extern "C++" {
+namespace {
+
+// The points a mover moves first.
+UsdAttribute
+MovedPoints(const UsdPrim &mover)
+{
+    static const TfToken kMoves("rigExec:moves");
+    SdfPathVector moves;
+    if (const UsdRelationship rel = mover.GetRelationship(kMoves)) {
+        rel.GetTargets(&moves);
+    }
+    return moves.empty() ? UsdAttribute()
+                         : mover.GetStage()->GetAttributeAtPath(moves[0]);
+}
+
+// What is wrong with the skin `mover`, and with how many of its points.
+std::pair<ovrig_rig_fault_t, uint32_t>
+SkinFault(const UsdPrim &mover, double time)
+{
+    static const TfToken kWeights("rigExec:jointWeights"),
+        kJoints("rigExec:jointIndices"), kSize("rigExec:elementSize"),
+        kInfluences("rigExec:influences");
+    VtFloatArray weights;
+    VtIntArray joints;
+    int size = 1;
+    const UsdAttribute attr = mover.GetAttribute(kWeights);
+    if (!attr || !attr.Get(&weights, time)) {
+        return {OVRIG_RIG_FAULT_OTHER, 0};
+    }
+    if (const UsdAttribute of = mover.GetAttribute(kSize)) {
+        of.Get(&size, time);
+    }
+    const auto points = [size](const auto &values, const auto &bad) {
+        const size_t row = size_t(std::max(size, 1));
+        uint32_t count = 0;
+        for (size_t at = 0; at < values.size(); at += row) {
+            const auto begin = values.cbegin() + at;
+            const size_t n = std::min(row, values.size() - at);
+            count += std::any_of(begin, begin + n, bad);
+        }
+        return count;
+    };
+    if (const uint32_t n = points(weights, [](float w) {
+            return !std::isfinite(w) || w < -1e-6f;
+        })) {
+        return {OVRIG_RIG_FAULT_SKIN_WEIGHTS, n};
+    }
+    SdfPathVector influences;
+    if (const UsdRelationship rel = mover.GetRelationship(kInfluences)) {
+        rel.GetTargets(&influences);
+    }
+    if (const UsdAttribute of = mover.GetAttribute(kJoints)) {
+        of.Get(&joints, time);
+    }
+    const int count = int(influences.size());
+    if (const uint32_t n = points(
+            joints, [count](int joint) { return joint < 0 || joint >= count; })) {
+        return {OVRIG_RIG_FAULT_SKIN_JOINTS, n};
+    }
+    VtVec3fArray rest;
+    const UsdAttribute moved = MovedPoints(mover);
+    if (moved && moved.Get(&rest, time) &&
+        (joints.size() != weights.size() || size < 1 ||
+         weights.size() != rest.size() * size_t(size))) {
+        return {OVRIG_RIG_FAULT_SKIN_COUNT, 0};
+    }
+    return {OVRIG_RIG_FAULT_OTHER, 0};
+}
+
+bool
+IsSkin(const UsdPrim &prim)
+{
+    static const TfToken kSkin("RigExecSkinMover"),
+        kLayered("RigExecLayeredSkinMover");
+    return prim && (prim.GetTypeName() == kSkin ||
+                    prim.GetTypeName() == kLayered);
+}
+
+void
+FindBadRig(ovrig_scene_t &scene)
+{
+    ovrig_bad_rig_t &bad = scene.badRig;
+    bad = {};
+    const auto of = [&](const Rig &rig, const UsdPrim &skin) {
+        const auto [fault, points] = SkinFault(skin, scene.packetTime);
+        const UsdAttribute moved = MovedPoints(skin);
+        bad.rig = scene.InternPath(rig.path);
+        bad.fault = fault;
+        bad.point_count = points;
+        bad.mesh = moved ? scene.InternPath(moved.GetPrimPath()) : 0;
+        return fault != OVRIG_RIG_FAULT_OTHER;
+    };
+    for (const Rig &rig : scene.rigs) {
+        if (rig.frame) {
+            continue;
+        }
+        const UsdPrim root = scene.stage->GetPrimAtPath(rig.path);
+        for (const UsdPrim &prim : root ? UsdPrimRange(root) : UsdPrimRange()) {
+            if (IsSkin(prim) && of(rig, prim)) {
+                break;
+            }
+        }
+        if (bad.fault == OVRIG_RIG_FAULT_OTHER) {
+            bad = {};
+            bad.rig = scene.InternPath(rig.path);
+        }
+        bad.stands = true;
+        scene.badRigReason = rig.problems;
+        return;
+    }
+    for (const Rig &rig : scene.rigs) {
+        for (const auto &[path, reason] :
+             rig.evaluator->GetSkippedOperations()) {
+            const UsdPrim prim = scene.stage->GetPrimAtPath(path);
+            if (IsSkin(prim)) {
+                of(rig, prim);
+                scene.badRigReason = reason;
+                return;
+            }
+        }
+    }
+}
+
+} // namespace
+} // extern "C++"
+
+ovrig_status_t
+ovrig_scene_bad_rig(ovrig_scene_t *scene, ovrig_bad_rig_t *out_rig)
+try {
+    if (!scene || !out_rig) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_bad_rig: null");
+    }
+    // The thread that compiles has the evaluators.
+    if (scene->badRigOf != scene->generation && !scene->compile) {
+        scene->badRigOf = scene->generation;
+        FindBadRig(*scene);
+    }
+    if (!scene->badRig.rig) {
+        return OVRIG_NOT_FOUND;
+    }
+    *out_rig = scene->badRig;
+    out_rig->reason = View(scene->badRigReason);
+    return OVRIG_OK;
+}
+OVRIG_GUARD
 
 namespace {
 

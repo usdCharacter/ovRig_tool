@@ -13,18 +13,19 @@ use ovrig_core::{
 };
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
-    other_side, AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel,
-    ChannelKind, ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource,
-    Deformer, Error, ExecKind, ExecOp, FileLayer, FiringShape, FrameState, Generation, GuideLine,
-    Interp, Key, LayerInfo, LayerText, Limb, Matrix4, MeshHit, MeshMaterials, MeshTopology,
-    MoverInfo, NewArc, OperatorCaps, OperatorType, Opinion, OpinionKind, PathId, Picker,
-    PickerButton, PickerButtonKind, PickerPanel, Pose, PoseGoal, PoseInterpolator, PoseReader,
-    PoseType, PrimInfo, ProfileOp, ProfileReport, ProfileScope, PropertyInfo, Result, Rgba,
-    RigRole, RootAssets, SculptNews, SculptResult, SculptStroke, SculptTarget, Shape, ShapeDeltas,
-    ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinClip, SkinEdit, SkinItem, SkinLayout,
-    SkinResult, SpaceSwitch, StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement,
-    SurfaceReach, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion,
-    ValueInfo, ValueSource, ValueType, Vec2, WeightEdit, WeightKind, WeightNode, IDENTITY,
+    other_side, AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, BadRig, Change, ChangeKind,
+    Channel, ChannelKind, ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo,
+    CurveSource, Deformer, Error, ExecKind, ExecOp, FileLayer, FiringShape, FrameState, Generation,
+    GuideLine, Interp, Key, LayerInfo, LayerText, Limb, Matrix4, MeshHit, MeshMaterials,
+    MeshTopology, MoverInfo, NewArc, OperatorCaps, OperatorType, Opinion, OpinionKind, PathId,
+    Picker, PickerButton, PickerButtonKind, PickerPanel, Pose, PoseGoal, PoseInterpolator,
+    PoseReader, PoseType, PrimInfo, ProfileOp, ProfileReport, ProfileScope, PropertyInfo, Result,
+    Rgba, RigRole, RootAssets, SculptNews, SculptResult, SculptStroke, SculptTarget, Shape,
+    ShapeDeltas, ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinClip, SkinEdit, SkinItem,
+    SkinLayout, SkinResult, SpaceSwitch, StackArc, StackOpinion, Status, Subset, SubsetEdit,
+    SubsetElement, SurfaceReach, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh,
+    TouchRegion, ValueInfo, ValueSource, ValueType, Vec2, WeightEdit, WeightKind, WeightNode,
+    IDENTITY,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -159,6 +160,11 @@ pub trait Scene {
     fn set_time(&mut self, time: f64) -> Result<()>;
     /// The newest evaluated pose, if a newer one than the last taken exists.
     fn take_pose(&mut self) -> Option<PosePacket>;
+    /// The first rig that is not in the newest pose, as it did not evaluate,
+    /// or with none the first that left a skin out.
+    fn bad_rig(&mut self) -> Option<BadRig> {
+        None
+    }
     /// The pose at another time, with the overrides in force. The current
     /// time and its pose are untouched, and the packet's generation is 0.
     fn pose_at(&mut self, _time: f64) -> Option<PosePacket> {
