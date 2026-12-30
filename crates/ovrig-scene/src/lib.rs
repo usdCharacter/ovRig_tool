@@ -1865,6 +1865,9 @@ pub struct NullScene {
     /// Whether [`Scene::warm_due`]: a test says so, and
     /// [`Scene::prepare_warm`] is what ends it.
     pub unprepared: bool,
+    /// The thread that first asked for the guide lines, which is the one
+    /// that builds them.
+    pub guides_built_by: std::sync::Arc<std::sync::OnceLock<std::thread::ThreadId>>,
     /// [`Scene::warm_cost`], as a test has it.
     pub warm_cost: f64,
     /// Has edits compile until a test says it is done, and what then keeps
@@ -2345,6 +2348,7 @@ impl NullScene {
             overrides: HashMap::new(),
             curve_previews: Vec::new(),
             unprepared: false,
+            guides_built_by: Default::default(),
             warm_cost: 0.0,
             compiles: None,
             refuses: None,
@@ -5102,6 +5106,7 @@ impl Scene for NullScene {
     }
 
     fn guide_lines(&mut self) -> Vec<GuideLine> {
+        let _ = self.guides_built_by.set(std::thread::current().id());
         // Each control a circle five across in its XZ plane.
         self.movers
             .iter()

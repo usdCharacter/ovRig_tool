@@ -6881,6 +6881,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// On a character they take several frames' time.
+    #[test]
+    fn the_guides_of_an_opened_stage_are_not_built_by_the_thread_that_draws() {
+        type By = Arc<std::sync::OnceLock<std::thread::ThreadId>>;
+        static BUILT_BY: std::sync::OnceLock<By> = std::sync::OnceLock::new();
+        let (mut app, dir) = started_app("guides_built");
+        app.opener = |_| {
+            let mut scene = NullScene::new();
+            scene.guides_built_by = BUILT_BY.get_or_init(Default::default).clone();
+            Ok(Box::new(scene))
+        };
+        browse(&mut app);
+        tap_file(&mut app, "row:next.usda");
+        go_until(&mut app, "opened", |app| {
+            app.opening.is_none() && file_says(app, "doc=next.usda job=none")
+        });
+        app.frame(app.clock + 1.0 / 60.0, 1.0 / 60.0).unwrap();
+        let by = BUILT_BY.get().unwrap().get();
+        assert!(by.is_some(), "nobody asked for them");
+        assert_ne!(by, Some(&std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_stage_does_not_go_with_edits_nobody_let_go_of() {
         let (mut app, dir) = started_app("late_edit");
