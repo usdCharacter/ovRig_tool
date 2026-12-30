@@ -2387,8 +2387,6 @@ impl App {
             .handle
             .join()
             .map_err(|_| Error::new(Status::Error, "the commit thread died with the scene"))?;
-        // The next time it is away is counted anew.
-        self.waits_since = None;
         self.session.landing = false;
         self.session.lent = false;
         self.session.cover = None;
@@ -2442,6 +2440,10 @@ impl App {
             return Ok(());
         }
         self.scene = flight.scene;
+        if !self.scene.compiling() {
+            // The next time it is away is counted anew.
+            self.waits_since = None;
+        }
         self.authored_away += flight.authored;
         self.viewport.scene_back();
         self.viewport.arrived(flight.changes);
@@ -2623,7 +2625,8 @@ impl App {
     /// it was taken.
     fn waiting(&mut self) -> Option<&'static str> {
         let lent = self.flight.as_ref().is_some_and(|f| f.poses && !f.released);
-        if lent || !self.waits() {
+        // Also while the scene is here and its rig compiles.
+        if lent || !(self.waits() || self.scene.compiling() || self.queued()) {
             self.waits_since = None;
             return None;
         }
@@ -7032,6 +7035,35 @@ mod tests {
         app.frame(3.02, 0.016).unwrap();
         app.frame(3.6, 0.016).unwrap();
         assert_eq!(app.notice(), Some("Updating the scene"));
+    }
+
+    /// A rig that compiles for seconds has the scene here meanwhile, where
+    /// weights are painted. A click that waits then says so all along.
+    #[test]
+    fn a_click_that_waits_for_the_scene_says_so_while_its_rig_compiles() {
+        let (mut app, tx, done) = compiling_app(None);
+        leave(&mut app, tx, 1.0);
+        until_home(&mut app);
+        assert!(app.scene.compiling() && !app.waits());
+        app.key(&KeyChord::ctrl("z")).unwrap();
+        app.frame(1.1, 0.016).unwrap();
+        assert_eq!(app.notice(), None, "not at once");
+        app.frame(1.7, 0.016).unwrap();
+        assert_eq!(app.notice(), Some("Updating the scene"));
+        mouse(&mut app, PointerPhase::Down, (900.0, 420.0), false);
+        mouse(&mut app, PointerPhase::Up, (900.0, 420.0), false);
+        for n in 0..20 {
+            app.frame(1.72 + 0.1 * f64::from(n), 0.016).unwrap();
+            assert!(!app.held.is_empty() && app.scene.compiling());
+            assert_eq!(app.notice(), Some("Click waits for the scene"), "{n}");
+        }
+        done.store(true, Ordering::Relaxed);
+        until_home(&mut app);
+        app.wait_for_commits().unwrap();
+        app.frame(5.0, 0.016).unwrap();
+        app.frame(5.1, 0.016).unwrap();
+        assert!(app.held.is_empty() && app.settled());
+        assert_eq!(app.notice(), None);
     }
 
     /// Edits that land as quickly as they mostly do say nothing, in no
