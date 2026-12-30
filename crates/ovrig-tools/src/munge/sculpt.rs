@@ -15,6 +15,7 @@
 
 use super::wave::falloff;
 use crate::mesh_in_hand::{sample, MeshInHand};
+use crate::ToolContext;
 use ovrig_core::{LivePoints, Session};
 use ovrig_scene::Scene;
 use ovrig_types::math;
@@ -202,6 +203,12 @@ impl Sculpt {
     /// Whether the mesh is ready for a stroke.
     pub fn ready(&mut self) -> bool {
         self.hand.ready().is_some()
+    }
+
+    /// Whether what a hand begins at a pixel is to be held: it is on the
+    /// mesh, which is still being made ready.
+    pub fn not_yet(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) -> bool {
+        self.hand.not_yet(ctx, self.mesh, at)
     }
 
     /// Whether the mesh is open for strokes.

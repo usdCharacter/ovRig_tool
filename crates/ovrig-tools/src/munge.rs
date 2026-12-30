@@ -157,6 +157,8 @@ struct Munge {
     /// How fast the list is being thrown.
     thrown: f32,
     drag: Option<Drag>,
+    /// The gesture just given came before the mesh was ready.
+    put_off: bool,
     /// The value in hand, on its way to the picture.
     ahead: Ahead,
     /// Where the panel was carried to.
@@ -200,6 +202,7 @@ impl Default for Munge {
             scroll: Spring::new(0.0),
             thrown: 0.0,
             drag: None,
+            put_off: false,
             ahead: Ahead::default(),
             corner: None,
             panel: Rect::default(),
@@ -762,7 +765,8 @@ impl Munge {
                 return Ok(false);
             };
             if !sculpt.ready() {
-                return Ok(false);
+                self.put_off = sculpt.not_yet(ctx, at);
+                return Ok(self.put_off);
             }
             let press = pressed(device, point);
             if !sculpt.begin(ctx.session, ctx.view, at, press, point.time, eraser)? {
@@ -1774,6 +1778,24 @@ impl Tool for Munge {
             && !self.panel.contains(at)
             && !ctx.session.panels.iter().any(|p| p.contains(at))
             && self.sculpt.as_ref().is_some_and(|s| s.under(ctx.view, at))
+    }
+
+    fn not_yet(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> bool {
+        let at = match gesture {
+            Gesture::Tap { position, .. } => *position,
+            Gesture::DragBegin { point, .. } => point.position,
+            _ => return false,
+        };
+        self.show(ctx.session)
+            && self.drag.is_none()
+            && !self.over_field(at)
+            && !self.panel.contains(at)
+            && !ctx.session.panels.iter().any(|p| p.contains(at))
+            && self.sculpt.as_mut().is_some_and(|s| s.not_yet(ctx, at))
+    }
+
+    fn put_off(&mut self) -> bool {
+        std::mem::take(&mut self.put_off)
     }
 
     fn brushes(&self) -> Option<crate::Brushed> {
