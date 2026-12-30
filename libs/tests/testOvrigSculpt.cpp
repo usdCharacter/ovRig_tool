@@ -2964,6 +2964,66 @@ CheckBeside(const std::string &file)
     ovrig_scene_close(scene);
 }
 
+// A shape is put down after a stroke that landed, and its rig let go of on a
+// thread while the scene is edited and undone. What it held is freed beside
+// that. Another is taken in hand at once and stands as the first one did.
+void
+CheckPutDown(const std::string &file)
+{
+    ovrig_scene_t *scene = Open(file);
+    if (!scene) {
+        Check(false, "the strip opens to put its shape down");
+        return;
+    }
+    const std::string untouched = LayerText(scene, file);
+    const ovrig_path_id_t mesh = Id(scene, "/Asset/Strip"),
+                          turned = Id(scene, "/Asset/Rig/Elbow.avars:rz"),
+                          full = Id(scene, "/Asset/Rig/Shapes/Bend/Full");
+    std::vector<float> first;
+    bool same = true, landed = true, gone = true;
+    double angle = 0;
+    for (int round = 0; round < 100; ++round) {
+        ovrig_sculpt_t *sculpt =
+            Ready(scene, Target(OVRIG_SCULPT_SHAPE, mesh, full));
+        ovrig_stroke_t stroke =
+            Stroke(sculpt, Brush(OVRIG_BRUSH_INFLATE, 0.8f), {At(3, 1.1, 1)});
+        landed &= stroke.count > 10 && Land(scene, stroke) == OVRIG_OK;
+        const std::vector<float> made = Values(sculpt);
+        if (first.empty()) {
+            first = made;
+        }
+        same &= made.size() == first.size() && Apart(made, first) < 1e-6;
+        ovrig_sculpt_close(sculpt);
+        ovrig_standing_t *standing = nullptr;
+        gone &= ovrig_scene_shapes_done(scene, &standing) == OVRIG_OK &&
+                standing != nullptr;
+        // Now and then the edit comes first and lets go of it itself.
+        std::thread letting([standing, round] {
+            if (round % 3) {
+                ovrig_standing_find(standing);
+            }
+            ovrig_standing_close(standing);
+        });
+        for (int n = 0; n < 5; ++n) {
+            ovrig_edit_t *edit = nullptr;
+            angle += 0.5;
+            landed &=
+                ovrig_scene_begin_edit(scene, Str("Turn"), &edit) == OVRIG_OK &&
+                ovrig_edit_set_doubles(edit, turned, kNan, &angle, 1) ==
+                    OVRIG_OK &&
+                ovrig_edit_commit(edit) == OVRIG_OK &&
+                ovrig_scene_undo(scene) == OVRIG_OK;
+        }
+        letting.join();
+        landed &= ovrig_scene_undo(scene) == OVRIG_OK; // the stroke
+    }
+    Check(gone, "a mesh that is put down lets its rig go");
+    Check(landed, "strokes before it and edits beside it land");
+    Check(same, "and the next in hand is as the first was");
+    Check(LayerText(scene, file) == untouched, "with nothing left behind");
+    ovrig_scene_close(scene);
+}
+
 // Scenes of one file close one after the other on a thread, while another of
 // that file is edited, undone and saved. The last of what closing frees is
 // freed without the lock, so it may touch nothing the layers have. They close
@@ -2985,7 +3045,7 @@ CheckCloses(const std::string &file)
     double angle = 0;
     int compiling = 0, inHand = 0, warmed = 0, beside = 0;
     bool landed = true;
-    for (int round = 0; round < 200; ++round) {
+    for (int round = 0; round < 400; ++round) {
         ovrig_scene_t *goes = Open(file);
         ovrig_pose_packet_t pose;
         if (!goes || ovrig_scene_acquire_pose(goes, &pose) != OVRIG_OK) {
@@ -3034,6 +3094,11 @@ CheckCloses(const std::string &file)
         default:
             break;
         }
+        // The mesh goes before its scene, or after all of it.
+        if (round % 8 == 2) {
+            ovrig_sculpt_close(sculpt);
+            sculpt = nullptr;
+        }
         std::atomic<bool> closed{false};
         std::thread closing([&] {
             ovrig_scene_close(goes);
@@ -3057,7 +3122,7 @@ CheckCloses(const std::string &file)
         closing.join();
         ovrig_sculpt_close(sculpt);
     }
-    Check(compiling == 50 && inHand == 50 && warmed == 50,
+    Check(compiling == 100 && inHand == 100 && warmed == 100,
           "they close compiling, with a stroke in hand and warm");
     Check(landed && beside > 0, "and the edits beside them land");
     Check(LayerText(stays, file) == untouched, "which leave nothing undone");
@@ -3144,6 +3209,7 @@ main(int argc, char **argv)
     CheckMany(strip);
     CheckLater(strip);
     CheckBeside(strip);
+    CheckPutDown(strip);
     CheckCloses(strip);
     if (gFailures) {
         std::fprintf(stderr, "%d failure(s)\n", gFailures);

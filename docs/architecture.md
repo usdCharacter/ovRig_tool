@@ -1286,6 +1286,11 @@ an undo least of all, before either is through ([Compiles](#compiles)). A scene
 that closes waits for its compile and for the threads that warmed its frames
 before it takes the lock: those yield to every other thread, and on a busy
 machine whoever waited for the lock would wait for them.
+A rig that was sculpted lets go of the stage under the lock, which takes a
+few milliseconds, and is freed on a thread of its own without it, which takes
+most of a second on a character: neither the next edit nor another scene waits
+for that (`ovrig::CloseShapes`). `ovrig_scene_close` does, once it has let go of
+the lock, as the process may end after it.
 
 `Scene::shapes` lists a mesh's shapes with their weights in the pose, and
 `Scene::firing` those that are on, for some points or all of them.

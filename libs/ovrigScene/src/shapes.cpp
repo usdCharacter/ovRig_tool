@@ -7,6 +7,7 @@
 #include "pxr/usd/usd/prim.h"
 #include "pxr/usd/usd/relationship.h"
 
+#include <condition_variable>
 #include <exception>
 #include <map>
 #include <system_error>
@@ -36,10 +37,21 @@ struct Private {
     }
 };
 
+// What was let go of, and is to let go of the stage.
+struct LetGo {
+    struct Shape {
+        std::unique_ptr<rigExec::RigExecPosedShape> shape;
+        std::shared_ptr<rigExec::RigExecSculptSession> session; // it is on
+    };
+    std::vector<Shape> shapes;
+    std::vector<std::shared_ptr<rigExec::RigExecSculptSession>> sessions;
+};
+
 struct Closing {
     std::mutex mutex;
-    std::vector<std::unique_ptr<rigExec::RigExecPosedShape>> shapes;
-    std::vector<std::shared_ptr<rigExec::RigExecSculptSession>> sessions;
+    LetGo left;
+    size_t freeing = 0; // threads at it
+    std::condition_variable freed;
 };
 
 Closing &
@@ -66,13 +78,50 @@ CloseShapes()
 {
     const LayerLock lock;
     const Private here;
-    std::vector<std::shared_ptr<rigExec::RigExecSculptSession>> sessions;
-    std::vector<std::unique_ptr<rigExec::RigExecPosedShape>> shapes;
+    LetGo gone;
     {
         const std::lock_guard<std::mutex> held(ToClose().mutex);
-        shapes.swap(ToClose().shapes);
-        sessions.swap(ToClose().sessions);
+        std::swap(gone, ToClose().left);
     }
+    if (gone.sessions.empty()) {
+        return; // the shapes are of a session that stays: a call on it
+    }
+    for (const auto &session : gone.sessions) {
+        session->ReleaseStage();
+    }
+    for (LetGo::Shape &one : gone.shapes) {
+        if (one.session->GetStage()) {
+            one.shape.reset();
+        }
+    }
+    // A rig's program is most of what closing takes, and has nothing of the
+    // stage any more: it goes without the lock.
+    const auto shared = std::make_shared<LetGo>(std::move(gone));
+    {
+        const std::lock_guard<std::mutex> held(ToClose().mutex);
+        ++ToClose().freeing;
+    }
+    const auto free = [](LetGo &all) {
+        all = {};
+        // Told under the mutex: whoever waits may end the process next.
+        const std::lock_guard<std::mutex> held(ToClose().mutex);
+        --ToClose().freeing;
+        ToClose().freed.notify_all();
+    };
+    try {
+        Thread("freeing a shape's rig", [shared, free] {
+            free(*shared);
+        }).detach();
+    } catch (const std::exception &) {
+        free(*shared);
+    }
+}
+
+void
+AwaitFreed()
+{
+    std::unique_lock<std::mutex> held(ToClose().mutex);
+    ToClose().freed.wait(held, [] { return ToClose().freeing == 0; });
 }
 
 RigSession::RigSession(UsdStageRefPtr stage, SdfPath rig,
@@ -85,7 +134,7 @@ RigSession::~RigSession()
 {
     if (_session) {
         const std::lock_guard<std::mutex> held(ToClose().mutex);
-        ToClose().sessions.push_back(std::move(_session));
+        ToClose().left.sessions.push_back(std::move(_session));
     }
 }
 
@@ -169,7 +218,7 @@ PosedSample::~PosedSample()
 {
     if (_shape) {
         const std::lock_guard<std::mutex> held(ToClose().mutex);
-        ToClose().shapes.push_back(std::move(_shape));
+        ToClose().left.shapes.push_back({std::move(_shape), _rig->Session()});
     }
 }
 

@@ -6658,6 +6658,8 @@ try {
             lock.Turn();
             ovrig::CloseShapes(); // its private stage among them
         }
+        // The last scene may be closed for the process to end.
+        ovrig::AwaitFreed();
     }
 }
 OVRIG_GUARD_VOID

@@ -81,6 +81,11 @@ public:
     // compile, which is not tried again before an edit.
     const std::shared_ptr<rigExec::RigExecSculptSession> &
     Open(std::string *why);
+    // What Open opened, which stays the same for as long as this is there.
+    const std::shared_ptr<rigExec::RigExecSculptSession> &Session() const
+    {
+        return _session;
+    }
     // Takes note of the session having taken in the stage as it was at
     // `edits`.
     void Saw(uint64_t edits)
@@ -215,8 +220,11 @@ private:
     uint64_t _runAt = 0;
 };
 
-// Closes what the drawing thread has let go of.
+// Has what the drawing thread has let go of let go of the stage, and frees it
+// on a thread of its own.
 void CloseShapes();
+// Waits until all of that is freed. Not for a thread that has the LayerLock.
+void AwaitFreed();
 
 // Samples in one pose, for a mesh in hand and its strokes.
 struct SculptPose {
