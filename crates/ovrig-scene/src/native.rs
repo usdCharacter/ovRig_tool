@@ -3961,6 +3961,13 @@ impl Scene for NativeScene {
         (given == 0 && !raw.is_null()).then(|| NativeStanding(raw).finds())
     }
 
+    fn shapes_ready(&mut self) -> bool {
+        let mut ready = true;
+        // SAFETY: a live scene; ready outlives the call.
+        unsafe { sys::ovrig_scene_shapes_ready(self.raw, &mut ready) };
+        ready
+    }
+
     fn shapes_done(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
         let mut raw = std::ptr::null_mut();
         // SAFETY: a live scene; raw outlives the call.

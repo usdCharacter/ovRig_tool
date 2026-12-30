@@ -2846,6 +2846,13 @@ ovrig_scene_shapes_ahead(ovrig_scene_t *scene, ovrig_path_id_t mesh,
 OVRIG_API ovrig_status_t
 ovrig_scene_sculpt_ahead(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                          ovrig_standing_t **out_standing);
+/* Whether the shapes of a mesh can be asked for without a wait. False while
+ * what ovrig_scene_sculpt_ahead gave is yet to be found or is listing them,
+ * for some milliseconds: ask again a frame later. True again when that has to
+ * wait for an edit or a compile. Once this is true they are not listed there
+ * any more until ovrig_scene_sculpt_ahead is next asked. */
+OVRIG_API ovrig_status_t ovrig_scene_shapes_ready(ovrig_scene_t *scene,
+                                                  bool *out_ready);
 /* Lets go of the rig that is kept for them, which takes as much memory as the
  * scene's own; it is freed where *out_standing is found. Null when none is
  * kept or a mesh open for sculpting still needs it. The next shape has it

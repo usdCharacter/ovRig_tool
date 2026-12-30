@@ -1485,6 +1485,28 @@ struct ovrig_scene : public TfWeakBase {
         std::mutex held;
         std::map<SdfPath, List> lists;
         uint64_t edits = 0;
+        // Another thread is about to list them or at it, with no wait for the
+        // LayerLock before it.
+        std::atomic<bool> coming{false};
+        // The scene's thread is about to ask for them itself.
+        std::atomic<bool> claimed{false};
+        // Whoever is to list them has one: the last to go ends it, whether or
+        // not they were listed.
+        struct Coming {
+            explicit Coming(std::shared_ptr<ShapesAhead> of)
+                : ahead(std::move(of))
+            {
+                ahead->claimed = false;
+                ahead->coming = true;
+            }
+            ~Coming()
+            {
+                ahead->coming = false;
+            }
+            Coming(const Coming &) = delete;
+            Coming &operator=(const Coming &) = delete;
+            std::shared_ptr<ShapesAhead> ahead;
+        };
     };
     std::shared_ptr<ShapesAhead> shapesAhead = std::make_shared<ShapesAhead>();
     std::shared_ptr<ovrig::Topologies> topologies =
@@ -12123,14 +12145,30 @@ try {
             movers.push_back(one.mover);
         }
     }
-    std::function<void()> list;
+    // Returns false, with nothing done, when it would have to wait and may not.
+    std::function<bool(bool)> list;
     if (!movers.empty()) {
-        list = [ahead = scene->shapesAhead, stage = scene->stage,
-                edits = scene->stageEdits, movers]() mutable {
-            const ovrig::LayerLock layers;
+        list = [coming = std::make_shared<ovrig_scene::ShapesAhead::Coming>(
+                    scene->shapesAhead),
+                ahead = scene->shapesAhead, stage = scene->stage,
+                edits = scene->stageEdits, movers](bool waits) mutable {
+            std::optional<ovrig::LayerLock> layers;
+            layers.emplace(std::try_to_lock);
+            if (!*layers) {
+                // That can take seconds, so who asks meanwhile is not to.
+                ahead->coming = false;
+                if (!waits) {
+                    return false;
+                }
+                layers.emplace();
+            }
             // The last to have the stage, maybe: it goes under the lock.
             const UsdStageRefPtr here = std::move(stage);
             const std::lock_guard<std::mutex> lock(ahead->held);
+            const auto done = std::move(coming);
+            if (ahead->claimed) {
+                return true;
+            }
             ahead->lists.clear();
             ahead->edits = *edits;
             for (const SdfPath &mover : movers) {
@@ -12142,18 +12180,41 @@ try {
                     // Who asks for them is told.
                 }
             }
+            return true;
         };
     }
     if (connect || list) {
         *out_standing = ovrig::WorkAhead([connect = std::move(connect),
                                           list = std::move(list)] {
+            // The shapes first: who chooses a brush waits for them.
+            const bool listed = !list || list(false);
             if (connect) {
                 connect();
             }
-            if (list) {
-                list();
+            if (!listed) {
+                list(true);
             }
         });
+    }
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+ovrig_status_t
+ovrig_scene_shapes_ready(ovrig_scene_t *scene, bool *out_ready)
+try {
+    if (!scene || !out_ready) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_shapes_ready: null");
+    }
+    ovrig_scene::ShapesAhead &ahead = *scene->shapesAhead;
+    *out_ready = false;
+    if (ahead.coming) {
+        return OVRIG_OK;
+    }
+    const std::unique_lock<std::mutex> lock(ahead.held, std::try_to_lock);
+    if (lock.owns_lock()) {
+        ahead.claimed = true;
+        *out_ready = true;
     }
     return OVRIG_OK;
 }

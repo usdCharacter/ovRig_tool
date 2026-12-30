@@ -2822,6 +2822,10 @@ extern "C" {
         mesh: ovrig_path_id_t,
         out_standing: *mut *mut ovrig_standing_t,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_shapes_ready(
+        scene: *mut ovrig_scene_t,
+        out_ready: *mut bool,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_shapes_done(
         scene: *mut ovrig_scene_t,
         out_standing: *mut *mut ovrig_standing_t,

@@ -2339,11 +2339,18 @@ impl App {
             self.session.materials = !self.session.materials;
             return Ok(());
         }
-        if self.queues() {
+        if self.queues() || self.not_now(id) {
             self.wait_with(Held::Command(id.to_string()));
             return Ok(());
         }
         self.run_action(&Action::Tool(id.to_string()))
+    }
+
+    /// Whether a tool is to be given a command a frame later.
+    fn not_now(&mut self, id: &str) -> bool {
+        let view = self.viewport.view();
+        let (session, scene) = (&mut self.session, self.scene.as_mut());
+        self.host.not_now(id, session, scene, view)
     }
 
     /// Mover prims whose name is `name`, in every rig.
@@ -3107,6 +3114,19 @@ impl App {
             if events.iter().any(asks) {
                 events.retain(|e| !asks(e));
                 self.rig_menu()?;
+            }
+            // What was chosen before its tool can have it waits, and all
+            // that comes after it.
+            let mut later = Vec::new();
+            events.retain(|e| match e {
+                ovrig_viewport::ViewportEvent::MenuChosen(id) if self.not_now(id) => {
+                    later.push(id.clone());
+                    false
+                }
+                _ => true,
+            });
+            for id in later {
+                self.wait_with(Held::Command(id));
             }
             if let Some((title, kept)) = aimed {
                 self.viewport.title_menu(&title);
@@ -5004,6 +5024,60 @@ mod tests {
         assert_eq!(there.len(), on_the_way.len());
         let off = there.iter().zip(&on_the_way).map(|(a, b)| (a - b).abs());
         assert!(off.fold(0.0, f32::max) < 1e-4, "{there:?} {on_the_way:?}");
+    }
+
+    /// A shape chosen from the wheel before the mesh's are listed is in hand
+    /// once they are, with no more input, and what was done after it comes
+    /// after it. No frame waits for the list.
+    #[test]
+    fn a_shape_chosen_before_they_are_listed_is_taken_once_they_are() {
+        let mut scene = ovrig_scene::NullScene::new();
+        let listing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        scene.set_listing(listing.clone());
+        let (mut app, _) = app_with_the_body("rig.rig", scene);
+        let said = |app: &App| app.host.describe("studio").unwrap();
+        let nothing = said(&app);
+        open_menu(&mut app, ovrig_types::Vec2::new(900.0, 200.0));
+        app.command("studio.shape.select ElbowBulge_L").unwrap();
+        app.viewport.close_menu();
+        stroke(&mut app, true);
+        for _ in 0..5 {
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+        }
+        assert_eq!(said(&app), nothing, "nothing is opened meanwhile");
+        assert!(matches!(&app.held[0], Held::Command(id) if id.contains("select")));
+        assert!(app.held.len() > 1, "the stroke is behind it");
+        listing.store(false, Ordering::Relaxed);
+        let began = std::time::Instant::now();
+        while app.session.history.undo_depth() == 0 {
+            assert!(began.elapsed().as_secs() < 10, "{}", said(&app));
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+        }
+        assert!(app.held.is_empty());
+        assert!(said(&app).contains("ElbowBulge_L"), "{}", said(&app));
+    }
+
+    /// The same for a row that is tapped on the wheel itself.
+    #[test]
+    fn a_brush_tapped_on_the_wheel_waits_for_the_list() {
+        let mut scene = ovrig_scene::NullScene::new();
+        let listing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        scene.set_listing(listing.clone());
+        let (mut app, _) = app_with_the_body("rig.rig", scene);
+        let said = |app: &App| app.host.describe("studio").unwrap();
+        let nothing = said(&app);
+        open_menu(&mut app, ovrig_types::Vec2::new(900.0, 400.0));
+        let menu = app.viewport.describe_menu();
+        let row = app.target("menu", "row:Sculpt_the_mesh_itself");
+        tap(&mut app, row.unwrap_or_else(|| panic!("{menu}"))).unwrap();
+        assert!(!app.viewport.menu_open(), "the wheel is gone at once");
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert_eq!(said(&app), nothing, "nothing is opened meanwhile");
+        assert_eq!(app.held.len(), 1);
+        listing.store(false, Ordering::Relaxed);
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(app.held.is_empty());
+        assert_ne!(said(&app), nothing);
     }
 
     /// In another pose the mesh is made ready anew. A pen that comes down

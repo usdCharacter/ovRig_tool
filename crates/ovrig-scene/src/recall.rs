@@ -509,6 +509,9 @@ questions! {
     fn sculpt_ahead(&mut self, mesh: PathId) -> Option<Box<dyn FnOnce() + Send>> {
         self.scene.sculpt_ahead(mesh)
     }
+    fn shapes_ready(&mut self) -> bool {
+        self.scene.shapes_ready()
+    }
     fn shapes_done(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
         self.scene.shapes_done()
     }

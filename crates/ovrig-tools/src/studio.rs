@@ -2104,7 +2104,7 @@ impl Studio {
             // Something else was done since, or this has been undone.
             self.notice.clear();
         }
-        if self.back && !ctx.session.unsettled() {
+        if self.back && !ctx.session.unsettled() && ctx.scene.shapes_ready() {
             self.back = false;
             self.come_back(ctx);
         }
@@ -2507,6 +2507,13 @@ impl Tool for Studio {
 
     fn menu_again(&self) -> Option<MenuContent> {
         self.open().then(|| self.wheel_content())
+    }
+
+    /// A brush for a shape chosen before the wheel has the mesh's shapes
+    /// listed.
+    fn not_now(&mut self, ctx: &mut ToolContext<'_>, command: &str) -> bool {
+        let of_shapes = ["studio.sculpt.", "studio.shape.", "studio.resume"];
+        of_shapes.iter().any(|of| command.starts_with(of)) && !ctx.scene.shapes_ready()
     }
 
     fn on_command(&mut self, ctx: &mut ToolContext<'_>, command: &str) -> Result<bool> {

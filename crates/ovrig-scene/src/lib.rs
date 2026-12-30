@@ -963,6 +963,13 @@ pub trait Scene {
         None
     }
 
+    /// Whether a mesh's shapes can be asked for without a wait: not while
+    /// what [`Scene::sculpt_ahead`] gave lists them, some milliseconds
+    /// (`ovrig_scene_shapes_ready`). Ask again a frame later.
+    fn shapes_ready(&mut self) -> bool {
+        true
+    }
+
     /// Lets go of what [`Scene::shapes_ahead`] keeps, and gives the freeing of it, for a thread
     /// of its own (`ovrig_scene_shapes_done`). `None` while a mesh in hand
     /// needs it and when there is nothing.
@@ -1880,6 +1887,8 @@ pub struct NullScene {
     sculpted: Option<SculptResult>,
     /// What [`Scene::shapes_ahead`] gives has been done.
     shapes_ready: Arc<AtomicBool>,
+    /// The shapes are being listed, as far as it says.
+    listing: Arc<AtomicBool>,
     shaped: Option<ShapeResult>,
     skinned: Option<SkinResult>,
     demo_shapes: HashMap<PathId, DemoShape>,
@@ -2349,6 +2358,7 @@ impl NullScene {
             shapes_follow: false,
             sculpted: None,
             shapes_ready: Arc::default(),
+            listing: Arc::default(),
             shaped: None,
             skinned: None,
             demo_shapes: HashMap::new(),
@@ -2839,6 +2849,12 @@ impl NullScene {
     /// for a test that needs the mesh to be other in another pose.
     pub fn set_shapes_follow(&mut self, follow: bool) {
         self.shapes_follow = follow;
+    }
+
+    /// Has the shapes said to be on their way for as long as this is set, for
+    /// a test to choose a brush meanwhile.
+    pub fn set_listing(&mut self, listing: Arc<AtomicBool>) {
+        self.listing = listing;
     }
 
     /// Has a mesh take this long to be made ready for a brush, for a test
@@ -5200,6 +5216,10 @@ impl Scene for NullScene {
             return None;
         }
         Some(Box::new(move || ready.store(true, Ordering::Relaxed)))
+    }
+
+    fn shapes_ready(&mut self) -> bool {
+        !self.listing.load(Ordering::Relaxed)
     }
 
     fn shapes_done(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
