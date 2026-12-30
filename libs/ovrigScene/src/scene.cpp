@@ -1242,6 +1242,53 @@ struct ovrig_scene : public TfWeakBase {
     uint64_t wireEdits = 1, guideLinesEdits = 0;
     double guideLinesTime = 0.0;
 
+    // What the box around all there is to see is made of, in the stage's
+    // order. Finding it takes a walk over every prim, and only an edit of
+    // what prims there are, of what they are or of whether they show changes
+    // it; or the time, on a stage where that shows and hides.
+    std::vector<UsdPrim> drawn;
+    bool drawnStale = true;
+    bool drawnVaries = false;
+    double drawnTime = 0.0;
+
+    const std::vector<UsdPrim> &Drawn(double time)
+    {
+        if (!drawnStale && (!drawnVaries || drawnTime == time)) {
+            return drawn;
+        }
+        drawn.clear();
+        drawnStale = drawnVaries = false;
+        drawnTime = time;
+        UsdPrimRange range =
+            UsdPrimRange::Stage(stage, UsdTraverseInstanceProxies());
+        for (auto it = range.begin(); it != range.end(); ++it) {
+            const UsdGeomImageable imageable(*it);
+            if (!imageable) {
+                continue;
+            }
+            // Visibility and guide purpose are inherited, so neither needs
+            // its subtree looked at.
+            const UsdAttribute shows = imageable.GetVisibilityAttr();
+            drawnVaries = drawnVaries || shows.ValueMightBeTimeVarying();
+            TfToken visibility;
+            shows.Get(&visibility, UsdTimeCode(time));
+            TfToken purpose;
+            imageable.GetPurposeAttr().Get(&purpose);
+            if (visibility == UsdGeomTokens->invisible ||
+                purpose == UsdGeomTokens->guide) {
+                it.PruneChildren();
+                continue;
+            }
+            // Only drawn geometry frames the view: a rig control is boundable
+            // too, once its schema is loaded, and its shape is not in the
+            // picture.
+            if (it->IsA<UsdGeomGprim>()) {
+                drawn.push_back(*it);
+            }
+        }
+        return drawn;
+    }
+
     // Trades the displayed packet's arrays with a parked one's. The spans
     // point into heap storage, which moves with its vector.
     void SwapPacket(Packet *parked)
@@ -1710,6 +1757,16 @@ struct ovrig_scene : public TfWeakBase {
         };
         const auto resynced = notice.GetResyncedPaths();
         const auto changed = notice.GetChangedInfoOnlyPaths();
+        // Of all a property can say, whether a prim shows; whatever is said
+        // of a prim itself may be anything.
+        const auto shows = [](const SdfPath &path) {
+            return !path.IsPropertyPath() ||
+                   path.GetNameToken() == UsdGeomTokens->visibility ||
+                   path.GetNameToken() == UsdGeomTokens->purpose;
+        };
+        drawnStale = drawnStale ||
+                     std::any_of(resynced.begin(), resynced.end(), shows) ||
+                     std::any_of(changed.begin(), changed.end(), shows);
         // The first edit of a prim in a layer makes specs there, for it and
         // its ancestors, that say nothing; its undo removes them.
         const auto empty = [&](const SdfPath &path) {
@@ -7804,38 +7861,16 @@ try {
         }
         any = true;
     };
-    UsdPrimRange range =
-        UsdPrimRange::Stage(scene->stage, UsdTraverseInstanceProxies());
-    for (auto it = range.begin(); it != range.end(); ++it) {
-        const UsdGeomImageable imageable(*it);
-        if (!imageable) {
-            continue;
-        }
-        // Visibility and guide purpose are inherited, so neither needs its
-        // subtree looked at.
-        TfToken visibility;
-        imageable.GetVisibilityAttr().Get(&visibility, time);
-        TfToken purpose;
-        imageable.GetPurposeAttr().Get(&purpose);
-        if (visibility == UsdGeomTokens->invisible ||
-            purpose == UsdGeomTokens->guide) {
-            it.PruneChildren();
-            continue;
-        }
-        // Only drawn geometry frames the view: a rig control is boundable too,
-        // once its schema is loaded, and its shape is not in the picture.
-        const UsdGeomGprim boundable(*it);
-        if (!boundable) {
-            continue;
-        }
-        const GfMatrix4d world = xforms.GetLocalToWorldTransform(*it);
-        const auto posed = moved.find(it->GetPath());
+    for (const UsdPrim &prim : scene->Drawn(scene->packetTime)) {
+        const UsdGeomBoundable boundable(prim);
+        const GfMatrix4d world = xforms.GetLocalToWorldTransform(prim);
+        const auto posed = moved.find(prim.GetPath());
         VtVec3fArray points;
         if (posed != moved.end()) {
             for (const GfVec3f &p : scene->pointArrays[posed->second]) {
                 grow(world.Transform(GfVec3d(p)));
             }
-        } else if (const UsdGeomPointBased based{*it}) {
+        } else if (const UsdGeomPointBased based{prim}) {
             based.GetPointsAttr().Get(&points, time);
             for (const GfVec3f &p : points) {
                 grow(world.Transform(GfVec3d(p)));
