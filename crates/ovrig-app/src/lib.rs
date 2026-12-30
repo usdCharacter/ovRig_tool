@@ -285,6 +285,13 @@ fn pose_log() -> bool {
     std::env::var_os("OVRIG_POSE_LOG").is_some()
 }
 
+/// Whether each pose of a drag says when it was taken, made and on screen
+/// (`OVRIG_POSE_TIMES`), each counted from when the hand gave its values.
+fn pose_times() -> bool {
+    static LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LOG.get_or_init(|| std::env::var_os("OVRIG_POSE_TIMES").is_some())
+}
+
 /// An evaluation of a drag's pose that takes longer than this is said so:
 /// the pose is then well behind the hand, whose handles stay with it.
 const POSE_LATE_MS: f64 = 50.0;
@@ -1405,6 +1412,13 @@ impl App {
                     }
                     // A pose this late is not one frame behind the hand.
                     let took = began.elapsed().as_secs_f64() * 1e3;
+                    if pose_times() {
+                        let since = given.map_or(f64::NAN, |g| g.elapsed().as_secs_f64() * 1e3);
+                        eprintln!(
+                            "ovrig: pose {number}: taken {:.2} ms after the hand, made in {took:.2} ms",
+                            since - took
+                        );
+                    }
                     if took > POSE_LATE_MS {
                         slow += 1;
                         if slow == 1 || pose_log() {
@@ -1512,6 +1526,12 @@ impl App {
         let now = std::time::Instant::now();
         let late = |at: std::time::Instant| now.duration_since(at).as_secs_f64() * 1e3;
         self.fresh_poses += 1;
+        if pose_times() {
+            eprintln!(
+                "ovrig: a pose is on screen {:.2} ms after the hand",
+                late(given)
+            );
+        }
         let before = self.fresh_before.replace(given);
         let Some((period, before)) = device_period().zip(before) else {
             self.freshness.push(late(given));
