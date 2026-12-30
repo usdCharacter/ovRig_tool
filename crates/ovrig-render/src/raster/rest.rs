@@ -4,7 +4,8 @@
 //! ([`super::solid::Solids::renew`]). When that has stopped for [`REST`] the
 //! same picture is drawn again with care, on threads of its own and not on
 //! those a frame waits for, and is put in band by band as they are done. The
-//! next move drops what is left of it.
+//! next move drops what is left of it, and a hand that touches anything has it
+//! stopped until it has been still as long again.
 
 use super::solid::Sight;
 use super::Image;
@@ -25,7 +26,10 @@ const THREADS: usize = 4;
 /// What is to be drawn well, or is being.
 #[derive(Debug, Default)]
 pub(crate) struct Rest {
-    due: Option<(Instant, Sight)>,
+    /// What to draw, kept until it is done: it may have to begin again.
+    sight: Option<Arc<Sight>>,
+    /// Since when nothing has moved or been touched.
+    since: Option<Instant>,
     work: Option<Work>,
 }
 
@@ -50,14 +54,29 @@ impl Rest {
     /// The picture was drawn quickly, and this is to be drawn well.
     pub(crate) fn wait(&mut self, sight: Option<Sight>) {
         self.work = None;
-        self.due = sight.map(|sight| (Instant::now(), sight));
+        self.sight = sight.map(Arc::new);
+        self.since = Some(Instant::now());
+    }
+
+    /// Somebody touches something: whatever comes of it has the machine to
+    /// itself. What is not done begins again once that is over.
+    pub(crate) fn give_way(&mut self) {
+        self.work = None;
+        self.since = Some(Instant::now());
+    }
+
+    /// Whether it is being drawn, and whether any of it is yet to be.
+    #[cfg(test)]
+    pub(crate) fn state(&self) -> (bool, bool) {
+        (self.work.is_some(), self.sight.is_some())
     }
 
     /// Begins when it is time, and puts in `image` what is done. `ground` is
     /// the picture without the meshes.
     pub(crate) fn step(&mut self, image: &mut Image, ground: &Arc<Image>) {
-        if (self.due.as_ref()).is_some_and(|(since, _)| since.elapsed() >= REST) {
-            self.work = self.due.take().and_then(|(_, sight)| begin(sight, ground));
+        if self.since.is_some_and(|since| since.elapsed() >= REST) {
+            self.since = None;
+            self.work = self.sight.clone().and_then(|sight| begin(sight, ground));
         }
         let Some(work) = &self.work else {
             return;
@@ -74,18 +93,19 @@ impl Rest {
             }
         }
         self.work = None;
+        self.sight = None;
     }
 }
 
 /// Has the bands drawn, away from the thread that asks.
-fn begin(mut sight: Sight, ground: &Arc<Image>) -> Option<Work> {
+fn begin(sight: Arc<Sight>, ground: &Arc<Image>) -> Option<Work> {
     let dropped = Arc::new(AtomicBool::new(false));
     let (done, bands) = channel();
     let (off, ground) = (dropped.clone(), ground.clone());
     let draw = move || {
-        sight.sharpen();
-        let (all, next) = (sight.bands(TALL), AtomicUsize::new(0));
         let on = || !off.load(Ordering::Relaxed);
+        let sight = sight.sharpened();
+        let (all, next) = (sight.bands(TALL), AtomicUsize::new(0));
         let some = || {
             while let Some(band) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
                 let Some(under) = ground.pixels.get(band.clone()) else {

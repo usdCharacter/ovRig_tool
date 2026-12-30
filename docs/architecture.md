@@ -1370,7 +1370,9 @@ While the view or a mesh moves it reads one texel for a pixel, nearest meshes
 first and without smooth edges, so that pictures cost a frame nothing. A tenth
 of a second after the last move the same picture is drawn well, by threads that
 no frame waits for (`raster::rest`), and put in band by band; the next move
-drops the rest. It is
+drops the rest. A press, a drag, a key or a scroll stops them at once
+(`Renderer::give_way`), and what is not done begins again after a tenth of a
+second without one; a pointer that only hovers does not. It is
 given roughness and metallic too, as numbers and pictures, but draws one gloss
 for everything: they are for a renderer on a GPU.
 

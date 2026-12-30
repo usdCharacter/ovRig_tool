@@ -251,6 +251,9 @@ pub trait Renderer {
     fn write_values(&mut self, values: &[ValueWrite<'_>]) -> Result<Vec<bool>> {
         Ok(vec![false; values.len()])
     }
+    /// A hand touches something. What the renderer does that nobody waits
+    /// for stops at once, and may begin again when all is still.
+    fn give_way(&mut self) {}
     /// Lets go of values [`Renderer::write_values`] holds over a stage the
     /// renderer shares with the app, which shows again.
     fn release_values(&mut self, _values: &[(PathId, &str)]) -> Result<()> {
@@ -659,6 +662,10 @@ impl Renderer for NullRenderer {
 
     fn shown(&self) -> Shown {
         self.shown
+    }
+
+    fn give_way(&mut self) {
+        self.rest.give_way();
     }
 }
 

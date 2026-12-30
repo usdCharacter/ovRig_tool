@@ -868,7 +868,7 @@ impl Solids {
                         }
                     }
                 }
-                samples.resolve(pixels, across, fine, seen, &light, quick);
+                samples.resolve(pixels, across, fine, seen, &light, quick, &|| true);
             });
         });
         let seen = quick.then(|| Arc::try_unwrap(seen).ok())??;
@@ -910,14 +910,15 @@ impl Sight {
         }
     }
 
-    /// Makes ready to draw. The meshes were seen a sample to a pixel, and it
-    /// is as much work as they have points: not for a thread that is waited
+    /// The same ready to draw. The meshes were seen a sample to a pixel, and
+    /// it is as much work as they have points: not for a thread that is waited
     /// for.
-    pub(crate) fn sharpen(&mut self) {
-        let fine = self.fine as f32;
-        for at in self.seen.iter_mut().flat_map(|mesh| &mut mesh.at) {
+    pub(crate) fn sharpened(&self) -> Sight {
+        let (mut sight, fine) = (self.clone(), self.fine as f32);
+        for at in sight.seen.iter_mut().flat_map(|mesh| &mut mesh.at) {
             *at = [at[0] * fine, at[1] * fine, at[2]];
         }
+        sight
     }
 
     /// The picture in bands of `tall` rows, each by its first pixel and its
@@ -928,8 +929,8 @@ impl Sight {
         rows.map(|first| first * self.across..end(first)).collect()
     }
 
-    /// Draws a band over what is in it. `on` is asked between two meshes, and
-    /// the rest is left when it says no.
+    /// Draws a band over what is in it. `on` is asked between two meshes and
+    /// two rows, and the rest is left when it says no.
     pub(crate) fn draw(&self, at: usize, pixels: &mut [u32], on: &dyn Fn() -> bool) -> bool {
         let mut samples = Samples::default();
         let tall = pixels.len() / self.across;
@@ -943,7 +944,7 @@ impl Sight {
             mesh.cover(n as u32, all, &mut samples, false);
         }
         let (across, fine) = (self.across, self.fine);
-        samples.resolve(pixels, across, fine, &self.seen, &Light::new(), false);
+        samples.resolve(pixels, across, fine, &self.seen, &Light::new(), false, on);
         on()
     }
 }
@@ -1036,7 +1037,9 @@ impl Samples {
     }
 
     /// Lays what the samples hit over the pixels. A triangle is painted once
-    /// for all the samples of a pixel it has.
+    /// for all the samples of a pixel it has. `on` is asked at every row, and
+    /// the rest is left when it says no.
+    #[allow(clippy::too_many_arguments)]
     fn resolve(
         &self,
         pixels: &mut [u32],
@@ -1045,11 +1048,15 @@ impl Samples {
         seen: &[Seen],
         light: &Light,
         quick: bool,
+        on: &dyn Fn() -> bool,
     ) {
         let left = self.left / fine;
         let columns = self.width / fine;
         let all = (fine * fine) as u32;
         for (y, row) in pixels.chunks_mut(across).enumerate() {
+            if !on() {
+                return;
+            }
             let at = y * fine * self.width;
             let near = &self.near[at..at + fine * self.width];
             let face = &self.face[at..at + fine * self.width];
@@ -1664,6 +1671,35 @@ mod tests {
         renderer.read_color(&mut image).unwrap();
         renderer.set_solids(&cards).unwrap();
         let since = std::time::Instant::now();
+        while image != well && since.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            renderer.read_color(&mut image).unwrap();
+        }
+        assert!(image == well);
+    }
+
+    /// A press that changes nothing in the picture must not leave it as it
+    /// was drawn quickly.
+    #[test]
+    fn a_picture_being_drawn_well_stops_for_a_hand_and_is_finished_after() {
+        use crate::{NullRenderer, Renderer};
+        let mut renderer = NullRenderer::new(320, 200);
+        renderer.set_camera(&camera()).unwrap();
+        let mut image = Image::default();
+        renderer.read_color(&mut image).unwrap();
+        let mut well = image.clone();
+        renderer.set_solids(&cards(3)).unwrap();
+        renderer.solids.draw(&mut well, &camera());
+        let since = std::time::Instant::now();
+        while !renderer.rest.state().0 && since.elapsed().as_secs() < 20 {
+            renderer.read_color(&mut image).unwrap();
+        }
+        assert_eq!(renderer.rest.state(), (true, true));
+        renderer.give_way();
+        assert_eq!(renderer.rest.state(), (false, true));
+        // Not before it has been still for a while.
+        renderer.read_color(&mut image).unwrap();
+        assert_eq!(renderer.rest.state(), (false, true));
         while image != well && since.elapsed().as_secs() < 20 {
             std::thread::sleep(std::time::Duration::from_millis(5));
             renderer.read_color(&mut image).unwrap();
