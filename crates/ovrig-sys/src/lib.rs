@@ -2763,6 +2763,12 @@ extern "C" {
         direction: *const f64,
         out_hit: *mut ovrig_touch_hit_t,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_touch_trees(
+        scene: *mut ovrig_scene_t,
+        out_meshes: *mut u32,
+        out_ready: *mut u32,
+        out_built: *mut u64,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_mesh_cast(
         scene: *mut ovrig_scene_t,
         origin: *const f64,

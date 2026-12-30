@@ -688,6 +688,14 @@ OVRIG_API ovrig_status_t ovrig_scene_touch_cast(ovrig_scene_t *scene,
                                                 const double direction[3],
                                                 ovrig_touch_hit_t *out_hit);
 
+/* For tests: the meshes a ray is cast at, how many of them have their
+ * search tree, and how many trees were made from nothing so far. Makes
+ * none. */
+OVRIG_API ovrig_status_t ovrig_scene_touch_trees(ovrig_scene_t *scene,
+                                                 uint32_t *out_meshes,
+                                                 uint32_t *out_ready,
+                                                 uint64_t *out_built);
+
 typedef struct ovrig_mesh_hit {
     ovrig_path_id_t mesh; /* the drawn mesh the ray met first */
     uint32_t face;        /* the face it met, in the mesh's own faces */
