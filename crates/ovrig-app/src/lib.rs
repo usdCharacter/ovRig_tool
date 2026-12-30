@@ -358,7 +358,12 @@ impl Home {
         let Some(middles) = middles else {
             return;
         };
+        let began = std::time::Instant::now();
         let hidden = scene.touch_occluded(ask.eye, &middles);
+        if pose_times() {
+            let took = began.elapsed().as_secs_f64() * 1e3;
+            eprintln!("ovrig: the covering of pose {number} made in {took:.2} ms");
+        }
         if let Ok(mut loan) = self.loan.lock() {
             loan.cover = Some(Cover {
                 number,
@@ -1591,10 +1596,22 @@ impl App {
         };
         if let Ok(mut loan) = flying.loan.lock() {
             if let Some(cover) = loan.cover.take() {
+                if pose_times() {
+                    eprintln!("ovrig: the covering of pose {} is here", cover.number);
+                }
                 self.session.cover = Some(cover);
                 loan.asking = false;
             }
-            if let Some(ask) = self.session.cover_ask.take().filter(|_| !loan.asking) {
+            let asked = self.session.cover_ask.take();
+            if pose_times() && asked.is_some() {
+                let how = if loan.asking {
+                    "not passed, one is open"
+                } else {
+                    "passed on"
+                };
+                eprintln!("ovrig: the wires ask for a covering: {how}");
+            }
+            if let Some(ask) = asked.filter(|_| !loan.asking) {
                 loan.cover_ask = Some(ask);
                 loan.asking = true;
             }
