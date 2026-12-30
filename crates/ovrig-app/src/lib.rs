@@ -5866,6 +5866,76 @@ mod tests {
         }
     }
 
+    /// A finger or the palm lands on the gizmo while the pen drags it: the
+    /// pen's drag stays the pen's, and its edit lands whole, as one step.
+    #[test]
+    fn a_palm_on_the_gizmo_in_mid_pen_drag_leaves_the_pens_edit_whole() {
+        use ovrig_core::SelectMode;
+        use ovrig_types::math;
+        use PointerDevice::{Pen, Touch};
+        let run = |palm: bool, pose_worker: bool| {
+            let options = Options {
+                backend: Backend::Null,
+                size: (1280, 720),
+                workspace: "animate".into(),
+                pose_worker,
+                ..Options::default()
+            };
+            let mut app = App::new(&options).unwrap();
+            let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+            app.session.selection.apply(SelectMode::Replace, &[hand]);
+            app.key(&KeyChord::plain("f")).unwrap();
+            app.frame(0.0, 0.0).unwrap();
+            let before = math::translation(&app.scene.control_frame(hand).unwrap().world);
+            let centre = app.viewport.view().project(before).unwrap();
+            let put = |app: &mut App, device, phase, dx: f32| {
+                let clock = app.clock + 0.016;
+                let id = if device == Touch { 1 } else { 2 };
+                let mut sample =
+                    PointerSample::new(device, phase, id, clock, centre.x + dx, centre.y);
+                sample.pressure = if phase == PointerPhase::Up { 0.0 } else { 0.6 };
+                app.pointer(&sample).unwrap();
+                app.frame(clock, 0.016).unwrap();
+            };
+            put(&mut app, Pen, PointerPhase::Down, 0.0);
+            for step in 1..=4 {
+                put(&mut app, Pen, PointerPhase::Move, 10.0 * step as f32);
+            }
+            if palm {
+                // On the handle the pen began on, and dragged a little.
+                put(&mut app, Touch, PointerPhase::Down, 0.0);
+                put(&mut app, Touch, PointerPhase::Move, 12.0);
+                put(&mut app, Touch, PointerPhase::Move, 24.0);
+            }
+            for step in 5..=8 {
+                put(&mut app, Pen, PointerPhase::Move, 10.0 * step as f32);
+            }
+            if palm {
+                put(&mut app, Touch, PointerPhase::Up, 24.0);
+            }
+            put(&mut app, Pen, PointerPhase::Up, 80.0);
+            for _ in 0..3 {
+                app.wait_for_commits().unwrap();
+                app.frame(app.clock + 1.0, 0.016).unwrap();
+            }
+            app.wait_for_commits().unwrap();
+            assert!(!app.scene.overriding(), "no preview is left up");
+            let after = math::translation(&app.scene.control_frame(hand).unwrap().world);
+            let selected = app.session.selection.lead();
+            (after, app.session.history.undo_depth(), selected)
+        };
+        let alone = run(false, false);
+        assert_eq!(alone.1, 1);
+        assert_ne!(alone.0, [0.0; 3]);
+        assert_eq!(
+            run(true, false),
+            alone,
+            "with a palm on it: the pen's edit, whole"
+        );
+        assert_eq!(run(true, true), alone, "and with lending on");
+        assert_eq!(run(false, true), alone);
+    }
+
     /// A panic on the thread a scene is lent to does not take the scene
     /// with it: the scene comes back, it is said, nothing is lent again,
     /// and the drag goes on and ends as one that was never lent.

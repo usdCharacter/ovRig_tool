@@ -342,6 +342,9 @@ pub struct AvarHud {
     name: String,
     channels: Vec<Channel>,
     hidden: bool,
+    /// The contact whose drag scrubs a number or moves the HUD: another's
+    /// moves and release are not that drag's.
+    device: Option<PointerDevice>,
     scrub: Option<Scrub>,
     typing: Option<Typing>,
     /// How far the HUD has been dragged from where it would sit.
@@ -725,7 +728,17 @@ impl Tool for AvarHud {
         if !Self::active(ctx.session) || self.hidden {
             return Ok(false);
         }
+        let in_hand = self.scrub.is_some() || self.moving.is_some();
         match gesture {
+            // Another contact's drag is another tool's, and one that begins
+            // while this one is in hand does not take its place.
+            Gesture::Drag { device, .. }
+            | Gesture::DragEnd { device, .. }
+            | Gesture::DragBegin { device, .. }
+                if in_hand && self.device != Some(*device) =>
+            {
+                return Ok(false);
+            }
             Gesture::Drag { point, .. } if self.moving.is_some() => {
                 self.track_move(ctx.view, point.position);
                 return Ok(true);
@@ -771,8 +784,14 @@ impl Tool for AvarHud {
         let (position, drag) = match gesture {
             Gesture::Tap { position, .. } => (*position, None),
             Gesture::DragBegin {
-                point, modifiers, ..
-            } => (point.position, Some(scrub_scale(*modifiers))),
+                point,
+                modifiers,
+                device,
+                ..
+            } => {
+                self.device = Some(*device);
+                (point.position, Some(scrub_scale(*modifiers)))
+            }
             _ => return Ok(false),
         };
         self.refresh(ctx.scene, ctx.session);
@@ -1118,6 +1137,62 @@ mod tests {
         assert_eq!(ctx.session.history.undo(), Some("Set rz on hand_ctl"));
         assert_eq!(scene.value(attribute, 10.0), Some(&[30.0][..]));
         assert_eq!(scene.value(attribute, f64::NAN), None);
+    }
+
+    /// A finger scrubs a number while the pen drags elsewhere: the pen's
+    /// moves and its release are not the scrub's, and a second contact
+    /// that begins does not take its place.
+    #[test]
+    fn a_scrub_keeps_to_the_contact_that_began_it() {
+        let (mut scene, mut session, hand) = hand();
+        let panel = panel(&mut scene, hand);
+        let rz = row_of(&mut scene, hand, "avars:rz");
+        let attribute = scene.channels(hand)[rz].attribute;
+        let row = row_rect(panel, rz);
+        let start = Vec2::new(bar_rect(row).min.x, centre(row).y);
+        let mut tool = tool();
+        let view = view();
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool.on_gesture(&mut ctx, &begin(start, false)).unwrap());
+        let at = |device, dx: f32| Gesture::Drag {
+            device,
+            point: point(Vec2::new(start.x + dx, start.y + 20.0)),
+        };
+        assert!(tool
+            .on_gesture(&mut ctx, &at(PointerDevice::Pen, 25.0))
+            .unwrap());
+        assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![30.0]));
+        // Another contact moves, begins on the same row, and comes up.
+        let other = PointerDevice::Touch;
+        assert!(!tool.on_gesture(&mut ctx, &at(other, 300.0)).unwrap());
+        let mut second = begin(start, false);
+        if let Gesture::DragBegin { device, .. } = &mut second {
+            *device = other;
+        }
+        assert!(!tool.on_gesture(&mut ctx, &second).unwrap());
+        let up = |device| Gesture::DragEnd {
+            device,
+            point: point(Vec2::new(start.x + 300.0, start.y)),
+        };
+        assert!(!tool.on_gesture(&mut ctx, &up(other)).unwrap());
+        assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![30.0]));
+        assert!(
+            ctx.session.outbox.is_empty(),
+            "nothing committed by the other"
+        );
+        // The scrub is still the pen's, and ends where the pen does.
+        let end = Gesture::DragEnd {
+            device: PointerDevice::Pen,
+            point: point(Vec2::new(start.x + 25.0, start.y)),
+        };
+        assert!(tool.on_gesture(&mut ctx, &end).unwrap());
+        assert_eq!(ctx.session.outbox.len(), 1);
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
+        assert_eq!(scene.value(attribute, 10.0), Some(&[30.0][..]));
     }
 
     #[test]

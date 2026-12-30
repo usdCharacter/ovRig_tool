@@ -832,6 +832,14 @@ impl Tool for AnimLayers {
             {
                 Ok(false)
             }
+            // One that begins on the bar while it is in hand does not take
+            // its place.
+            Gesture::DragBegin { device, point, .. }
+                if self.drag.as_ref().is_some_and(|d| d.device != *device)
+                    && matches!(self.hit(pane, point.position), Some(Part::Influence(_))) =>
+            {
+                Ok(true)
+            }
             Gesture::Drag { point, .. } if self.drag.is_some() => {
                 self.preview(ctx.scene, point.position.x);
                 Ok(true)

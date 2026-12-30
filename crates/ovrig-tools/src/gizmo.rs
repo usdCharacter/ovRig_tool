@@ -1544,6 +1544,14 @@ impl Tool for Gizmo {
             {
                 Ok(false)
             }
+            // One that begins while a drag is in hand, a palm beside the
+            // pen, is taken and does nothing: it does not take the drag's
+            // place, and leaves no marquee.
+            Gesture::DragBegin { device, .. }
+                if self.drag.as_ref().is_some_and(|d| d.device != *device) =>
+            {
+                Ok(true)
+            }
             Gesture::Drag { point, device } => {
                 if self.drag.is_some() {
                     self.preview(ctx, point.position, point.pressure)?;
