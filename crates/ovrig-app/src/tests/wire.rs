@@ -40,9 +40,15 @@ fn strip(scene: &mut dyn Scene) -> PathId {
     scene.path_id("/Asset/Strip").unwrap()
 }
 
+/// The scene's text as the stage writes it: a checkout may have given the
+/// file the line ends of its system.
+fn written() -> String {
+    include_str!("wire.usda").replace("\r\n", "\n")
+}
+
 /// The scene as it is written, its wire not bound to anything.
 fn unbound(layer: &str) -> Result<Box<dyn Scene + Send>> {
-    std::fs::write(layer, include_str!("wire.usda")).unwrap();
+    std::fs::write(layer, written()).unwrap();
     Ok(Box::new(NativeScene::open(layer)?))
 }
 

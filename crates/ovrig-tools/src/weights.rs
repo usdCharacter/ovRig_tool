@@ -2749,7 +2749,9 @@ impl Tool for Weights {
     }
 
     fn brushes(&self) -> Option<crate::Brushed> {
-        self.mesh.get().map(|_| crate::Brushed::Weights)
+        // A mesh a worker still makes ready is as good as in hand.
+        let comes = self.subject.is_some() && self.paints() && self.mesh.refused().is_none();
+        (comes || self.mesh.get().is_some()).then_some(crate::Brushed::Weights)
     }
 
     fn strokes(&self) -> Option<PointerDevice> {
@@ -3310,6 +3312,21 @@ mod tests {
         assert!(!tool.put_off(), "it says so once");
         assert!(r.gesture(begin) && r.tool.stroke.is_some());
         assert!(!r.tool.put_off());
+    }
+
+    /// The first stroke is likely from when the brush is up on, not from
+    /// when a worker has the mesh ready for it.
+    #[test]
+    fn a_brush_that_is_up_is_told_before_its_mesh_is_ready() {
+        let mut r = Rig::open();
+        assert_eq!(r.tool.brushes(), None, "nothing to paint yet");
+        r.tap("add:painted");
+        assert!(r.says("paint=on"));
+        r.scene
+            .set_slow_sculpt(std::time::Duration::from_millis(100));
+        r.tool.mesh = MeshInHand::default();
+        assert!(r.tool.mesh.get().is_none());
+        assert_eq!(r.tool.brushes(), Some(crate::Brushed::Weights));
     }
 
     #[test]

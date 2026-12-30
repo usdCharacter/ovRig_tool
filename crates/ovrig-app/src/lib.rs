@@ -7716,6 +7716,32 @@ mod tests {
         assert!(app.ahead.is_some(), "the brush is down");
     }
 
+    /// Nor while a worker still makes the mesh ready for the brush: the
+    /// first stroke's commit would wait for the rig to be compiled again.
+    #[test]
+    fn a_weights_brush_whose_mesh_is_to_come_has_no_shapes_made_ready() {
+        let mut scene = ovrig_scene::NullScene::new();
+        let slow = std::time::Duration::from_secs(2);
+        scene.set_slow_sculpt(slow);
+        let (mut app, body) = app_with_the_body("rig.rig", scene);
+        let began = std::time::Instant::now();
+        app.command("weights.open.0").unwrap();
+        app.frame(app.clock + 0.02, 0.02).unwrap();
+        let at = app.target("weights", "add:painted").unwrap();
+        tap(&mut app, at).unwrap();
+        app.frame(app.clock + 0.02, 0.02).unwrap();
+        app.wait_for_commits().unwrap();
+        let select = ovrig_core::SelectMode::Replace;
+        app.session.selection.apply(select, &[body]);
+        app.ahead = None;
+        for _ in 0..3 {
+            app.frame(app.clock + 2.0 * STILL_SECONDS, 0.02).unwrap();
+        }
+        assert!(says(&app, "paint=on"));
+        assert!(app.readying.is_none() && app.ahead.is_none());
+        assert!(began.elapsed() < slow, "the mesh was ready by then");
+    }
+
     #[test]
     fn a_rig_menu_is_about_the_mesh_under_the_pen() {
         let (mut app, body) = app_over_the_body("rig.rig");
