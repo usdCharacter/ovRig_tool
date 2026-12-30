@@ -39,6 +39,19 @@ const KEPT: usize = 4 << 20;
 /// An argument, as far as telling one question from another goes.
 pub(crate) trait Ask {
     fn mark(&self, to: &mut DefaultHasher);
+    /// The prim it names, if it is one: what an [`Asked`] is made of.
+    fn path(&self) -> Option<PathId> {
+        None
+    }
+}
+
+impl Ask for PathId {
+    fn mark(&self, to: &mut DefaultHasher) {
+        self.hash(to);
+    }
+    fn path(&self) -> Option<PathId> {
+        Some(*self)
+    }
 }
 
 macro_rules! ask_as_hashed {
@@ -50,7 +63,7 @@ macro_rules! ask_as_hashed {
         }
     )*};
 }
-ask_as_hashed!(PathId, u32, i32, bool, &str, String);
+ask_as_hashed!(u32, i32, bool, &str, String);
 
 impl Ask for f64 {
     fn mark(&self, to: &mut DefaultHasher) {
@@ -263,6 +276,64 @@ impl Memo {
     pub fn holds(&self) -> bool {
         !self.spoilt.get() && !self.said.borrow().is_empty()
     }
+
+    /// Takes the answers of another, the newer over its own.
+    pub fn absorb(&self, other: Memo) {
+        self.said.borrow_mut().extend(other.said.into_inner());
+    }
+}
+
+/// A question an [`Away`] had no answer to, which the thread that has the
+/// scene can ask it there ([`Asked::answer`]): those a frame asks once a
+/// drag has ended that it did not ask during the drag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// [`Scene::control_frame`].
+    ControlFrame(PathId),
+    /// [`Scene::path_text`].
+    PathText(PathId),
+    /// [`Scene::touch_polygons`].
+    TouchPolygons(PathId),
+    /// [`Scene::touch_meshes`].
+    TouchMeshes,
+}
+
+impl Asked {
+    /// The question of that name with those arguments, if it is one of
+    /// these.
+    fn of(name: &str, arguments: &[&dyn Ask]) -> Option<Asked> {
+        let path = match arguments {
+            [one] => one.path(),
+            _ => None,
+        };
+        match (name, path) {
+            ("control_frame", Some(id)) => Some(Asked::ControlFrame(id)),
+            ("path_text", Some(id)) => Some(Asked::PathText(id)),
+            ("touch_polygons", Some(id)) => Some(Asked::TouchPolygons(id)),
+            ("touch_meshes", None) if arguments.is_empty() => Some(Asked::TouchMeshes),
+            _ => None,
+        }
+    }
+
+    /// Asks the scene and keeps what it says in `memo`, for the stand-in
+    /// that was asked ([`Left::answers`]).
+    pub fn answer(&self, scene: &mut dyn Scene, memo: &Memo) {
+        match self {
+            Asked::ControlFrame(id) => {
+                let said = scene.control_frame(*id);
+                memo.keep("control_frame", asked(&[id as &dyn Ask]), &said);
+            }
+            Asked::PathText(id) => {
+                let said = scene.path_text(*id);
+                memo.keep("path_text", asked(&[id as &dyn Ask]), &said);
+            }
+            Asked::TouchPolygons(id) => {
+                let said = scene.touch_polygons(*id);
+                memo.keep("touch_polygons", asked(&[id as &dyn Ask]), &said);
+            }
+            Asked::TouchMeshes => memo.keep("touch_meshes", asked(&[]), &scene.touch_meshes()),
+        }
+    }
 }
 
 /// What was asked of an [`Away`] that it could not do, for when the scene is
@@ -290,12 +361,14 @@ pub struct Left {
     pub number: Option<u64>,
     /// Which of them `pose` was made of.
     pub pose_number: Option<u64>,
-    /// Since when a thread has been making a pose that is not here yet, and
-    /// how long the one before took it: a frame can tell from them that a
-    /// pose is about to land.
-    pub posing_since: Option<std::time::Instant>,
-    /// How long the last pose took to make.
-    pub posed_in: Option<std::time::Duration>,
+    /// The questions without an answer that the scene can be asked where
+    /// it is, by a thread that does so ([`Asked::answer`]).
+    pub asked: Vec<Asked>,
+    /// What it said to them: the stand-in says so from then on.
+    pub answers: Option<Memo>,
+    /// Such a thread is about to answer, and the frame that asked is kept
+    /// back until it has: a question it can answer is not `missed`.
+    pub answering: bool,
 }
 
 /// A scene that keeps what it says, for an [`Away`] to say again.
@@ -362,13 +435,40 @@ impl Away {
         }
     }
 
-    fn say<T: Answer>(&self, name: &'static str, asked: u64) -> T {
-        self.memo.recall(name, asked).unwrap_or_else(|| {
-            self.note(|left| {
-                left.missed.insert(name);
-            });
-            T::none()
-        })
+    fn say<T: Answer>(&self, name: &'static str, arguments: &[&dyn Ask]) -> T {
+        let asked = asked(arguments);
+        if let Some(said) = self.memo.recall(name, asked) {
+            return said;
+        }
+        // Not said before the scene left: said since, where it is, or
+        // asked there if it can be.
+        let mut since = None;
+        self.note(|left| {
+            since = (left.answers.as_ref()).and_then(|memo| memo.recall::<T>(name, asked));
+            if since.is_some() {
+                return;
+            }
+            match Asked::of(name, arguments) {
+                Some(ask) => {
+                    if !left.asked.contains(&ask) {
+                        left.asked.push(ask);
+                    }
+                    if !left.answering {
+                        left.missed.insert(name);
+                    }
+                }
+                None => {
+                    left.missed.insert(name);
+                }
+            }
+        });
+        match since {
+            Some(said) => {
+                self.memo.keep(name, asked, &said);
+                said
+            }
+            None => T::none(),
+        }
     }
 }
 
@@ -397,10 +497,10 @@ macro_rules! questions {
 
         impl Scene for Away {
             $(fn $s(&$sme $(, $sa: $st)*) -> $so {
-                $sme.say(stringify!($s), asked(&[$(&$sa),*]))
+                $sme.say(stringify!($s), &[$(&$sa),*])
             })*
             $(fn $x(&mut $xme $(, $xa: $xt)*) -> $xo {
-                $xme.say(stringify!($x), asked(&[$(&$xa),*]))
+                $xme.say(stringify!($x), &[$(&$xa),*])
             })*
             $($away)*
         }
@@ -736,7 +836,7 @@ questions! {
         let given = self.given.iter().find(|(id, _)| *id == attribute);
         match given {
             Some((_, value)) => Some(value.clone()),
-            None => self.say("attribute_value", asked(&[&attribute])),
+            None => self.say("attribute_value", &[&attribute]),
         }
     }
 
@@ -869,6 +969,33 @@ mod tests {
         assert!(away.curve_keys(tx).is_empty());
         let missed = left.lock().unwrap().missed.clone();
         assert_eq!(missed, BTreeSet::from(["curve_keys", "prim_info"]));
+    }
+
+    /// What a stand-in was not told before the scene left, the thread that
+    /// has the scene can tell it: it is asked there, and says so from then.
+    #[test]
+    fn a_question_without_an_answer_can_be_asked_where_the_scene_is() {
+        let mut scene = NullScene::new();
+        let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        let away = Away::new(scene.time_range());
+        let left = away.left();
+        assert!(away.control_frame(hand).is_err(), "not said");
+        assert!(away.rigs().is_empty(), "nor this, which cannot be asked");
+        let asked = std::mem::take(&mut left.lock().unwrap().asked);
+        assert_eq!(asked, [Asked::ControlFrame(hand)]);
+        let missed = std::mem::take(&mut left.lock().unwrap().missed);
+        assert_eq!(missed.len(), 2, "with nobody to answer, both: {missed:?}");
+        left.lock().unwrap().answering = true;
+        assert!(away.control_frame(hand).is_err(), "not said yet");
+        assert!(left.lock().unwrap().missed.is_empty(), "but it will be");
+        let asked = std::mem::take(&mut left.lock().unwrap().asked);
+        let memo = Memo::default();
+        asked.iter().for_each(|ask| ask.answer(&mut scene, &memo));
+        left.lock().unwrap().answers = Some(memo);
+        let said = away.control_frame(hand).unwrap();
+        assert_eq!(said.world, scene.control_frame(hand).unwrap().world);
+        assert!(left.lock().unwrap().asked.is_empty(), "not asked again");
+        assert_eq!(away.control_frame(hand).unwrap().world, said.world);
     }
 
     #[test]

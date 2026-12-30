@@ -10,7 +10,8 @@
 //! drives frames without a window, which is what CI and the tests use.
 
 use ovrig_core::{
-    Leave, Reading, Session, StageAsk, StageRequest, Stamp, Stamps, Step, TextReply, TextRequest,
+    Commit, Cover, CoverAsk, Leave, Reading, Session, StageAsk, StageRequest, Stamp, Stamps, Step,
+    TextReply, TextRequest,
 };
 use ovrig_input::{Action, Gesture, GestureRecognizer, InputMap, KeyChord, TextInput, QUIT};
 use ovrig_overlay::DrawList;
@@ -254,6 +255,11 @@ struct Flying {
     poses: bool,
     /// When it was first asked back, for the trace of a loan.
     called: std::cell::Cell<Option<std::time::Instant>>,
+    /// What a loan passes besides values and poses.
+    loan: Arc<Mutex<Loan>>,
+    /// The drag it was lent for has ended, and its commits land where it
+    /// is ([`App::release_on_loan`]).
+    released: bool,
     /// Another stage comes back in place of the one sent.
     replaces: bool,
 }
@@ -265,23 +271,6 @@ fn device_period() -> Option<std::time::Duration> {
     *PERIOD.get_or_init(|| {
         let hz = std::env::var("OVRIG_DEVICE_HZ").ok()?.parse::<f64>().ok()?;
         (hz > 0.0).then(|| std::time::Duration::from_secs_f64(1.0 / hz))
-    })
-}
-
-/// How long a frame waits for a pose of a drag that is about to land
-/// ([`App::await_pose`]).
-const POSE_WAIT: std::time::Duration = std::time::Duration::from_millis(2);
-
-/// The same, or what a timing run asks for in `OVRIG_POSE_WAIT_MS` (0 for
-/// none), to hold one against the other.
-fn pose_wait() -> std::time::Duration {
-    static WAIT: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
-    *WAIT.get_or_init(|| {
-        let asked = std::env::var("OVRIG_POSE_WAIT_MS").ok();
-        let asked = asked
-            .and_then(|ms| ms.parse::<f64>().ok())
-            .filter(|ms| *ms >= 0.0);
-        asked.map_or(POSE_WAIT, |ms| std::time::Duration::from_secs_f64(ms / 1e3))
     })
 }
 
@@ -298,12 +287,51 @@ const POSE_LATE_MS: f64 = 50.0;
 struct Home {
     wanted: Arc<AtomicBool>,
     left: Arc<Mutex<Left>>,
+    loan: Arc<Mutex<Loan>>,
+}
+
+/// What goes between this thread and the one a scene is lent to
+/// ([`App::launch_pose`]), besides the values and the poses.
+#[derive(Default)]
+struct Loan {
+    /// The drag has ended: the commits it made, for that thread to land
+    /// once it has shown the last pose. It need not come home first.
+    after: Option<Vec<Commit>>,
+    /// What the wires ask ([`CoverAsk`]), and the newest answer.
+    cover_ask: Option<CoverAsk>,
+    cover: Option<Cover>,
+    /// A question of theirs is out and not answered yet: no other is put.
+    asking: bool,
+    /// A frame was drawn since the drag ended: what it asked and was not
+    /// told is with the stand-in now ([`Left::asked`]).
+    drawn: bool,
+    /// That frame's questions were answered, or given up on: no frame is
+    /// kept back for them from here.
+    told: bool,
 }
 
 impl Home {
     /// Whether it is wanted back.
     fn calls(&self) -> bool {
         self.wanted.load(Ordering::Relaxed)
+    }
+
+    /// Says which segments of the wires the character hides in the pose the
+    /// scene stands at, which is of the values of that number: before the
+    /// pose is shown, so the two are never of different poses.
+    fn cover(&self, scene: &mut dyn Scene, number: u64, ask: &CoverAsk) {
+        let middles = ask.middles(|c| scene.control_frame(c).ok().map(|f| f.world));
+        let Some(middles) = middles else {
+            return;
+        };
+        let hidden = scene.touch_occluded(ask.eye, &middles);
+        if let Ok(mut loan) = self.loan.lock() {
+            loan.cover = Some(Cover {
+                number,
+                eye: ask.eye,
+                hidden,
+            });
+        }
     }
 
     /// Has a pose shown before it is back.
@@ -318,9 +346,6 @@ impl Home {
             left.pose = Some(pose);
             left.pose_given = given.or(left.pose_given);
             left.pose_number = number.or(left.pose_number);
-            if let Some(since) = left.posing_since.take() {
-                left.posed_in = Some(since.elapsed());
-            }
         }
     }
 }
@@ -424,6 +449,9 @@ pub struct CommitLog {
     pub longest: f64,
     /// How many times the scene was lent for a drag's poses.
     pub lent: u64,
+    /// Drags that ended while lent whose commits landed on the thread that
+    /// had the scene, with no way home in between.
+    pub ended_lent: u64,
 }
 
 /// The end of a drag for a camera that is turned: it stays where it is, also
@@ -1073,9 +1101,11 @@ impl App {
         let away = Away::recalling(self.scene.time_range(), memo.unwrap_or_default());
         let left = away.left();
         let wanted = Arc::new(AtomicBool::new(false));
+        let loan = Arc::new(Mutex::new(Loan::default()));
         let home = Home {
             wanted: wanted.clone(),
             left: left.clone(),
+            loan: loan.clone(),
         };
         let restages = self.viewport.restages();
         let stage_due = self.viewport.wants_stage();
@@ -1116,6 +1146,8 @@ impl App {
             writes: false,
             poses: false,
             called: std::cell::Cell::new(None),
+            loan,
+            released: false,
             replaces: false,
         });
         Ok(())
@@ -1160,22 +1192,55 @@ impl App {
             // From here to the end of the loan only this thread evaluates.
             scene.lend(true);
             let (mut slow, mut poses) = (0u32, 0u32);
-            loop {
-                if home.calls() {
+            // Which values the scene now stands at, and what the wires ask
+            // at every pose of a run that compares them.
+            let (mut at, mut standing): (Option<u64>, Option<CoverAsk>) = (None, None);
+            let mut covered: Option<u64> = None;
+            let after = loop {
+                // The drag has ended and left its commits: after the pose
+                // of its last values, which are still to be seen.
+                let after = home.loan.lock().ok().and_then(|mut loan| loan.after.take());
+                if after.is_none() && home.calls() {
                     // Called home: values still waiting are put up there
                     // ([`App::catch_up`]), which is sooner than a pose of
                     // them made here first.
-                    break;
+                    break None;
                 }
                 let next = home.left.lock().ok().and_then(|mut left| {
                     // Not before they are numbered ([`App::number_left`]).
                     let number = left.number.take()?;
                     let given = left.given.take();
-                    left.posing_since = Some(std::time::Instant::now());
                     Some((left.overrides.take(), left.curves.take(), given, number))
                 });
+                let asked = home
+                    .loan
+                    .lock()
+                    .ok()
+                    .and_then(|mut loan| loan.cover_ask.take());
+                if ovrig_core::wires_every() {
+                    standing = asked.clone().or(standing);
+                }
+                // One that stands is answered once for each pose.
+                let asked = asked.or_else(|| standing.clone().filter(|_| covered != at));
                 let Some((values, curves, given, number)) = next else {
-                    std::thread::sleep(std::time::Duration::from_micros(200));
+                    if after.is_some() {
+                        break after;
+                    }
+                    match (asked, at) {
+                        // Held still: of the pose on show.
+                        (Some(ask), Some(number)) => {
+                            home.cover(&mut *scene, number, &ask);
+                            covered = at;
+                        }
+                        // Not before a pose was made here.
+                        (Some(ask), None) => {
+                            if let Ok(mut loan) = home.loan.lock() {
+                                loan.cover_ask.get_or_insert(ask);
+                            }
+                            std::thread::sleep(std::time::Duration::from_micros(200));
+                        }
+                        (None, _) => std::thread::sleep(std::time::Duration::from_micros(200)),
+                    }
                     continue;
                 };
                 let began = std::time::Instant::now();
@@ -1186,8 +1251,17 @@ impl App {
                     let _ = scene.preview_curves(&curves);
                 }
                 if let Some(pose) = scene.take_pose() {
+                    at = Some(number);
+                    if let Some(ask) = asked {
+                        home.cover(&mut *scene, number, &ask);
+                        covered = at;
+                    }
                     home.show_of(pose, given, Some(number));
                     poses += 1;
+                } else if let Some(ask) = asked {
+                    if let Ok(mut loan) = home.loan.lock() {
+                        loan.cover_ask.get_or_insert(ask);
+                    }
                 }
                 // A pose this late is not one frame behind the hand.
                 let took = began.elapsed().as_secs_f64() * 1e3;
@@ -1197,7 +1271,10 @@ impl App {
                         eprintln!("ovrig: a pose of a drag took {took:.1} ms to evaluate");
                     }
                 }
-            }
+                if after.is_some() {
+                    break after;
+                }
+            };
             // Nobody else has the scene, so nobody else can have: said, and
             // in a debug build not let pass, if the scene counts otherwise.
             let breaches = scene.lend(false);
@@ -1208,7 +1285,47 @@ impl App {
                 eprintln!("ovrig: the scene was evaluated from elsewhere while lent ({breaches})");
             }
             debug_assert_eq!(breaches, 0);
-            Errand::default()
+            // The drag's commits land here, as they would on a thread of
+            // their own ([`App::launch`]), with no way home in between.
+            let Some(commits) = after else {
+                return Errand::default();
+            };
+            // What a frame asks once the drag has ended, it did not ask
+            // during it: the first such frame is waited for, not long, and
+            // told what the scene says in the last pose. It is not put on
+            // screen without ([`App::still`]).
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(50);
+            let drawn = || home.loan.lock().map_or(true, |loan| loan.drawn);
+            while !drawn() && std::time::Instant::now() < until && !home.calls() {
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+            let asked = (home.left.lock()).map_or(Vec::new(), |mut l| std::mem::take(&mut l.asked));
+            if !asked.is_empty() {
+                let memo = Memo::default();
+                asked.iter().for_each(|ask| ask.answer(&mut *scene, &memo));
+                if let Ok(mut left) = home.left.lock() {
+                    left.answers.get_or_insert_with(Memo::default).absorb(memo);
+                }
+            }
+            // The lock on what is left before that on the loan, as the
+            // frame that waits takes them one after the other and never
+            // both.
+            if let Ok(mut left) = home.left.lock() {
+                left.answering = false;
+            }
+            if let Ok(mut loan) = home.loan.lock() {
+                loan.told = true;
+            }
+            let landed = ovrig_scene::land(
+                scene,
+                commits,
+                &|| home.calls(),
+                Some(&|pose| home.show(pose)),
+            );
+            Errand {
+                landed,
+                ..Errand::default()
+            }
         })?;
         if let Some(flying) = &mut self.flight {
             flying.poses = true;
@@ -1275,6 +1392,65 @@ impl App {
         }
     }
 
+    /// Passes on what the wires ask of a lent scene, and its newest answer
+    /// to them.
+    fn pass_cover(&mut self) {
+        let Some(flying) = self.flight.as_ref().filter(|f| f.poses) else {
+            return;
+        };
+        if let Ok(mut loan) = flying.loan.lock() {
+            if let Some(cover) = loan.cover.take() {
+                self.session.cover = Some(cover);
+                loan.asking = false;
+            }
+            if let Some(ask) = self.session.cover_ask.take().filter(|_| !loan.asking) {
+                loan.cover_ask = Some(ask);
+                loan.asking = true;
+            }
+        }
+    }
+
+    /// A drag ends while the scene is lent for it, and the tools have made
+    /// their commits of it with the stand-in. The thread that has the
+    /// scene lands them once it has shown the pose of the last values: the
+    /// scene does not come home in between, which cost a frame. Anything
+    /// but plain edits, or a stand-in that was asked what it could not
+    /// say, has the scene called home as before, and the commits leave
+    /// from here.
+    fn release_on_loan(&mut self) {
+        let Some(flying) = self.flight.as_mut().filter(|f| f.poses) else {
+            return;
+        };
+        let missed = flying.left.lock().map_or(true, |l| !l.missed.is_empty());
+        let outbox = &self.session.outbox;
+        let plain = !outbox.is_empty() && outbox.iter().all(|c| c.step == Step::Edit);
+        let called = flying.wanted.load(Ordering::Relaxed);
+        if missed || !plain || called {
+            self.hurry();
+            return;
+        }
+        let commits = std::mem::take(&mut self.session.outbox);
+        let leaves = commits.iter();
+        let leaves = leaves.map(|c| (c.step.clone(), c.transaction.label.clone()));
+        self.session.underway = leaves.collect();
+        if let Ok(mut loan) = flying.loan.lock() {
+            loan.after = Some(commits);
+            loan.drawn = false;
+            loan.told = false;
+        }
+        if let Ok(mut left) = flying.left.lock() {
+            left.answering = true;
+        }
+        // A commit's flight from here on.
+        self.commits.ended_lent += 1;
+        flying.released = true;
+        flying.poses = false;
+        flying.since = std::time::Instant::now();
+        self.session.lent = false;
+        self.session.cover = None;
+        self.session.cover_ask = None;
+    }
+
     /// Has a scene that is lent for a drag come back. Whatever needs the
     /// scene itself and is not input, which calls it back as it is held,
     /// asks so: a script's step, which reads it. The rest of that drag
@@ -1293,7 +1469,9 @@ impl App {
     /// called back for it.
     fn drag_on_loan(&mut self, gesture: &Gesture) -> Result<bool> {
         let lent = self.flight.as_ref().is_some_and(|f| f.poses && f.recalls);
-        if !lent || !matches!(gesture, Gesture::Drag { .. }) || !self.held.is_empty() {
+        let ends = matches!(gesture, Gesture::DragEnd { .. });
+        let its = ends || matches!(gesture, Gesture::Drag { .. });
+        if !lent || !its || !self.held.is_empty() {
             return Ok(false);
         }
         let nothing = |_: &Session| ovrig_overlay::MenuContent::default();
@@ -1308,6 +1486,8 @@ impl App {
         if given.is_err() {
             // The tool wanted the scene itself.
             self.hurry();
+        } else if ends {
+            self.release_on_loan();
         }
         Ok(true)
     }
@@ -1947,7 +2127,19 @@ impl App {
             .map_err(|_| Error::new(Status::Error, "the commit thread died with the scene"))?;
         self.session.landing = false;
         self.session.lent = false;
+        self.session.cover = None;
+        self.session.cover_ask = None;
         self.session.underway.clear();
+        // A drag's commits its thread was called home before it took.
+        let after = flying
+            .loan
+            .lock()
+            .ok()
+            .and_then(|mut loan| loan.after.take());
+        if let Some(mut commits) = after {
+            commits.append(&mut self.session.outbox);
+            self.session.outbox = commits;
+        }
         if let Some((arrival, why)) = flight.errand.opened {
             self.show(flight.scene, arrival)?;
             if let Some(why) = why {
@@ -2054,31 +2246,6 @@ impl App {
         self.session.turned_down(step, label, &notice_text(why));
         self.note(&format!("{label}: {why}"));
         self.commits.refused += 1;
-    }
-
-    /// Waits a moment for a pose of the drag that is about to land, so it
-    /// is in this frame and not the next: only when the thread that has
-    /// the scene has been at it nearly as long as the pose before took, and
-    /// no longer than [`POSE_WAIT`].
-    fn await_pose(&self) {
-        let Some(left) = self.flight.as_ref().filter(|f| f.poses).map(|f| &f.left) else {
-            return;
-        };
-        let (began, wait) = (std::time::Instant::now(), pose_wait());
-        while began.elapsed() < wait {
-            let about_to = left.lock().is_ok_and(|left| {
-                let due = (left.posing_since.zip(left.posed_in))
-                    .is_some_and(|(since, usual)| since.elapsed() + wait >= usual);
-                left.pose.is_none() && due
-            });
-            if !about_to {
-                return;
-            }
-            // Not a yield: on a busy machine that gives the frame away.
-            for _ in 0..64 {
-                std::hint::spin_loop();
-            }
-        }
     }
 
     /// Shows the pose the scene has made of its commits while it is away
@@ -3983,8 +4150,8 @@ impl App {
     /// the scene last said.
     fn still(&mut self, now: f64) -> Result<()> {
         self.commits.held_frames += 1;
-        self.await_pose();
         self.show_early()?;
+        self.pass_cover();
         let gestures = self.held_still(now);
         self.route(gestures)?;
         self.see_closing();
@@ -3998,6 +4165,21 @@ impl App {
             .draw(&mut self.session, self.scene.as_mut(), &mut self.viewport);
         // Values a tool put up as it drew are a drag's too.
         self.number_left();
+        self.pass_cover();
+        // The first frames after a drag that ended while lent ask what the
+        // drag's frames did not. The thread that has the scene answers;
+        // until it has, the frame before stands, as it does while a scene
+        // comes home.
+        if let Some(flying) = self.flight.as_ref().filter(|f| f.released) {
+            let told = flying.loan.lock().map_or(true, |mut loan| {
+                loan.drawn = true;
+                loan.told
+            });
+            let asks = || flying.left.lock().is_ok_and(|left| !left.asked.is_empty());
+            if drawn.is_ok() && !told && asks() {
+                return self.viewport.hold();
+            }
+        }
         if let Err(error) = drawn {
             // It wanted what the scene had not said. The last frame stands
             // until the scene can say it.
@@ -5110,14 +5292,15 @@ mod tests {
                 after,
                 app.session.history.undo_depth(),
                 log.landed,
-                log.lent,
+                (log.lent, log.ended_lent),
             )
         };
         let (here, steps, landed, lent) = run(false);
-        assert_eq!((steps, landed, lent), (1, 1, 0));
-        let (away, steps, landed, lent) = run(true);
+        assert_eq!((steps, landed, lent), (1, 1, (0, 0)));
+        let (away, steps, landed, (lent, ended)) = run(true);
         assert_eq!((steps, landed), (1, 1), "one step, as without");
         assert!(lent >= 1);
+        assert_eq!(ended, 1, "its commit landed where the scene was");
         assert_eq!(away, here, "the same pose, bit for bit");
     }
 
