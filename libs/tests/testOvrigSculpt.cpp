@@ -15,7 +15,9 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
+#include <random>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -3131,10 +3133,591 @@ CheckCloses(const std::string &file)
     ovrig_scene_close(stays);
 }
 
+// Steps on a stage whose rig is in a layer below, so that each makes the specs
+// it writes to.
+struct RedoStage {
+    using Queue = std::function<void(ovrig_edit_t *)>;
+    std::string file;
+    ovrig_scene_t *scene = nullptr;
+
+    explicit RedoStage(const std::string &folder)
+    {
+        static int made = 0;
+        file = folder + "/redo" + std::to_string(++made) + ".usda";
+        std::ofstream(std::filesystem::u8path(file), std::ios::binary)
+            << "#usda 1.0\n(\n    subLayers = [@./below_redo.usda@]\n"
+               "    upAxis = \"Y\"\n)\n";
+        scene = Open(file);
+    }
+    ~RedoStage()
+    {
+        ovrig_scene_close(scene);
+    }
+    ovrig_path_id_t At(const std::string &path)
+    {
+        return Id(scene, path);
+    }
+    std::string Text()
+    {
+        return LayerText(scene, file);
+    }
+    ovrig_status_t Commit(const Queue &queue)
+    {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Step"), &edit);
+        queue(edit);
+        return ovrig_edit_commit(edit);
+    }
+    void Define(ovrig_edit_t *edit)
+    {
+        ovrig_edit_define_prim(edit, Str("/Asset"), Str("Xform"));
+    }
+    void Set(ovrig_edit_t *edit, const std::string &path, double value,
+             double time = kNan)
+    {
+        ovrig_edit_set_doubles(edit, At(path), time, &value, 1);
+    }
+    void Texts(ovrig_edit_t *edit, const std::string &path, const char *value)
+    {
+        const ovrig_str_t text{value, std::strlen(value)};
+        ovrig_edit_set_texts(edit, At(path), kNan, &text, 1);
+    }
+    void Aim(ovrig_edit_t *edit, const std::string &path,
+             const std::string &target)
+    {
+        const ovrig_path_id_t id = At(target);
+        ovrig_edit_set_targets(edit, At(path), &id, 1);
+    }
+    void Arc(ovrig_edit_t *edit, ovrig_arc_kind_t kind, const char *target)
+    {
+        static const ovrig_str_t variants[] = {{"one", 3}, {"two", 3}};
+        ovrig_new_arc_t arc;
+        std::memset(&arc, 0, sizeof(arc));
+        arc.kind = kind;
+        arc.target = ovrig_str_t{target, std::strlen(target)};
+        arc.scale = 1;
+        arc.variants = variants;
+        arc.variant_count = kind == OVRIG_ARC_VARIANT_SET ? 2 : 0;
+        ovrig_edit_add_arc(edit, At("/Asset/Extra"), &arc);
+    }
+    void Keys(ovrig_edit_t *edit, ovrig_curve_op_kind_t kind, double at)
+    {
+        ovrig_curve_op_t op;
+        std::memset(&op, 0, sizeof(op));
+        op.kind = kind;
+        op.time = at;
+        op.times = &at;
+        op.time_count = 1;
+        op.value = 12;
+        op.width = kNan;
+        ovrig_edit_curve(edit, At("/Asset/Rig/Elbow.avars:rz"), &op);
+    }
+    // The layer's text with something else in it.
+    ovrig_status_t Typed(const std::string &from, const std::string &to)
+    {
+        std::string text = Text();
+        const size_t at = text.find(from);
+        if (at == std::string::npos) {
+            return OVRIG_NOT_FOUND;
+        }
+        text.replace(at, from.size(), to);
+        ovrig_text_result_t result;
+        std::string id = file;
+        std::replace(id.begin(), id.end(), '\\', '/');
+        return ovrig_scene_apply_layer_text(scene, Str(id), Str(text),
+                                            Str("Text"), &result);
+    }
+    // Strokes on something in hand, landed one by one or as one run.
+    ovrig_status_t Draw(const ovrig_sculpt_desc_t &desc, bool run = false)
+    {
+        const bool offsets = desc.target == OVRIG_SCULPT_SHAPE ||
+                             desc.target == OVRIG_SCULPT_POINTS;
+        ovrig_sculpt_t *sculpt = Ready(scene, desc);
+        if (!sculpt) {
+            return OVRIG_ERROR;
+        }
+        const ovrig_brush_t brush = offsets ? Brush(OVRIG_BRUSH_INFLATE, 0.8f)
+                                    : desc.target == OVRIG_SCULPT_INFLUENCE
+                                        ? Brush(OVRIG_BRUSH_ADD, 3.0f)
+                                        : Brush(OVRIG_BRUSH_SUBTRACT, 0.8f);
+        ovrig_status_t landed = OVRIG_OK;
+        if (run) {
+            std::vector<KeptStroke> strokes;
+            for (int i = 0; i < 3; ++i) {
+                strokes.emplace_back(
+                    Stroke(sculpt, brush, {::At(3, 1.1 + 0.3 * i, 1)}));
+            }
+            const bool drawn = std::all_of(
+                strokes.begin(), strokes.end(),
+                [](const KeptStroke &one) { return one.stroke.count > 0; });
+            landed = drawn ? LandRun(scene, &strokes, 1) : OVRIG_ERROR;
+        } else {
+            landed = Land(scene, Stroke(sculpt, brush, {::At(3, 1.4, 1)}));
+        }
+        ovrig_sculpt_close(sculpt);
+        return landed;
+    }
+    ovrig_status_t Shape(const ovrig_shape_edit_t &what)
+    {
+        return Commit(
+            [&](ovrig_edit_t *edit) { ovrig_edit_shape(edit, &what); });
+    }
+    // A painted layer on the skin.
+    ovrig_path_id_t Weight()
+    {
+        const ovrig_path_id_t skin = At("/Asset/Rig/Skin");
+        ovrig_weight_node_t node;
+        uint32_t n = 0;
+        ovrig_scene_weight_tree(scene, skin, &node, 1, &n);
+        return n ? node.prim : OVRIG_INVALID_PATH_ID;
+    }
+};
+
+struct RedoStep {
+    const char *what;
+    std::function<void(RedoStage &, ovrig_edit_t *)> queue; // or
+    std::function<ovrig_status_t(RedoStage &)> act;
+    // A step of its own it needs made first.
+    const char *after = nullptr;
+
+    ovrig_status_t Do(RedoStage &on) const
+    {
+        return act ? act(on)
+                   : on.Commit([&](ovrig_edit_t *edit) { queue(on, edit); });
+    }
+};
+
+std::vector<RedoStep>
+RedoSteps()
+{
+    using S = RedoStage;
+    const std::string rig = "/Asset/Rig", extra = "/Asset/Extra";
+    const auto one = [&](const char *what, auto queue,
+                         const char *after = nullptr) {
+        return RedoStep{what, queue, nullptr, after};
+    };
+    const auto act = [&](const char *what, auto run,
+                         const char *after = nullptr) {
+        return RedoStep{what, nullptr, run, after};
+    };
+    return {
+        one("a value",
+            [=](S &s, ovrig_edit_t *e) { s.Set(e, extra + ".size", 5); }),
+        one("a value of its own type",
+            [=](S &s, ovrig_edit_t *e) { s.Set(e, extra + ".plain", 5); }),
+        one("a uniform text",
+            [=](S &s, ovrig_edit_t *e) {
+                s.Texts(e, extra + ".purpose", "guide");
+            }),
+        one("a text",
+            [=](S &s, ovrig_edit_t *e) { s.Texts(e, extra + ".note", "hi"); }),
+        one("a key",
+            [=](S &s, ovrig_edit_t *e) {
+                s.Set(e, rig + "/Elbow.avars:rz", 5, 3);
+            }),
+        one(
+            "another key",
+            [=](S &s, ovrig_edit_t *e) {
+                s.Set(e, rig + "/Elbow.avars:rz", 7, 9);
+            },
+            "a key"),
+        one(
+            "a curve's edit",
+            [=](S &s, ovrig_edit_t *e) {
+                s.Keys(e, OVRIG_CURVE_INSERT_KEY, 6);
+            },
+            "another key"),
+        one("a time sample",
+            [=](S &s, ovrig_edit_t *e) { s.Set(e, extra + ".sampled", 5, 2); }),
+        one(
+            "another time sample",
+            [=](S &s, ovrig_edit_t *e) { s.Set(e, extra + ".sampled", 6, 4); },
+            "a time sample"),
+        one("some elements",
+            [=](S &s, ovrig_edit_t *e) {
+                const uint32_t which = 1;
+                const double value = 8;
+                ovrig_edit_set_elements(e, s.At(extra + ".many"), kNan, &which,
+                                        1, &value, 1);
+            }),
+        one(
+            "other elements",
+            [=](S &s, ovrig_edit_t *e) {
+                const uint32_t which = 2;
+                const double value = 9;
+                ovrig_edit_set_elements(e, s.At(extra + ".many"), kNan, &which,
+                                        1, &value, 1);
+            },
+            "some elements"),
+        one("a relationship",
+            [=](S &s, ovrig_edit_t *e) { s.Aim(e, extra + ".uses", rig); }),
+        one("a connection",
+            [=](S &s, ovrig_edit_t *e) {
+                s.Aim(e, extra + ".plain", extra + ".size");
+            }),
+        one(
+            "a cleared value",
+            [=](S &s, ovrig_edit_t *e) {
+                ovrig_edit_clear(e, s.At(extra + ".size"));
+            },
+            "a value"),
+        one("a declared attribute",
+            [=](S &s, ovrig_edit_t *e) {
+                ovrig_edit_create_attribute(e, s.At(extra), Str("mine"),
+                                            Str("double3"));
+            }),
+        one(
+            "the declared attribute's value",
+            [=](S &s, ovrig_edit_t *e) {
+                const double of[] = {1, 2, 3};
+                ovrig_edit_set_doubles(e, s.At(extra + ".mine"), kNan, of, 3);
+            },
+            "a declared attribute"),
+        one("a prim turned off",
+            [=](S &s, ovrig_edit_t *e) {
+                ovrig_edit_set_active(e, s.At(extra + "/Leaf"), false);
+            }),
+        one("a new prim",
+            [=](S &, ovrig_edit_t *e) {
+                ovrig_edit_define_prim(e, Str("/Asset/New/Deep"), Str("Cube"));
+            }),
+        one(
+            "the new prim's value",
+            [=](S &s, ovrig_edit_t *e) { s.Set(e, "/Asset/New/Deep.size", 4); },
+            "a new prim"),
+        one(
+            "a prim gone",
+            [=](S &s, ovrig_edit_t *e) {
+                ovrig_edit_remove_prim(e, s.At("/Asset/New/Deep"));
+            },
+            "the new prim's value"),
+        one("an order",
+            [=](S &s, ovrig_edit_t *e) {
+                ovrig_edit_move_child(e, s.At(extra), s.At(rig), false);
+            }),
+        one("a reference",
+            [=](S &s, ovrig_edit_t *e) {
+                s.Arc(e, OVRIG_ARC_REFERENCE, "/Loose");
+            }),
+        one(
+            "an inherit",
+            [=](S &s, ovrig_edit_t *e) {
+                s.Arc(e, OVRIG_ARC_INHERIT, "/Loose");
+            },
+            "a reference"),
+        one(
+            "an arc gone",
+            [=](S &s, ovrig_edit_t *e) {
+                ovrig_edit_remove_arc(e, 0, s.At(extra), OVRIG_ARC_REFERENCE,
+                                      OVRIG_ARC_PREPEND, 0);
+            },
+            "a reference"),
+        one("a variant set",
+            [=](S &s, ovrig_edit_t *e) {
+                s.Arc(e, OVRIG_ARC_VARIANT_SET, "look");
+            }),
+        act(
+            "a value in a variant",
+            [=](S &s) {
+                return s.Typed("\"one\" {",
+                               "\"one\" {\ncustom double in = 3\n");
+            },
+            "a variant set"),
+        act(
+            "metadata",
+            [=](S &s) {
+                return s.Typed("over \"Extra\"",
+                               "over \"Extra\" (\n kind = \"component\"\n"
+                               "doc = \"said\"\n)");
+            },
+            "a value"),
+        act(
+            "a property's metadata",
+            [=](S &s) {
+                return s.Typed("double size = 5",
+                               "double size = 5 ( doc = \"said\" )");
+            },
+            "a value"),
+        act(
+            "a declaration that says less",
+            [=](S &s) {
+                // What every spec has reads as there also where it is not.
+                const ovrig_status_t more =
+                    s.Typed("over \"Extra\"\n    {\n",
+                            "over \"Extra\"\n    {\n"
+                            "custom uniform double odd = 1 ( doc = \"o\" )\n"
+                            "def Cube \"Typed\" {}\n");
+                if (more != OVRIG_OK) {
+                    return more;
+                }
+                const ovrig_status_t less =
+                    s.Typed("custom uniform double odd", "double odd");
+                return less != OVRIG_OK
+                           ? less
+                           : s.Typed("def Cube \"Typed\"", "over \"Typed\"");
+            },
+            "a value"),
+        one("a layer of animation",
+            [=](S &s, ovrig_edit_t *e) {
+                ovrig_edit_anim_layer(e, s.At(rig), OVRIG_ANIM_LAYER_ADD,
+                                      Str(std::string()));
+            }),
+        one("a subset",
+            [=](S &s, ovrig_edit_t *e) {
+                const int32_t faces[] = {0, 1};
+                ovrig_edit_subset(e, s.At("/Asset/Strip"), Str("Part"),
+                                  OVRIG_SUBSET_CREATE, Str("face"), faces, 2);
+            }),
+        one(
+            "a subset's faces",
+            [=](S &s, ovrig_edit_t *e) {
+                const int32_t faces[] = {2, 3};
+                ovrig_edit_subset(e, s.At("/Asset/Strip"), Str("Part"),
+                                  OVRIG_SUBSET_SET_INDICES, Str(std::string()),
+                                  faces, 2);
+            },
+            "a subset"),
+        one(
+            "a subset's name",
+            [=](S &s, ovrig_edit_t *e) {
+                ovrig_edit_subset(e, s.At("/Asset/Strip"), Str("Part"),
+                                  OVRIG_SUBSET_RENAME, Str("Other"), nullptr,
+                                  0);
+            },
+            "a subset"),
+        one("a mover",
+            [=](S &s, ovrig_edit_t *e) {
+                ovrig_edit_add_operator(
+                    e, Str("/Asset/Rig/Soft"), Str("RigExecSmoothMover"),
+                    s.At("/Asset/Strip"), OVRIG_INVALID_PATH_ID);
+            }),
+        one("a painted layer",
+            [=](S &s, ovrig_edit_t *e) {
+                ovrig_edit_weight(e, s.At(rig + "/Skin"), OVRIG_INVALID_PATH_ID,
+                                  OVRIG_WEIGHT_ADD, Str("painted"), nullptr, 0);
+            }),
+        act(
+            "a stroke of weight",
+            [=](S &s) {
+                return s.Draw(Target(OVRIG_SCULPT_WEIGHTS, s.At(rig + "/Skin"),
+                                     s.Weight()));
+            },
+            "a painted layer"),
+        one("joint weights",
+            [=](S &s, ovrig_edit_t *e) {
+                const uint32_t of[] = {0, 1};
+                const float to[] = {0.5f, 0.25f};
+                ovrig_edit_skin_weights(e, s.At(rig + "/Skin"), 1, of, to, 2,
+                                        true);
+            }),
+        act("a stroke of an influence",
+            [=](S &s) {
+                return s.Draw(Target(OVRIG_SCULPT_INFLUENCE,
+                                     s.At(rig + "/Skin"), OVRIG_INVALID_PATH_ID,
+                                     1));
+            }),
+        act("a stroke on points",
+            [=](S &s) {
+                return s.Draw(
+                    Target(OVRIG_SCULPT_POINTS, s.At("/Asset/Strip")));
+            }),
+        act("a run on points",
+            [=](S &s) {
+                return s.Draw(Target(OVRIG_SCULPT_POINTS, s.At("/Asset/Strip")),
+                              true);
+            }),
+        act("a stroke on a shape",
+            [=](S &s) {
+                return s.Draw(Target(OVRIG_SCULPT_SHAPE, s.At("/Asset/Strip"),
+                                     s.At(rig + "/Shapes/Bend/Full")));
+            }),
+        act("a run on a shape",
+            [=](S &s) {
+                return s.Draw(Target(OVRIG_SCULPT_SHAPE, s.At("/Asset/Strip"),
+                                     s.At(rig + "/Shapes/Bend/Full")),
+                              true);
+            }),
+        act("a new shape",
+            [=](S &s) {
+                return s.Shape(ShapeEdit(OVRIG_SHAPE_CREATE,
+                                         s.At("/Asset/Strip"), "Smile"));
+            }),
+        act(
+            "a shape's name",
+            [=](S &s) {
+                return s.Shape(ShapeEdit(OVRIG_SHAPE_RENAME,
+                                         s.At(rig + "/Shapes/Smile"), "Grin"));
+            },
+            "a new shape"),
+        act("a shape's offsets",
+            [=](S &s) {
+                ovrig_shape_edit_t edit = ShapeEdit(
+                    OVRIG_SHAPE_SCALE, s.At(rig + "/Shapes/Bump/Full"));
+                edit.amount = 2;
+                return s.Shape(edit);
+            }),
+        act("a shape off",
+            [=](S &s) {
+                return s.Shape(
+                    ShapeEdit(OVRIG_SHAPE_TURN, s.At(rig + "/Shapes/Bump")));
+            }),
+    };
+}
+
+// Whether the layer has what it had, with where it differs if it does not.
+bool
+Same(const std::string &had, const std::string &has, bool said,
+     const char *what)
+{
+    if (said && has == had) {
+        return true;
+    }
+    const auto differ =
+        std::mismatch(had.begin(), had.end(), has.begin(), has.end());
+    const size_t at = size_t(differ.first - had.begin());
+    const size_t from = at < 80 ? 0 : at - 80;
+    std::fprintf(stderr, "%s, there and back: %s; had\n%s\nhas\n%s\n", what,
+                 said ? "redo says it is back" : "redo says it is not",
+                 had.substr(from, 240).c_str(),
+                 has.substr(std::min(from, has.size()), 240).c_str());
+    return false;
+}
+
+// Takes all back and puts all back; whether the layer has what it had.
+bool
+ThereAndBack(RedoStage &on, const char *what)
+{
+    const std::string had = on.Text();
+    int steps = 0;
+    while (ovrig_scene_undo(on.scene) == OVRIG_OK) {
+        ++steps;
+    }
+    bool said = true;
+    for (int n = 0; n < steps; ++n) {
+        said = ovrig_scene_redo(on.scene) == OVRIG_OK && said;
+    }
+    return Same(had, on.Text(), said, what);
+}
+
+// A redo gives the layer what the undo took, to the letter, also where the
+// undo took the specs away that a step had written to.
+void
+CheckRedo(const std::string &folder, int walks)
+{
+    std::string below = ShapeRig(41, 11);
+    // The last brace is /Asset's.
+    below.erase(below.rfind('}'));
+    below += "def Cube \"Extra\"\n{\n    custom double plain = 1\n"
+             "    custom string note = \"was\"\n"
+             "    custom double sampled.timeSamples = { 1: 1, 8: 2 }\n"
+             "    custom int[] many = [1, 2, 3]\n    custom rel uses\n"
+             "    def Scope \"Leaf\"\n    {\n    }\n}\n}\n"
+             "def Scope \"Loose\"\n{\n}\n";
+    std::ofstream(std::filesystem::u8path(folder + "/below_redo.usda"),
+                  std::ios::binary)
+        << below;
+    const std::vector<RedoStep> steps = RedoSteps();
+    const std::function<bool(RedoStage &, const RedoStep &)> make =
+        [&](RedoStage &on, const RedoStep &step) {
+            for (const RedoStep &first : steps) {
+                if (step.after && std::string(first.what) == step.after &&
+                    !make(on, first)) {
+                    return false;
+                }
+            }
+            return step.Do(on) == OVRIG_OK;
+        };
+    for (const RedoStep &step : steps) {
+        const std::string what = step.what;
+        RedoStage on(folder);
+        if (!on.scene) {
+            Check(false, "the stage for the redos opens");
+            return;
+        }
+        on.Commit([&](ovrig_edit_t *edit) { on.Define(edit); });
+        Check(make(on, step), (what + " is made").c_str());
+        Check(ThereAndBack(on, step.what),
+              (what + " comes back after the prim it is in").c_str());
+        Check(ThereAndBack(on, step.what), (what + ", and again").c_str());
+        if (step.queue && !step.after) {
+            RedoStage both(folder);
+            Check(both.Commit([&](ovrig_edit_t *edit) {
+                both.Define(edit);
+                step.queue(both, edit);
+            }) == OVRIG_OK,
+                  (what + " is made in one step with its prim").c_str());
+            Check(ThereAndBack(both, step.what),
+                  (what + " comes back in one step with its prim").c_str());
+        }
+    }
+    // A prim that was deleted is back in its place: movers run in that order.
+    {
+        RedoStage on(folder);
+        for (const char *name : {"/Asset/One", "/Asset/Two", "/Asset/Three"}) {
+            on.Commit([&](ovrig_edit_t *edit) {
+                ovrig_edit_define_prim(edit, Str(name), Str("Cube"));
+            });
+        }
+        const std::string had = on.Text();
+        on.Commit([&](ovrig_edit_t *edit) {
+            ovrig_edit_remove_prim(edit, on.At("/Asset/One"));
+        });
+        Check(on.Text() != had && ovrig_scene_undo(on.scene) == OVRIG_OK &&
+                  on.Text() == had,
+              "an undone delete puts a prim back where it was");
+        Check(ThereAndBack(on, "three prims"), "as does a redo");
+    }
+    // Any of them, one after the other.
+    size_t made = 0;
+    for (int walk = 0; walk < walks; ++walk) {
+        std::minstd_rand dice(uint32_t(walk) + 1);
+        RedoStage on(folder);
+        std::string log;
+        for (int n = 0; n < 24; ++n) {
+            if (dice() % 6 == 0) {
+                on.Commit([&](ovrig_edit_t *edit) { on.Define(edit); });
+                log += "the prim; ";
+            }
+            const RedoStep &step = steps[dice() % steps.size()];
+            // One that is refused, as with nothing to do it to, is no step.
+            if (step.Do(on) == OVRIG_OK) {
+                log += std::string(step.what) + "; ";
+                ++made;
+            }
+        }
+        // One no run has left a stroke to put back after.
+        on.Commit([&](ovrig_edit_t *edit) {
+            on.Set(edit, "/Asset/Extra.plain", 77);
+        });
+        const std::string which = "walk " + std::to_string(walk);
+        const std::string had = on.Text();
+        if (!ThereAndBack(on, which.c_str())) {
+            Check(false, (which + ": " + log).c_str());
+            continue;
+        }
+        // Some back and forth, and all put back.
+        for (int n = 0; n < 40; ++n) {
+            dice() % 3 ? ovrig_scene_undo(on.scene)
+                       : ovrig_scene_redo(on.scene);
+        }
+        while (ovrig_scene_redo(on.scene) == OVRIG_OK) {
+        }
+        Check(Same(had, on.Text(), true, which.c_str()),
+              (which + ", back and forth: " + log).c_str());
+    }
+    Check(made > size_t(walks) * 8, "the walks have steps");
+}
+
 int
 main(int argc, char **argv)
 {
     namespace fs = std::filesystem;
+    if (argc > 2 && std::string(argv[1]) == "redo") {
+        fs::create_directories(fs::u8path(argv[2]));
+        CheckRedo(argv[2], argc > 3 ? std::atoi(argv[3]) : 12);
+        std::fprintf(stderr, "%d failure(s)\n", gFailures);
+        return gFailures ? 1 : 0;
+    }
     const fs::path folder = fs::u8path(argc > 1 ? argv[1] : "sculpt");
     fs::create_directories(folder);
     const auto write = [&](int n) {

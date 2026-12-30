@@ -15,14 +15,14 @@ use crate::{LiveJoin, Scene, Sculpt, TakenBack};
 use ovrig_core::Transaction;
 use ovrig_types::math;
 use ovrig_types::{
-    AnimLayer, Change, Channel, CompositionArc, ControlFrame, CurveEdit, CurveInfo, Deformer,
-    Error, ExecOp, FileLayer, FiringShape, FrameState, GuideLine, Key, LayerInfo, LayerText, Limb,
-    Matrix4, MeshHit, MeshMaterials, MeshTopology, MoverInfo, OperatorType, Opinion, PathId,
-    Picker, Pose, PoseGoal, PoseInterpolator, PosePacket, PoseReader, PrimInfo, ProfileReport,
-    PropertyInfo, Result, Rgba, RootAssets, SculptNews, SculptResult, SculptTarget, Shape,
-    ShapeDeltas, ShapeResult, SkinClip, SkinLayout, SkinResult, SpaceSwitch, StackOpinion, Status,
-    Subset, SubsetElement, SurfaceReach, TextError, TextLayer, TimeRange, TouchFace, TouchHit,
-    TouchMesh, TouchRegion, ValueInfo, WeightNode,
+    AnimLayer, BadRig, Change, Channel, CompositionArc, ControlFrame, CurveEdit, CurveInfo,
+    Deformer, Error, ExecOp, FileLayer, FiringShape, FrameState, GuideLine, Key, LayerInfo,
+    LayerText, Limb, Matrix4, MeshHit, MeshMaterials, MeshTopology, MoverInfo, OperatorType,
+    Opinion, PathId, Picker, Pose, PoseGoal, PoseInterpolator, PosePacket, PoseReader, PrimInfo,
+    ProfileReport, PropertyInfo, Result, Rgba, RootAssets, SculptNews, SculptResult, SculptTarget,
+    Shape, ShapeDeltas, ShapeResult, SkinClip, SkinLayout, SkinResult, SpaceSwitch, StackOpinion,
+    Status, Subset, SubsetElement, SurfaceReach, TextError, TextLayer, TimeRange, TouchFace,
+    TouchHit, TouchMesh, TouchRegion, ValueInfo, WeightNode,
 };
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -536,6 +536,9 @@ questions! {
     }
     fn take_pose(&mut self) -> Option<PosePacket> {
         self.scene.take_pose()
+    }
+    fn bad_rig(&mut self) -> Option<BadRig> {
+        self.scene.bad_rig()
     }
     fn pose_at(&mut self, time: f64) -> Option<PosePacket> {
         self.scene.pose_at(time)

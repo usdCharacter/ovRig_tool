@@ -3050,6 +3050,49 @@ pub struct PosePacket {
     pub primvars: Vec<Primvar>,
 }
 
+/// Why a rig does not evaluate (`ovrig_rig_fault_t`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RigFault {
+    /// Points of a skin have weights that are negative or no numbers.
+    SkinWeights {
+        /// The skin's mesh.
+        mesh: PathId,
+        /// How many of its points.
+        points: u32,
+    },
+    /// Points of a skin are bound to joints it does not have.
+    SkinJoints {
+        /// The skin's mesh.
+        mesh: PathId,
+        /// How many of its points.
+        points: u32,
+    },
+    /// A skin has weights for more points than its mesh has, or for fewer.
+    SkinCount {
+        /// The skin's mesh.
+        mesh: PathId,
+    },
+    /// Anything else. Of a skin, if the rig does not stand, of this mesh.
+    Other {
+        /// 0 with none.
+        mesh: PathId,
+    },
+}
+
+/// A rig that is drawn in the last pose it had, as it does not evaluate, or
+/// one that evaluates without a skin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BadRig {
+    /// Its root.
+    pub rig: PathId,
+    /// All of it does not evaluate.
+    pub stands: bool,
+    /// What is wrong, as far as it is known.
+    pub fault: RigFault,
+    /// The same in RigExec's words.
+    pub reason: String,
+}
+
 /// One primvar of a [`PosePacket`]: `values` holds whole values of
 /// `components` floats. A matrix is four values of four, its rows.
 #[derive(Clone, Debug, Default, PartialEq)]

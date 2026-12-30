@@ -77,6 +77,17 @@ pub struct ovrig_primvar_span_t {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ovrig_bad_rig_t {
+    pub rig: ovrig_path_id_t,
+    pub fault: i32,
+    pub mesh: ovrig_path_id_t,
+    pub point_count: u32,
+    pub stands: bool,
+    pub reason: ovrig_str_t,
+}
+
+#[repr(C)]
 pub struct ovrig_pose_packet_t {
     pub generation: ovrig_generation_t,
     pub time: f64,
@@ -2571,6 +2582,10 @@ extern "C" {
         out: *mut ovrig_pose_packet_t,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_release_pose(scene: *mut ovrig_scene_t, packet: *const ovrig_pose_packet_t);
+    pub fn ovrig_scene_bad_rig(
+        scene: *mut ovrig_scene_t,
+        out_rig: *mut ovrig_bad_rig_t,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_pose_at(
         scene: *mut ovrig_scene_t,
         time: f64,
@@ -3808,6 +3823,7 @@ mod tests {
             4 + 6 * 4 + 32 + 12
         );
         assert_eq!(std::mem::size_of::<ovrig_pose_packet_t>(), 72);
+        assert_eq!(std::mem::size_of::<ovrig_bad_rig_t>(), 48);
         assert_eq!(std::mem::size_of::<ovrig_render_desc_t>(), 48);
         assert_eq!(std::mem::size_of::<ovrig_value_write_t>(), 72);
         assert_eq!(std::mem::size_of::<ovrig_native_window_t>(), 24);
