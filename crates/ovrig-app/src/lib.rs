@@ -670,6 +670,10 @@ pub struct App {
     /// The drag under way asked the stand-in what it could not say, so the
     /// scene stays here for the rest of it.
     loan_spent: bool,
+    /// Whether a pose of the drag in hand was made here. Its first is:
+    /// the frame after a press shows it, where a scene lent at once has
+    /// its first pose on screen a frame or two later.
+    posed_here: bool,
     /// The last number given to values left with a stand-in.
     numbered: u64,
     /// How many contacts dragged when [`App::net`] last looked.
@@ -974,6 +978,7 @@ impl App {
             flight: None,
             pose_worker: options.pose_worker,
             loan_spent: false,
+            posed_here: false,
             numbered: 0,
             drags: 0,
             moved_at: None,
@@ -4410,12 +4415,14 @@ impl App {
         }
         let leaves = self.errands() && !self.in_hand() && !let_go;
         self.loan_spent &= self.recognizer.dragging();
+        self.posed_here &= self.recognizer.dragging();
         self.net();
         let lends = !leaves && self.lends();
         // This frame draws the pose of what the hand last gave.
         let moved_at = self.moved_at.take();
         if self.recognizer.dragging() && self.scene.overriding() {
             self.fresh = self.fresh.or(moved_at);
+            self.posed_here |= moved_at.is_some();
         }
         // The pose first, so the wires and handles are drawn where it has them.
         self.viewport
@@ -4463,7 +4470,8 @@ impl App {
             &self.key_lane.timed,
             &mut self.timeline,
         );
-        if lends && events_none {
+        // Not before the drag's first pose, which this thread makes.
+        if lends && events_none && self.posed_here {
             return self.launch_pose(memo);
         }
         if !leaves {
@@ -5038,6 +5046,65 @@ mod tests {
             app.frame(1.0, 1.0 / 60.0).unwrap();
             assert!(app.held.is_empty(), "{workspace}");
         }
+    }
+
+    /// A drag's first pose is made here, in the frame after the press, and
+    /// the scene is lent then: lent at once, its first pose was on screen
+    /// later than that of a drag that is not lent.
+    #[test]
+    fn a_drag_is_lent_once_its_first_pose_was_made_here() {
+        use ovrig_types::math;
+        let options = Options {
+            backend: Backend::Null,
+            size: (1280, 720),
+            workspace: "animate".into(),
+            pose_worker: true,
+            ..Options::default()
+        };
+        let mut app = App::new(&options).unwrap();
+        let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        app.session
+            .selection
+            .apply(ovrig_core::SelectMode::Replace, &[hand]);
+        app.key(&KeyChord::plain("f")).unwrap();
+        app.frame(0.0, 0.0).unwrap();
+        let at = math::translation(&app.scene.control_frame(hand).unwrap().world);
+        let centre = app.viewport.view().project(at).unwrap();
+        let put = |app: &mut App, phase, dx: f32| {
+            let clock = app.clock + 0.016;
+            let mut sample = PointerSample::new(
+                PointerDevice::Mouse,
+                phase,
+                1,
+                clock,
+                centre.x + dx,
+                centre.y,
+            );
+            sample.pressure = if phase == PointerPhase::Up { 0.0 } else { 0.6 };
+            app.pointer(&sample).unwrap();
+            app.frame(clock, 0.016).unwrap();
+        };
+        put(&mut app, PointerPhase::Down, 0.0);
+        let mut lent_at = None;
+        for step in 1..=6 {
+            let made = app.posed_here;
+            put(&mut app, PointerPhase::Move, 10.0 * step as f32);
+            let lent = app.commit_log().lent;
+            assert!(lent == 0 || app.posed_here, "lent with no pose made here");
+            if lent == 1 && lent_at.is_none() {
+                assert!(!made, "lent in the frame that made the first pose");
+                lent_at = Some(step);
+            }
+        }
+        assert!(lent_at.is_some(), "{:?}", app.notice());
+        assert_eq!(app.commit_log().lent, 1);
+        put(&mut app, PointerPhase::Up, 60.0);
+        for _ in 0..3 {
+            app.wait_for_commits().unwrap();
+            app.frame(app.clock + 1.0, 0.016).unwrap();
+        }
+        assert!(!app.posed_here, "the next drag begins here again");
+        assert_eq!(app.session.history.undo_depth(), 1, "one step");
     }
 
     /// A drag made while the scene is away is played when it is back, all
