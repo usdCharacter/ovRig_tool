@@ -8,21 +8,21 @@ use ovrig_core::{Command, Transaction};
 use ovrig_sys as sys;
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
-    AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Brush, BrushDistance, BrushSample,
-    Change, ChangeKind, Channel, ChannelKind, ChannelType, CompositionArc, ControlFrame, CurveEdit,
-    CurveInfo, CurveSource, Deformer, Error, ExecKind, ExecOp, Extrapolation, EyeShape, FileLayer,
-    FiringShape, FrameState, GuideLine, Interp, Key, KeySide, LayerInfo, LayerText, Limb,
-    MapSource, Material, Matrix4, MeshHit, MeshMaterials, MeshTopology, MoverInfo, OperatorCaps,
-    OperatorType, Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind,
-    PickerPanel, Picture, PictureFile, Pose, PoseGoal, PoseInterpolator, PoseReader, PoseType,
-    PrimInfo, Primvar, ProfileOp, ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole,
-    RootAssets, SculptChange, SculptHit, SculptInfo, SculptMirror, SculptNews, SculptPose,
-    SculptResult, SculptStroke, SculptTarget, Shape, ShapeDeltas, ShapeEdit, ShapeItem,
-    ShapeResult, ShapeSample, SkinClip, SkinEdit, SkinItem, SkinLayout, SkinResult, SkinRows,
-    SkinShare, SpaceSwitch, StackArc, StackOpinion, Status, StrokeRows, Subset, SubsetEdit,
-    SubsetElement, SurfaceReach, Tangent, TextError, TextLayer, TimeRange, TouchFace, TouchHit,
-    TouchMesh, TouchRegion, ValueInfo, ValueSource, Vec2, WeightEdit, WeightKind, WeightNode, Wrap,
-    ABI_VERSION,
+    AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, BadRig, Brush, BrushDistance,
+    BrushSample, Change, ChangeKind, Channel, ChannelKind, ChannelType, CompositionArc,
+    ControlFrame, CurveEdit, CurveInfo, CurveSource, Deformer, Error, ExecKind, ExecOp,
+    Extrapolation, EyeShape, FileLayer, FiringShape, FrameState, GuideLine, Interp, Key, KeySide,
+    LayerInfo, LayerText, Limb, MapSource, Material, Matrix4, MeshHit, MeshMaterials, MeshTopology,
+    MoverInfo, OperatorCaps, OperatorType, Opinion, OpinionKind, PathId, Picker, PickerButton,
+    PickerButtonKind, PickerPanel, Picture, PictureFile, Pose, PoseGoal, PoseInterpolator,
+    PoseReader, PoseType, PrimInfo, Primvar, ProfileOp, ProfileReport, ProfileScope, PropertyInfo,
+    Result, Rgba, RigFault, RigRole, RootAssets, SculptChange, SculptHit, SculptInfo, SculptMirror,
+    SculptNews, SculptPose, SculptResult, SculptStroke, SculptTarget, Shape, ShapeDeltas,
+    ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinClip, SkinEdit, SkinItem, SkinLayout,
+    SkinResult, SkinRows, SkinShare, SpaceSwitch, StackArc, StackOpinion, Status, StrokeRows,
+    Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent, TextError, TextLayer, TimeRange,
+    TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, Vec2, WeightEdit,
+    WeightKind, WeightNode, Wrap, ABI_VERSION,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -2569,6 +2569,28 @@ impl Scene for NativeScene {
         // everything was copied out.
         unsafe { sys::ovrig_scene_release_pose(self.raw, &packet) };
         Some(pose)
+    }
+
+    fn bad_rig(&mut self) -> Option<BadRig> {
+        // SAFETY: a zeroed one is a valid out-parameter.
+        let mut bad: sys::ovrig_bad_rig_t = unsafe { std::mem::zeroed() };
+        // SAFETY: bad outlives the call.
+        if unsafe { sys::ovrig_scene_bad_rig(self.raw, &mut bad) } != 0 {
+            return None;
+        }
+        let (mesh, points) = (PathId(bad.mesh), bad.point_count);
+        Some(BadRig {
+            rig: PathId(bad.rig),
+            stands: bad.stands,
+            fault: match bad.fault {
+                1 => RigFault::SkinWeights { mesh, points },
+                2 => RigFault::SkinJoints { mesh, points },
+                3 => RigFault::SkinCount { mesh },
+                _ => RigFault::Other { mesh },
+            },
+            // SAFETY: a view of the scene's, which stays until it evaluates.
+            reason: unsafe { bad.reason.to_string_lossy() }.trim().to_string(),
+        })
     }
 
     fn pose_at(&mut self, time: f64) -> Option<PosePacket> {

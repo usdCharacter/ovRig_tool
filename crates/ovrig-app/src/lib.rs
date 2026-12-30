@@ -18,7 +18,9 @@ use ovrig_render::{raster, Backend, Image, NativeWindow, PresentApi, PresentOpti
 use ovrig_scene::{Away, Landed, Left, Memo, NullScene, Recording, Scene, TakenBack};
 use ovrig_timeline::Timeline;
 use ovrig_tools::{remembered::Remembered, Brushed};
-use ovrig_types::{Change, Error, PointerPhase, PointerSample, PosePacket, Rect, Result, Status};
+use ovrig_types::{
+    BadRig, Change, Error, PointerPhase, PointerSample, PosePacket, Rect, Result, RigFault, Status,
+};
 use ovrig_viewport::Viewport;
 use ovrig_workspace::{Host, MATERIALS};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -410,6 +412,8 @@ enum Until {
     Clock(f64),
     /// For as long as an undo or a redo waits behind other input.
     Turned,
+    /// Until the rig it is about evaluates.
+    Mended,
 }
 
 /// A declined input's message as the viewport shows it: the reason
@@ -438,6 +442,48 @@ fn notice_text(error: &str) -> String {
         text = text.chars().take(147).collect::<String>() + "...";
     }
     text
+}
+
+/// Why nothing moves, or a mesh does not, in the words of whoever has to mend
+/// it.
+fn bad_rig_text(scene: &dyn Scene, bad: &BadRig) -> String {
+    let name = |id| {
+        let path = scene.path_text(id).unwrap_or_default();
+        path.rsplit('/').next().unwrap_or_default().to_string()
+    };
+    let what = match bad.stands {
+        true => "the rig can't move",
+        false => "the mesh doesn't follow the rig",
+    };
+    match bad.fault {
+        RigFault::SkinWeights { mesh, points } => {
+            let which = match points {
+                1 => "1 point has".to_string(),
+                _ => format!("{points} points have"),
+            };
+            let mesh = name(mesh);
+            format!("{mesh}: {which} invalid skin weights, so {what} until they are fixed")
+        }
+        RigFault::SkinJoints { mesh, points } => {
+            let which = match points {
+                1 => "1 point is".to_string(),
+                _ => format!("{points} points are"),
+            };
+            let mesh = name(mesh);
+            format!("{mesh}: {which} bound to joints the skin doesn't have, so {what}")
+        }
+        RigFault::SkinCount { mesh } => {
+            let mesh = name(mesh);
+            format!("{mesh}: the skin weights don't fit the number of points, so {what}")
+        }
+        RigFault::Other { mesh } => {
+            let of = name(if mesh.0 == 0 { bad.rig } else { mesh });
+            let reason = bad.reason.trim_end_matches(';');
+            let mut said = what.to_string();
+            said[..1].make_ascii_uppercase();
+            notice_text(&format!("{of}: {said}. {reason}"))
+        }
+    }
 }
 
 /// The running app.
@@ -549,6 +595,8 @@ pub struct App {
     notice: Option<(String, Until)>,
     /// The note is a tool's word on what it did, not a refusal.
     notice_calm: bool,
+    /// The rig that does not evaluate, and what is said of it.
+    bad_rig: Option<(BadRig, String)>,
     clock: f64,
     /// Marks where fingers and pens are, once it is asked to.
     touches: hand::Touches,
@@ -778,6 +826,7 @@ impl App {
             timeline_rests: false,
             notice: None,
             notice_calm: false,
+            bad_rig: None,
             clock: 0.0,
             touches: hand::Touches::default(),
             panels: Default::default(),
@@ -1600,6 +1649,7 @@ impl App {
         self.panels.clear();
         self.warmed = 0;
         self.notice = None;
+        self.bad_rig = None;
         eprintln!(
             "ovrig: opened {layer}: the stage in {:.0} ms on a thread of its own, the swap in {:.0} ms on the window's",
             loaded * 1e3,
@@ -1806,7 +1856,8 @@ impl App {
             }
         };
         // Why something was declined is not talked over.
-        if self.notice.is_some() && !self.notice_calm {
+        let stands = |(_, until): &(String, Until)| *until != Until::Mended;
+        if self.notice.as_ref().is_some_and(stands) && !self.notice_calm {
             return;
         }
         let text = match turns.len() {
@@ -1817,13 +1868,32 @@ impl App {
         self.notice_calm = true;
     }
 
+    /// Says that a rig stands still because it does not evaluate, which an
+    /// edit from outside or a file can bring about, for as long as it does.
+    /// Whatever else there is to say goes before it.
+    fn say_bad_rig(&mut self) {
+        let bad = self.scene.bad_rig();
+        if bad != self.bad_rig.as_ref().map(|(bad, _)| bad.clone()) {
+            self.bad_rig = bad.map(|bad| {
+                let text = bad_rig_text(self.scene.as_ref(), &bad);
+                eprintln!("ovrig: {text}");
+                (bad, text)
+            });
+            self.notice.take_if(|(_, until)| *until == Until::Mended);
+        }
+        if let (Some((_, text)), None) = (&self.bad_rig, &self.notice) {
+            self.notice = Some((text.clone(), Until::Mended));
+            self.notice_calm = false;
+        }
+    }
+
     fn draw_notice(&mut self) {
         self.say_turns();
         let Some((text, until)) = &mut self.notice else {
             return;
         };
         match *until {
-            Until::Gone | Until::Turned => {}
+            Until::Gone | Until::Turned | Until::Mended => {}
             Until::Shown(0) => *until = Until::Shown(1),
             Until::Shown(_) => *until = Until::Clock(self.clock + NOTICE_SECONDS),
             Until::Clock(end) if self.clock > end => {
@@ -3476,6 +3546,7 @@ impl App {
         // The pose first, so the wires and handles are drawn where it has them.
         self.viewport
             .follow(self.scene.as_mut(), &mut self.session)?;
+        self.say_bad_rig();
         // The docked panels say where they are, and their grips, as they
         // draw.
         self.session.undocked.docked.clear();
@@ -3611,6 +3682,8 @@ mod tests {
     use super::*;
     use ovrig_types::{PointerDevice, PointerPhase};
 
+    #[cfg(feature = "native-scene")]
+    mod bad_rig;
     mod closing;
     mod fields;
     #[cfg(feature = "native-scene")]
@@ -3644,6 +3717,30 @@ mod tests {
             assert!(kept == each, "frame {i}");
         }
         assert!(rested > 20, "drawn anew in all but {rested} of 60 frames");
+    }
+
+    #[test]
+    fn a_rig_that_does_not_evaluate_is_told_from_a_skin_left_out() {
+        let mut scene = NullScene::new();
+        let mesh = scene.path_id("/Shot/HeroArm").unwrap();
+        let said = |stands| {
+            let bad = BadRig {
+                rig: mesh,
+                stands,
+                fault: RigFault::SkinWeights { mesh, points: 3 },
+                reason: String::new(),
+            };
+            bad_rig_text(&scene, &bad)
+        };
+        let why = "HeroArm: 3 points have invalid skin weights, so";
+        assert_eq!(
+            said(true),
+            format!("{why} the rig can't move until they are fixed")
+        );
+        assert_eq!(
+            said(false),
+            format!("{why} the mesh doesn't follow the rig until they are fixed")
+        );
     }
 
     #[test]
@@ -7552,6 +7649,37 @@ mod tests {
         until_file(&mut app, "panel=closed job=none doc=next.usda");
         assert!(app.held.is_empty(), "played once the load had failed");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_refused_undo_or_redo_is_told_and_can_be_asked_for_again() {
+        let locked = Arc::new(AtomicBool::new(false));
+        let mut scene = ovrig_scene::NullScene::new();
+        scene.locked = Some(locked.clone());
+        let mut app = app_painting_in(scene);
+        let depths = |app: &App| {
+            let history = &app.session.history;
+            (history.undo_depth(), history.redo_depth())
+        };
+        let (steps, _) = depths(&app);
+        assert!(steps > 0);
+        let refused = |app: &mut App, ask: fn(&mut ovrig_core::Session)| {
+            let was = depths(app);
+            locked.store(true, Ordering::Relaxed);
+            app.notice = None;
+            ask(&mut app.session);
+            app.wait_for_commits().unwrap();
+            let said = app.notice().unwrap_or_default().to_string();
+            assert!(said.contains("does not take Body.points"), "{said}");
+            assert_eq!(depths(app), was, "the step is still the next");
+            locked.store(false, Ordering::Relaxed);
+            ask(&mut app.session);
+            app.wait_for_commits().unwrap();
+        };
+        refused(&mut app, ovrig_core::Session::undo);
+        assert_eq!(depths(&app), (steps - 1, 1));
+        refused(&mut app, ovrig_core::Session::redo);
+        assert_eq!(depths(&app), (steps, 0));
     }
 
     #[test]

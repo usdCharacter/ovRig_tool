@@ -318,18 +318,19 @@ expect tool subsets subset=cap:face:5:shown subset=crease:edge:2:shown subset=pi
 expect heat on
 save $D_shots/subsets_reopened.ppm
 
-# The filter over the list, and Enter takes the first it keeps.
+# The filter over the list, and Enter takes the first it keeps: pins, which
+# the undone delete put back in its place, before the one that was renamed.
 tap subsets find
 wait 2
 type pin*s|crea
 wait 2
-expect tool subsets rows=2 active=crease
+expect tool subsets rows=2 active=pins
 save $D_shots/subsets_found.ppm
 tap subsets find
 wait 2
 key escape
 wait 2
-expect tool subsets rows=3 active=crease
+expect tool subsets rows=3 active=pins
 tap subsets close
 wait 4
 expect heat off

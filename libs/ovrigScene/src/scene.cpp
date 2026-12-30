@@ -160,6 +160,31 @@ struct FieldOpinion {
     TfToken field;
     bool sample = false;
     double time = 0.0;
+    // The spec as the edit left it. An undo of what is above it takes it
+    // away, and what puts the opinion back needs it again.
+    struct Spec {
+        SdfSpecType type = SdfSpecTypeUnknown;
+        TfToken typeName;
+        SdfVariability variability = SdfVariabilityVarying;
+        bool custom = false;
+    } made;
+
+    void Remember()
+    {
+        if (!layer) {
+            return;
+        }
+        made = Spec{};
+        made.type = layer->GetSpecType(spec);
+        if (made.type == SdfSpecTypeAttribute ||
+            made.type == SdfSpecTypeRelationship) {
+            made.typeName =
+                layer->GetFieldAs<TfToken>(spec, SdfFieldKeys->TypeName);
+            made.variability = layer->GetFieldAs<SdfVariability>(
+                spec, SdfFieldKeys->Variability, SdfVariabilityVarying);
+            made.custom = layer->GetFieldAs<bool>(spec, SdfFieldKeys->Custom);
+        }
+    }
 
     VtValue Read() const
     {
@@ -175,22 +200,76 @@ struct FieldOpinion {
         return value;
     }
 
-    void Write(const VtValue &value) const
+    // False where the layer does not have it after.
+    bool Write(const VtValue &value) const
     {
-        if (!layer) {
-            return;
+        return Put(value, !value.IsEmpty());
+    }
+
+    // As the edit left it: with its spec, also where that says nothing.
+    bool WriteAgain(const VtValue &value) const
+    {
+        return Put(value, !value.IsEmpty() || made.type != SdfSpecTypeUnknown);
+    }
+
+private:
+    bool Put(const VtValue &value, bool needsSpec) const
+    {
+        if (!layer || !layer->PermissionToEdit()) {
+            return false;
         }
+        if (layer->HasSpec(spec)) {
+            return Set(value);
+        }
+        if (!needsSpec) {
+            return true;
+        }
+        // In one notice with what it is made for.
+        const SdfChangeBlock block;
+        return MakeSpec() && Set(value);
+    }
+
+    bool Set(const VtValue &value) const
+    {
         if (sample) {
             if (value.IsEmpty()) {
                 layer->EraseTimeSample(spec, time);
             } else {
                 layer->SetTimeSample(spec, time, value);
             }
-        } else if (value.IsEmpty()) {
-            layer->EraseField(spec, field);
-        } else {
-            layer->SetField(spec, field, value);
+            return value.IsEmpty() || layer->QueryTimeSample(spec, time);
         }
+        if (value.IsEmpty()) {
+            // One every spec has goes on reading as there.
+            layer->EraseField(spec, field);
+            return true;
+        }
+        layer->SetField(spec, field, value);
+        return layer->HasField(spec, field);
+    }
+
+    bool MakeSpec() const
+    {
+        if (made.type == SdfSpecTypePrim) {
+            return bool(SdfCreatePrimInLayer(layer, spec));
+        }
+        if (made.type != SdfSpecTypeAttribute &&
+            made.type != SdfSpecTypeRelationship) {
+            return false;
+        }
+        const SdfPrimSpecHandle owner =
+            SdfCreatePrimInLayer(layer, spec.GetParentPath());
+        if (!owner) {
+            return false;
+        }
+        if (made.type == SdfSpecTypeRelationship) {
+            return bool(SdfRelationshipSpec::New(
+                owner, spec.GetName(), made.custom, made.variability));
+        }
+        return bool(SdfAttributeSpec::New(
+            owner, spec.GetName(),
+            SdfSchema::GetInstance().FindOrCreateType(made.typeName),
+            made.variability, made.custom));
     }
 };
 
@@ -200,6 +279,9 @@ struct PrimSnapshot {
     // With no spec, the nearest prim above that has one: those between are
     // made with it, and go with it.
     SdfPath above;
+    // With one, the prims beside it and beside each above it, by what they
+    // are in: movers run in that order.
+    std::vector<std::pair<SdfPath, TfTokenVector>> beside;
 
     static void Copy(const SdfLayerHandle &from, const SdfLayerHandle &to,
                      const SdfPath &path)
@@ -209,7 +291,21 @@ struct PrimSnapshot {
         const SdfChangeBlock block;
         const SdfPath parent = path.GetParentPath();
         if (parent != SdfPath::AbsoluteRootPath()) {
+            SdfPathVector made;
+            for (SdfPath above = parent;
+                 above.IsPrimPath() && !to->HasSpec(above);
+                 above = above.GetParentPath()) {
+                made.push_back(above);
+            }
             SdfCreatePrimInLayer(to, parent);
+            // A prim defined where nothing was has those above it defined too.
+            for (const SdfPath &above : made) {
+                const SdfPrimSpecHandle was = from->GetPrimAtPath(above);
+                const SdfPrimSpecHandle now = to->GetPrimAtPath(above);
+                if (was && now && was->GetSpecifier() != now->GetSpecifier()) {
+                    now->SetSpecifier(was->GetSpecifier());
+                }
+            }
         }
         SdfCopySpec(from, path, to, path);
     }
@@ -220,6 +316,11 @@ struct PrimSnapshot {
         if (layer && layer->GetObjectAtPath(path)) {
             snapshot.copy = SdfLayer::CreateAnonymous("ovrigUndo");
             Copy(layer, snapshot.copy, path);
+            for (SdfPath at = path; at.IsPrimPath(); at = at.GetParentPath()) {
+                const SdfPath in = at.GetParentPath();
+                snapshot.beside.emplace_back(
+                    in, Names(layer, in, SdfChildrenKeys->PrimChildren));
+            }
         } else if (layer) {
             snapshot.above = path.GetParentPath();
             while (!snapshot.above.IsAbsoluteRootPath() &&
@@ -396,11 +497,19 @@ struct PrimSnapshot {
         }
     }
 
-    void Restore(const SdfLayerHandle &layer, const SdfPath &path) const
+    // False where the layer is not left with the spec, or without it.
+    bool Restore(const SdfLayerHandle &layer, const SdfPath &path) const
     {
-        if (!layer) {
-            return;
+        if (!layer || !layer->PermissionToEdit()) {
+            return false;
         }
+        Put(layer, path);
+        return layer->HasSpec(path) == bool(copy);
+    }
+
+private:
+    void Put(const SdfLayerHandle &layer, const SdfPath &path) const
+    {
         const SdfPrimSpecHandle now = layer->GetPrimAtPath(path);
         if (now && copy && copy->GetPrimAtPath(path)) {
             const SdfChangeBlock block;
@@ -422,7 +531,17 @@ struct PrimSnapshot {
             Remove(layer, existing);
         }
         if (copy) {
+            // What is made comes after what is there.
+            const SdfChangeBlock block;
+            size_t made = 0;
+            for (SdfPath at = path; made < beside.size() && !layer->HasSpec(at);
+                 at = at.GetParentPath()) {
+                ++made;
+            }
             Copy(copy, layer, path);
+            for (size_t n = 0; n < made; ++n) {
+                ovrig::SetChildOrder(layer, beside[n].first, beside[n].second);
+            }
         } else {
             RemoveMade(layer, path.GetParentPath());
         }
@@ -485,58 +604,105 @@ struct Change {
     // Whether the operation got as far as naming what it changes.
     bool Began() const
     {
-        return order || prim || bool(field.layer) || !fields.empty() ||
+        return order || prim || !field.field.IsEmpty() || !fields.empty() ||
                !specs.empty();
     }
 
-    void PutElements(const std::vector<double> &numbers) const
+    // What it is of, to name it by.
+    const SdfPath &Path() const
+    {
+        return !fields.empty()  ? fields.front().at.spec
+               : !specs.empty() ? specs.front().Path()
+               : order || prim  ? primPath
+                                : field.spec;
+    }
+
+    // Once the edit is made: what a redo makes its specs again from.
+    void Remember()
+    {
+        field.Remember();
+        for (Field &f : fields) {
+            f.at.Remember();
+        }
+        for (Change &spec : specs) {
+            spec.Remember();
+        }
+    }
+
+    bool PutElements(const std::vector<double> &numbers) const
     {
         VtValue value = field.Read();
-        if (ovrig::WriteElements(&value, elements, numbers)) {
-            field.Write(value);
-        }
+        return ovrig::WriteElements(&value, elements, numbers) &&
+               field.Write(value);
     }
 
-    void Undo() const
+    bool PutOrder(const std::vector<TfToken> &names) const
     {
-        if (!fields.empty() || !specs.empty()) {
-            const SdfChangeBlock block;
-            for (const Field &f : fields) {
-                f.at.Write(f.before);
-            }
-            for (const Change &spec : specs) {
-                spec.Undo();
-            }
-        } else if (order) {
-            ovrig::SetChildOrder(layer, primPath, orderBefore);
-        } else if (prim) {
-            primBefore.Restore(layer, primPath);
-        } else if (!elements.empty()) {
-            PutElements(elementsBefore);
-        } else {
-            field.Write(before);
+        if (!layer || !layer->PermissionToEdit() || !layer->HasSpec(primPath)) {
+            return false;
         }
+        ovrig::SetChildOrder(layer, primPath, names);
+        return true;
     }
 
-    void Redo() const
+    // Both are false where a layer did not take all of it. What is not there
+    // any more, or in a layer that was closed, is nothing to undo: it would
+    // hold up every step before. To redo it is.
+    bool Undo() const
     {
+        if (!Began()) {
+            return true;
+        }
         if (!fields.empty() || !specs.empty()) {
             const SdfChangeBlock block;
+            bool all = true;
             for (const Field &f : fields) {
-                f.at.Write(f.after);
+                all = (!f.at.layer || f.at.Write(f.before)) && all;
             }
             for (const Change &spec : specs) {
-                spec.Redo();
+                all = spec.Undo() && all;
             }
-        } else if (order) {
-            ovrig::SetChildOrder(layer, primPath, orderAfter);
-        } else if (prim) {
-            primAfter.Restore(layer, primPath);
-        } else if (!elements.empty()) {
-            PutElements(elementsAfter);
-        } else {
-            field.Write(after);
+            return all;
         }
+        if (order || prim ? !layer : !field.layer) {
+            return true;
+        }
+        if (order) {
+            return PutOrder(orderBefore) || layer->PermissionToEdit();
+        }
+        if (prim) {
+            return primBefore.Restore(layer, primPath);
+        }
+        if (elements.empty()) {
+            return field.Write(before);
+        }
+        return PutElements(elementsBefore) || field.layer->PermissionToEdit();
+    }
+
+    bool Redo() const
+    {
+        if (!Began()) {
+            return true;
+        }
+        if (!fields.empty() || !specs.empty()) {
+            const SdfChangeBlock block;
+            bool all = true;
+            for (const Field &f : fields) {
+                all = f.at.WriteAgain(f.after) && all;
+            }
+            for (const Change &spec : specs) {
+                all = spec.Redo() && all;
+            }
+            return all;
+        }
+        if (order) {
+            return PutOrder(orderAfter);
+        }
+        if (prim) {
+            return primAfter.Restore(layer, primPath);
+        }
+        return elements.empty() ? field.WriteAgain(after)
+                                : PutElements(elementsAfter);
     }
 };
 
@@ -2019,6 +2185,12 @@ struct ovrig_scene : public TfWeakBase {
             tLastError = "a rig did not evaluate: " + problems;
         }
     }
+
+    // The rig ovrig_scene_bad_rig tells of, and the packet it was looked for
+    // in.
+    ovrig_bad_rig_t badRig{};
+    std::string badRigReason;
+    ovrig_generation_t badRigOf = 0;
 
     // Works out what of the touch index a changed object leaves standing.
     void TouchChanged(const SdfPath &path)
@@ -4596,6 +4768,7 @@ ApplyRunOfPoints(ovrig_scene &scene, const SdfLayerHandle &layer,
             if (s != OVRIG_OK) {
                 return s;
             }
+            changes[at].Remember();
             const ovrig_sculpt_result_t &one = scene.sculptResult;
             whole.touched = std::max(whole.touched, one.touched);
             whole.skipped += one.skipped;
@@ -4713,6 +4886,7 @@ ApplyRun(ovrig_scene &scene, const std::vector<PendingOp> &ops, size_t undone,
             return Fail(status != OVRIG_OK ? status : OVRIG_INVALID_ARGUMENT,
                         message);
         }
+        changes[n].Remember();
         ++at;
     }
     if (!beside) {
@@ -6919,6 +7093,153 @@ try {
     // The scene keeps the storage until it evaluates again.
 }
 OVRIG_GUARD_VOID
+
+extern "C++" {
+namespace {
+
+// The points a mover moves first.
+UsdAttribute
+MovedPoints(const UsdPrim &mover)
+{
+    static const TfToken kMoves("rigExec:moves");
+    SdfPathVector moves;
+    if (const UsdRelationship rel = mover.GetRelationship(kMoves)) {
+        rel.GetTargets(&moves);
+    }
+    return moves.empty() ? UsdAttribute()
+                         : mover.GetStage()->GetAttributeAtPath(moves[0]);
+}
+
+// What is wrong with the skin `mover`, and with how many of its points.
+std::pair<ovrig_rig_fault_t, uint32_t>
+SkinFault(const UsdPrim &mover, double time)
+{
+    static const TfToken kWeights("rigExec:jointWeights"),
+        kJoints("rigExec:jointIndices"), kSize("rigExec:elementSize"),
+        kInfluences("rigExec:influences");
+    VtFloatArray weights;
+    VtIntArray joints;
+    int size = 1;
+    const UsdAttribute attr = mover.GetAttribute(kWeights);
+    if (!attr || !attr.Get(&weights, time)) {
+        return {OVRIG_RIG_FAULT_OTHER, 0};
+    }
+    if (const UsdAttribute of = mover.GetAttribute(kSize)) {
+        of.Get(&size, time);
+    }
+    const auto points = [size](const auto &values, const auto &bad) {
+        const size_t row = size_t(std::max(size, 1));
+        uint32_t count = 0;
+        for (size_t at = 0; at < values.size(); at += row) {
+            const auto begin = values.cbegin() + at;
+            const size_t n = std::min(row, values.size() - at);
+            count += std::any_of(begin, begin + n, bad);
+        }
+        return count;
+    };
+    if (const uint32_t n = points(weights, [](float w) {
+            return !std::isfinite(w) || w < -1e-6f;
+        })) {
+        return {OVRIG_RIG_FAULT_SKIN_WEIGHTS, n};
+    }
+    SdfPathVector influences;
+    if (const UsdRelationship rel = mover.GetRelationship(kInfluences)) {
+        rel.GetTargets(&influences);
+    }
+    if (const UsdAttribute of = mover.GetAttribute(kJoints)) {
+        of.Get(&joints, time);
+    }
+    const int count = int(influences.size());
+    if (const uint32_t n = points(
+            joints, [count](int joint) { return joint < 0 || joint >= count; })) {
+        return {OVRIG_RIG_FAULT_SKIN_JOINTS, n};
+    }
+    VtVec3fArray rest;
+    const UsdAttribute moved = MovedPoints(mover);
+    if (moved && moved.Get(&rest, time) &&
+        (joints.size() != weights.size() || size < 1 ||
+         weights.size() != rest.size() * size_t(size))) {
+        return {OVRIG_RIG_FAULT_SKIN_COUNT, 0};
+    }
+    return {OVRIG_RIG_FAULT_OTHER, 0};
+}
+
+bool
+IsSkin(const UsdPrim &prim)
+{
+    static const TfToken kSkin("RigExecSkinMover"),
+        kLayered("RigExecLayeredSkinMover");
+    return prim && (prim.GetTypeName() == kSkin ||
+                    prim.GetTypeName() == kLayered);
+}
+
+void
+FindBadRig(ovrig_scene_t &scene)
+{
+    ovrig_bad_rig_t &bad = scene.badRig;
+    bad = {};
+    const auto of = [&](const Rig &rig, const UsdPrim &skin) {
+        const auto [fault, points] = SkinFault(skin, scene.packetTime);
+        const UsdAttribute moved = MovedPoints(skin);
+        bad.rig = scene.InternPath(rig.path);
+        bad.fault = fault;
+        bad.point_count = points;
+        bad.mesh = moved ? scene.InternPath(moved.GetPrimPath()) : 0;
+        return fault != OVRIG_RIG_FAULT_OTHER;
+    };
+    for (const Rig &rig : scene.rigs) {
+        if (rig.frame) {
+            continue;
+        }
+        const UsdPrim root = scene.stage->GetPrimAtPath(rig.path);
+        for (const UsdPrim &prim : root ? UsdPrimRange(root) : UsdPrimRange()) {
+            if (IsSkin(prim) && of(rig, prim)) {
+                break;
+            }
+        }
+        if (bad.fault == OVRIG_RIG_FAULT_OTHER) {
+            bad = {};
+            bad.rig = scene.InternPath(rig.path);
+        }
+        bad.stands = true;
+        scene.badRigReason = rig.problems;
+        return;
+    }
+    for (const Rig &rig : scene.rigs) {
+        for (const auto &[path, reason] :
+             rig.evaluator->GetSkippedOperations()) {
+            const UsdPrim prim = scene.stage->GetPrimAtPath(path);
+            if (IsSkin(prim)) {
+                of(rig, prim);
+                scene.badRigReason = reason;
+                return;
+            }
+        }
+    }
+}
+
+} // namespace
+} // extern "C++"
+
+ovrig_status_t
+ovrig_scene_bad_rig(ovrig_scene_t *scene, ovrig_bad_rig_t *out_rig)
+try {
+    if (!scene || !out_rig) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_bad_rig: null");
+    }
+    // The thread that compiles has the evaluators.
+    if (scene->badRigOf != scene->generation && !scene->compile) {
+        scene->badRigOf = scene->generation;
+        FindBadRig(*scene);
+    }
+    if (!scene->badRig.rig) {
+        return OVRIG_NOT_FOUND;
+    }
+    *out_rig = scene->badRig;
+    out_rig->reason = View(scene->badRigReason);
+    return OVRIG_OK;
+}
+OVRIG_GUARD
 
 namespace {
 
@@ -13402,6 +13723,7 @@ try {
         if (op.kind == PendingOp::Skin) {
             TellSkinItems(scene, op);
         }
+        change.Remember();
         step.compiles = step.compiles || change.compiles;
         if (!change.unproven.IsEmpty()) {
             step.unproven.insert(change.unproven);
@@ -13660,6 +13982,66 @@ try {
 }
 OVRIG_GUARD
 
+namespace {
+
+// Moves the last step of `from` to `to`, its changes undone or redone. Where a
+// layer does not take one of them, none of them is left made, the step stays
+// where it was, and the refusal says what it was.
+ovrig_status_t
+TakeStep(ovrig_scene &scene, std::vector<Step> *from, std::vector<Step> *to,
+         bool redo)
+{
+    FinishCompile(scene);
+    const ovrig::LayerLock lock;
+    ovrig::ClaimLive(scene.live);
+    if (from->empty()) {
+        // It went with what the rig did not evaluate with.
+        return Fail(OVRIG_NOT_FOUND, "the last step is gone");
+    }
+    Step &step = from->back();
+    const size_t count = step.changes.size();
+    const auto change = [&](size_t n) -> const Change & {
+        return step.changes[redo ? n : count - 1 - n];
+    };
+    size_t at = 0;
+    const auto goBack = [&]() {
+        TfErrorMark quiet;
+        // The one that was refused too: it may have been made in part.
+        for (size_t n = at + 1; n-- > 0;) {
+            try {
+                redo ? change(n).Undo() : change(n).Redo();
+            } catch (const std::exception &) {
+            }
+        }
+        quiet.Clear();
+    };
+    TfErrorMark mark;
+    try {
+        for (; at < count; ++at) {
+            if (redo ? change(at).Redo() : change(at).Undo()) {
+                continue;
+            }
+            const std::string what = change(at).Path().GetString();
+            mark.Clear();
+            goBack();
+            return Fail(OVRIG_ERROR, "a layer does not take " + what +
+                                         ", so \"" + step.label +
+                                         "\" was left as it was");
+        }
+    } catch (const std::exception &refusal) {
+        const std::string said = Said(&mark, refusal);
+        goBack();
+        return RefusedByLive(SdfPath(), said);
+    }
+    scene.compileDue =
+        scene.compileDue || (scene.evaluatesLater && step.compiles);
+    to->push_back(std::move(step));
+    from->pop_back();
+    return OVRIG_OK;
+}
+
+} // namespace
+
 ovrig_status_t
 ovrig_scene_undo(ovrig_scene_t *scene)
 try {
@@ -13669,23 +14051,7 @@ try {
     if (scene->undo.empty()) {
         return Fail(OVRIG_NOT_FOUND, "ovrig_scene_undo: nothing to undo");
     }
-    FinishCompile(*scene);
-    const ovrig::LayerLock lock;
-    ovrig::ClaimLive(scene->live);
-    Step step = std::move(scene->undo.back());
-    scene->undo.pop_back();
-    TfErrorMark mark;
-    try {
-        for (auto it = step.changes.rbegin(); it != step.changes.rend(); ++it) {
-            it->Undo();
-        }
-    } catch (const std::exception &refusal) {
-        return RefusedByLive(SdfPath(), Said(&mark, refusal));
-    }
-    scene->compileDue =
-        scene->compileDue || (scene->evaluatesLater && step.compiles);
-    scene->redo.push_back(std::move(step));
-    return OVRIG_OK;
+    return TakeStep(*scene, &scene->undo, &scene->redo, false);
 }
 OVRIG_GUARD
 
@@ -13698,23 +14064,7 @@ try {
     if (scene->redo.empty()) {
         return Fail(OVRIG_NOT_FOUND, "ovrig_scene_redo: nothing to redo");
     }
-    FinishCompile(*scene);
-    const ovrig::LayerLock lock;
-    ovrig::ClaimLive(scene->live);
-    Step step = std::move(scene->redo.back());
-    scene->redo.pop_back();
-    TfErrorMark mark;
-    try {
-        for (const Change &change : step.changes) {
-            change.Redo();
-        }
-    } catch (const std::exception &refusal) {
-        return RefusedByLive(SdfPath(), Said(&mark, refusal));
-    }
-    scene->compileDue =
-        scene->compileDue || (scene->evaluatesLater && step.compiles);
-    scene->undo.push_back(std::move(step));
-    return OVRIG_OK;
+    return TakeStep(*scene, &scene->redo, &scene->undo, true);
 }
 OVRIG_GUARD
 
@@ -14147,7 +14497,11 @@ try {
                 change.field = FieldOpinion{live, op.path, op.field};
                 change.before = change.field.Read();
                 change.after = op.value;
-                change.field.Write(op.value);
+                if (!change.field.Write(op.value)) {
+                    TF_RUNTIME_ERROR("%s of <%s> could not be written",
+                                     op.field.GetText(), op.path.GetText());
+                }
+                change.Remember();
                 touched.insert(op.path);
                 break;
             case ovrig::TextOp::Replace:

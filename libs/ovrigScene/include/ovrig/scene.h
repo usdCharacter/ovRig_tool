@@ -79,6 +79,30 @@ ovrig_scene_acquire_pose(ovrig_scene_t *scene, ovrig_pose_packet_t *out_packet);
 OVRIG_API void ovrig_scene_release_pose(ovrig_scene_t *scene,
                                         const ovrig_pose_packet_t *packet);
 
+typedef enum ovrig_rig_fault {
+    OVRIG_RIG_FAULT_OTHER = 0,       /* what `reason` says */
+    OVRIG_RIG_FAULT_SKIN_WEIGHTS = 1, /* negative, or no numbers */
+    OVRIG_RIG_FAULT_SKIN_JOINTS = 2,  /* of joints the skin does not have */
+    OVRIG_RIG_FAULT_SKIN_COUNT = 3    /* not as many as the mesh's points */
+} ovrig_rig_fault_t;
+
+/* A rig that does not evaluate, or one that does without a skin of its. */
+typedef struct ovrig_bad_rig {
+    ovrig_path_id_t rig;
+    ovrig_rig_fault_t fault;
+    ovrig_path_id_t mesh; /* the skin's; 0 for OVRIG_RIG_FAULT_OTHER */
+    uint32_t point_count; /* how many of its points are at fault, if some */
+    bool stands;          /* the rig does not evaluate */
+    ovrig_str_t reason;   /* as RigExec gives it; until the next evaluation */
+} ovrig_bad_rig_t;
+
+/* The first rig that is not in the newest packet because it did not evaluate:
+ * whoever draws the packets has it in the last pose it had. With none, the
+ * first that had to leave a skin out. OVRIG_NOT_FOUND when all is well.
+ * Evaluates nothing, and looks for the fault once for each packet. */
+OVRIG_API ovrig_status_t ovrig_scene_bad_rig(ovrig_scene_t *scene,
+                                             ovrig_bad_rig_t *out_rig);
+
 /* The pose at another time, as ovrig_scene_acquire_pose would give it there,
  * with the overrides in force. The displayed time, its packet and its
  * generation are untouched; the packet's generation is 0. It stays valid
@@ -2184,6 +2208,10 @@ OVRIG_API ovrig_status_t ovrig_edit_move_arc(
     ovrig_edit_t *edit, uint32_t layer_index, ovrig_path_id_t prim,
     ovrig_arc_kind_t kind, ovrig_arc_arm_t arm, uint32_t index, bool stronger);
 
+/* Takes the last step back, or puts the last one taken back there again, with
+ * the specs its values were in. OVRIG_NOT_FOUND with none. OVRIG_ERROR where a
+ * layer does not take all of it: then none of it is done, and the step is
+ * still the next. */
 OVRIG_API ovrig_status_t ovrig_scene_undo(ovrig_scene_t *scene);
 OVRIG_API ovrig_status_t ovrig_scene_redo(ovrig_scene_t *scene);
 

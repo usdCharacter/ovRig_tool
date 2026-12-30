@@ -5,6 +5,7 @@
 
 #include "pxr/base/tf/token.h"
 #include "pxr/base/vt/array.h"
+#include "pxr/usd/sdf/layer.h"
 #include "pxr/usd/usd/stage.h"
 #include "pxr/usd/usdGeom/mesh.h"
 #include "pxr/usd/usdGeom/subset.h"
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -79,6 +81,108 @@ Edit(ovrig_scene_t *scene, ovrig_path_id_t mesh, const std::string &name,
     return ovrig_edit_commit(edit);
 }
 
+// A layer that takes no edits, which nothing of the C API makes: an undo or a
+// redo it refuses says so, leaves the other layers alone and can be asked for
+// again.
+void
+CheckRefused(const std::string &folder)
+{
+    namespace fs = std::filesystem;
+    const std::string top = folder + "/refuse.usda",
+                      below = folder + "/refuse_below.usda";
+    std::ofstream(fs::u8path(below), std::ios::binary) << "#usda 1.0\n";
+    std::ofstream(fs::u8path(top), std::ios::binary)
+        << "#usda 1.0\n(\n    subLayers = [@./refuse_below.usda@]\n)\n";
+    ovrig_scene_t *scene = Open(top);
+    const SdfLayerHandle root = SdfLayer::Find(top),
+                         layer = SdfLayer::Find(below);
+    if (!scene || !root || !layer) {
+        Check(false, "the two layers open");
+        return;
+    }
+    ovrig_scene_set_edit_target(scene, 1);
+    ovrig_edit_t *edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Make"), &edit);
+    ovrig_edit_define_prim(edit, Str("/New"), Str("Cube"));
+    Check(ovrig_edit_commit(edit) == OVRIG_OK, "a prim is made below");
+    const double size = 5;
+    ovrig_scene_begin_edit(scene, Str("Size"), &edit);
+    ovrig_edit_set_time_range(edit, 1, 9);
+    ovrig_edit_set_doubles(edit, Id(scene, "/New.size"),
+                           std::numeric_limits<double>::quiet_NaN(), &size, 1);
+    Check(ovrig_edit_commit(edit) == OVRIG_OK, "one edit of both layers");
+    const auto text = [&]() {
+        std::string upper, lower;
+        root->ExportToString(&upper);
+        layer->ExportToString(&lower);
+        return upper + lower;
+    };
+    const std::string made = text();
+    const auto refused = [&](ovrig_status_t (*step)(ovrig_scene_t *)) {
+        const std::string was = text();
+        layer->SetPermissionToEdit(false);
+        const bool said = step(scene) == OVRIG_ERROR;
+        const ovrig_str_t why = ovrig_scene_last_error();
+        const bool named = std::string(why.data, why.size).find("/New.size") !=
+                           std::string::npos;
+        layer->SetPermissionToEdit(true);
+        return said && named && text() == was;
+    };
+    Check(refused(ovrig_scene_undo), "an undo a layer refuses does nothing");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              ovrig_scene_undo(scene) == OVRIG_OK &&
+              ovrig_scene_undo(scene) == OVRIG_NOT_FOUND &&
+              ovrig_scene_redo(scene) == OVRIG_OK,
+          "and is there to undo after");
+    Check(refused(ovrig_scene_redo), "a redo a layer refuses does nothing");
+    Check(ovrig_scene_redo(scene) == OVRIG_OK && text() == made &&
+              ovrig_scene_redo(scene) == OVRIG_NOT_FOUND,
+          "and is there to redo after");
+
+    // What somebody else took away meanwhile is no reason to hold up the
+    // steps before: there is nothing of it to undo. To redo there is.
+    layer->ImportFromString(
+        "#usda 1.0\n"
+        "def Cube \"New\"\n{\n    int[] many = [1, 2, 3]\n}\n");
+    const auto set = [&]() {
+        const uint32_t last = 2;
+        const double to = 9;
+        ovrig_scene_begin_edit(scene, Str("One"), &edit);
+        ovrig_edit_set_elements(edit, Id(scene, "/New.many"),
+                                std::numeric_limits<double>::quiet_NaN(), &last,
+                                1, &to, 1);
+        return ovrig_edit_commit(edit) == OVRIG_OK;
+    };
+    Check(set() && set(), "elements are written");
+    layer->ImportFromString("#usda 1.0\n"
+                            "def Cube \"New\"\n{\n    int[] many = [1]\n}\n");
+    const std::string shorter = text();
+    Check(ovrig_scene_undo(scene) == OVRIG_OK && text() == shorter &&
+              ovrig_scene_undo(scene) == OVRIG_OK && text() == shorter,
+          "an undo with nothing left to undo lets the ones before it be");
+    Check(ovrig_scene_redo(scene) == OVRIG_ERROR && text() == shorter,
+          "a redo that has nothing to go on says so");
+
+    // A layer that the stage is without goes on being undone and redone.
+    layer->ImportFromString(
+        "#usda 1.0\n"
+        "def Cube \"New\"\n{\n    int[] many = [1, 2, 3]\n}\n");
+    const std::string whole = text();
+    Check(set(), "an element is written again");
+    const std::string written = text();
+    ovrig_scene_set_edit_target(scene, 0);
+    const std::vector<std::string> paths = root->GetSubLayerPaths();
+    root->SetSubLayerPaths({});
+    Check(ovrig_scene_undo(scene) == OVRIG_OK, "a step in it is undone");
+    root->SetSubLayerPaths(paths);
+    Check(text() == whole, "there");
+    root->SetSubLayerPaths({});
+    Check(ovrig_scene_redo(scene) == OVRIG_OK, "and redone");
+    root->SetSubLayerPaths(paths);
+    Check(text() == written, "there too");
+    ovrig_scene_close(scene);
+}
+
 } // namespace
 
 int
@@ -93,6 +197,7 @@ main(int argc, char **argv)
     fs::create_directories(scratch);
     const std::string file = (scratch / "strip.usda").generic_u8string();
     std::ofstream(fs::u8path(file), std::ios::binary) << kStrip;
+    CheckRefused(scratch.generic_u8string());
 
     // What the scene library authors, OpenUSD reads.
     {
