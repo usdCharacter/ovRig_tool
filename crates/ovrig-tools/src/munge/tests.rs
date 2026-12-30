@@ -593,6 +593,70 @@ fn the_points_of_a_mesh_open_into_the_mesh() {
     assert!(b.numbers("points").chunks(3).all(|p| p[1] == 0.0));
 }
 
+/// The mesh is with a worker for a while once its points are open. A pen that
+/// comes down on it meanwhile, or a tap, is held and not given to whatever
+/// lies behind: a marquee would drop the mesh out of the hand.
+#[test]
+fn a_press_on_a_mesh_still_being_made_ready_is_held_and_draws() {
+    let (points, topology) = grid(24);
+    let mut b = Bench::new(|scene| {
+        scene.add_solid("/Prop", &points, topology);
+        scene.set_slow_sculpt(std::time::Duration::from_millis(300));
+        let mesh = scene.path_id("/Prop").unwrap();
+        scene.set_mesh_under(Some(MeshHit {
+            mesh,
+            face: 0,
+            point: 0,
+            edge: [0, 1],
+            position: [0.0; 3],
+            distance: 4.0,
+        }));
+    });
+    b.open("points");
+    let sculpt = b.munge.sculpt.as_mut().unwrap();
+    assert!(!sculpt.ready(), "a worker has it");
+    let on = sculpt.on_screen(&b.view, 12 * 25 + 12).unwrap();
+    let begin = Gesture::DragBegin {
+        device: PEN,
+        point: b.point(on, 0.5),
+        modifiers: Default::default(),
+        buttons: Default::default(),
+    };
+    let tap = Gesture::Tap {
+        device: PEN,
+        position: on,
+        modifiers: Default::default(),
+    };
+    let not_yet = |b: &mut Bench, gesture: &Gesture| {
+        let mut ctx = ToolContext {
+            session: &mut b.session,
+            scene: &mut b.scene,
+            view: &b.view,
+        };
+        b.munge.not_yet(&mut ctx, gesture)
+    };
+    assert!(not_yet(&mut b, &begin) && not_yet(&mut b, &tap));
+    let under = b.scene.mesh_under();
+    let on_mesh = under.lock().unwrap().take();
+    assert!(
+        !not_yet(&mut b, &tap),
+        "beside the mesh nothing waits for it"
+    );
+    *under.lock().unwrap() = on_mesh;
+    let began = std::time::Instant::now();
+    while not_yet(&mut b, &begin) {
+        assert!(began.elapsed().as_secs() < 5);
+        b.frame();
+    }
+    assert!(b.send(begin));
+    b.to(PEN, Vec2::new(on.x, on.y - 60.0), 0.5);
+    b.up(PEN, Vec2::new(on.x, on.y - 60.0), 0.5);
+    b.settle();
+    assert_eq!(b.session.history.undo_depth(), 1);
+    let was: Vec<f64> = points.iter().map(|v| f64::from(*v)).collect();
+    assert!(!near(&b.numbers("points"), &was));
+}
+
 #[test]
 fn a_second_pull_begins_and_moves_points_while_the_first_is_being_written() {
     let (points, topology) = grid(24);
