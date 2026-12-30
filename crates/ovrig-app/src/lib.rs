@@ -303,6 +303,9 @@ impl Opened {
         let bounds = scene.bounds();
         // The meshes stand at rest until the rig is compiled.
         scene.drawn_meshes();
+        // What the first picture's wires and panels ask for.
+        scene.guide_lines();
+        scene.pose_interpolators();
         Opened {
             scene,
             bounds,
