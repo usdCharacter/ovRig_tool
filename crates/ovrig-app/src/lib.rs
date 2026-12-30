@@ -953,6 +953,12 @@ impl App {
             && self.host.brushes(&self.session).is_none()
     }
 
+    /// A hand has touched something: what nobody waits for gives way.
+    fn touched(&mut self) {
+        self.touched_at = self.clock;
+        self.viewport.renderer_mut().give_way();
+    }
+
     /// Whether the pointer and the keys have been still for a while.
     fn is_still(&self) -> bool {
         self.clock - self.touched_at >= STILL_SECONDS
@@ -2109,7 +2115,7 @@ impl App {
 
     /// Feeds one key press from the shell. Returns whether it was bound.
     pub fn key(&mut self, chord: &KeyChord) -> Result<bool> {
-        self.touched_at = self.clock;
+        self.touched();
         if self.input_map.action_for_key(chord) == Some(&Action::Tool(QUIT.into())) {
             self.close();
             return Ok(true);
@@ -2236,7 +2242,7 @@ impl App {
 
     /// Feeds one text edit from the shell. Returns whether a field took it.
     pub fn text(&mut self, input: &TextInput) -> Result<bool> {
-        self.touched_at = self.clock;
+        self.touched();
         if self.asks_to_close() {
             return Ok(true);
         }
@@ -2271,7 +2277,7 @@ impl App {
     /// scrolls takes it; over the scene, lines up dolly in. An open menu
     /// holds the view still and scrolls its list.
     pub fn scroll(&mut self, lines: f32) -> Result<()> {
-        self.touched_at = self.clock;
+        self.touched();
         if self.asks_to_close() {
             return Ok(());
         }
@@ -2472,7 +2478,7 @@ impl App {
     /// Runs a tool or menu command by id, as its hotkey or marking-menu item
     /// would (`gizmo.rotate`, `workspace.rig.rig`, `playback.play`).
     pub fn command(&mut self, id: &str) -> Result<()> {
-        self.touched_at = self.clock;
+        self.touched();
         if id == QUIT {
             self.close();
             return Ok(());
@@ -2697,7 +2703,12 @@ impl App {
         }
         self.pointer_at = sample.position;
         self.session.modifiers = sample.modifiers;
-        self.touched_at = self.clock;
+        if sample.phase == PointerPhase::Hover {
+            // It changes nothing, and may go on for as long as one looks.
+            self.touched_at = self.clock;
+        } else {
+            self.touched();
+        }
         self.touches.feed(sample);
         // The X on a panel takes the pointer before anything else, then a
         // docked panel's grip, then a text field.
@@ -5935,6 +5946,93 @@ mod tests {
         let before = claims("");
         assert!(claims("studio") < before);
         assert_eq!(claims(""), before);
+    }
+
+    /// The renderer without a GPU, that counts how often it is told to stop
+    /// what nobody waits for.
+    struct GivesWay(
+        ovrig_render::NullRenderer,
+        Arc<std::sync::atomic::AtomicUsize>,
+    );
+
+    impl ovrig_render::Renderer for GivesWay {
+        fn backend(&self) -> ovrig_render::Backend {
+            self.0.backend()
+        }
+        fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+            self.0.resize(width, height)
+        }
+        fn set_mode(&mut self, mode: ovrig_render::Mode) -> Result<()> {
+            self.0.set_mode(mode)
+        }
+        fn set_camera(&mut self, camera: &ovrig_types::Camera) -> Result<()> {
+            self.0.set_camera(camera)
+        }
+        fn bind_paths(&mut self, paths: &[(ovrig_types::PathId, String)]) -> Result<()> {
+            self.0.bind_paths(paths)
+        }
+        fn publish_pose(&mut self, packet: &ovrig_types::PosePacket) -> Result<()> {
+            self.0.publish_pose(packet)
+        }
+        fn published_generation(&self) -> Option<ovrig_types::Generation> {
+            self.0.published_generation()
+        }
+        fn notify_edits(&mut self, prims: &[String], structural: bool) -> Result<()> {
+            self.0.notify_edits(prims, structural)
+        }
+        fn set_overlay(&mut self, overlay: &DrawList) -> Result<()> {
+            self.0.set_overlay(overlay)
+        }
+        fn set_selection(&mut self, group: u32, prims: &[String]) -> Result<()> {
+            self.0.set_selection(group, prims)
+        }
+        fn enqueue_pick(
+            &mut self,
+            min: ovrig_types::Vec2,
+            max: ovrig_types::Vec2,
+        ) -> Result<ovrig_render::PickTicket> {
+            self.0.enqueue_pick(min, max)
+        }
+        fn fetch_pick(
+            &mut self,
+            ticket: ovrig_render::PickTicket,
+        ) -> Result<Vec<ovrig_render::PickHit>> {
+            self.0.fetch_pick(ticket)
+        }
+        fn frame(&mut self) -> Result<()> {
+            self.0.frame()
+        }
+        fn give_way(&mut self) {
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn the_renderer_gives_way_to_a_hand_but_not_to_one_that_hovers() {
+        let mut app = App::new(&Options::default()).unwrap();
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let renderer = GivesWay(ovrig_render::NullRenderer::new(1280, 720), count.clone());
+        app.viewport = Viewport::new(Box::new(renderer), 1280, 720);
+        let mut gives = |act: &dyn Fn(&mut App)| {
+            let before = count.load(Ordering::Relaxed);
+            act(&mut app);
+            count.load(Ordering::Relaxed) > before
+        };
+        let point = |phase| {
+            move |app: &mut App| {
+                let mouse = ovrig_types::PointerDevice::Mouse;
+                let sample = PointerSample::new(mouse, phase, 0, app.clock, 600.0, 300.0);
+                app.pointer(&sample).unwrap();
+            }
+        };
+        assert!(!gives(&point(PointerPhase::Hover)));
+        assert!(gives(&point(PointerPhase::Down)));
+        assert!(gives(&point(PointerPhase::Move)));
+        assert!(gives(&point(PointerPhase::Up)));
+        assert!(gives(&|app| app.scroll(1.0).unwrap()));
+        assert!(gives(&|app| {
+            app.key(&KeyChord::plain("q")).unwrap();
+        }));
     }
 
     #[test]

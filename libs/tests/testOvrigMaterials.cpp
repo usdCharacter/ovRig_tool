@@ -162,6 +162,45 @@ Stage()
             "uniform token info:id = \"UsdUVTexture\"\n"
             "float4 inputs:fallback = (0.2, 0.4, 0.6, 1)\n"
             "float3 outputs:rgb\n    }\n");
+    const std::string from = "</Looks/painted/";
+    text += Material("painted",
+                     "color3f inputs:diffuseColor.connect = " + from +
+                         "Image.outputs:rgb>\n"
+                         "float inputs:opacity.connect = " +
+                         from +
+                         "Image.outputs:a>\n"
+                         "float inputs:opacityThreshold = 0.5\n"
+                         "float inputs:roughness.connect = " +
+                         from +
+                         "Image.outputs:g>\n"
+                         "float inputs:metallic = 0.75",
+                     "    string inputs:set = \"map1\"\n"
+                     "    def Shader \"Image\"\n    {\n"
+                     "uniform token info:id = \"UsdUVTexture\"\n"
+                     "asset inputs:file = @checks.tga@\n"
+                     "token inputs:sourceColorSpace = \"sRGB\"\n"
+                     "token inputs:wrapS = \"repeat\"\n"
+                     "token inputs:wrapT = \"clamp\"\n"
+                     "float4 inputs:scale = (0.5, 1, 1, 1)\n"
+                     "float4 inputs:fallback = (0.2, 0.4, 0.6, 1)\n"
+                     "float2 inputs:st.connect = " +
+                         from +
+                         "Place.outputs:result>\n"
+                         "float3 outputs:rgb\nfloat outputs:a\n"
+                         "float outputs:g\n    }\n"
+                         "    def Shader \"Place\"\n    {\n"
+                         "uniform token info:id = \"UsdTransform2d\"\n"
+                         "float2 inputs:in.connect = " +
+                         from +
+                         "Where.outputs:result>\n"
+                         "float inputs:rotation = 90\n"
+                         "float2 inputs:scale = (2, 3)\n"
+                         "float2 inputs:translation = (0.25, 0.5)\n"
+                         "float2 outputs:result\n    }\n"
+                         "    def Shader \"Where\"\n    {\n"
+                         "uniform token info:id = \"UsdPrimvarReader_float2\"\n"
+                         "string inputs:varname.connect = </Looks/painted"
+                         ".inputs:set>\nfloat2 outputs:result\n    }\n");
     // A material's own input behind its shader's.
     text += Material("public", "color3f inputs:diffuseColor.connect = "
                                "</Looks/public.inputs:paint>",
@@ -194,6 +233,16 @@ Stage()
         text += Strip(name, Bind(name));
     }
     text += Strip("bare", "");
+    text += Strip("painted",
+                  Bind("painted") +
+                      "    texCoord2f[] primvars:map1 = [(0,0), (1,0), (2,0), "
+                      "(3,0), (0,1), (1,1), (2,1), (3,1)] (interpolation = "
+                      "\"vertex\")\n"
+                      "    texCoord2f[] primvars:each = [(0,0), (0.5,1)] "
+                      "(interpolation = \"uniform\")\n"
+                      "    int[] primvars:each:indices = [0, 1, 0]\n"
+                      "    texCoord2f[] primvars:few = [(0,0), (1,1)] "
+                      "(interpolation = \"faceVarying\")\n");
     text += Strip("parts",
                   Bind("red") + Subset("a", "1", Bind("blue")) +
                       Subset("b", "2, 7, -1", Bind("clear")) +
@@ -222,6 +271,17 @@ Stage()
     return text + "}\n";
 }
 
+// Two texels by two, as a TGA: red, green, blue, and a clear white one.
+std::string
+Checks()
+{
+    const unsigned char bytes[] = {
+        0, 0, 2,   0,   0, 0,   0,   0, 0,   0, 0,   0,   2,   0,   2,   0,
+        32, 0x28, 0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255,
+        255, 0};
+    return std::string(reinterpret_cast<const char *>(bytes), sizeof(bytes));
+}
+
 } // namespace
 
 int
@@ -236,6 +296,7 @@ main(int argc, char **argv)
     fs::create_directories(scratch);
     const std::string file = (scratch / "looks.usda").generic_u8string();
     std::ofstream(fs::u8path(file), std::ios::binary) << Stage();
+    std::ofstream(scratch / "checks.tga", std::ios::binary) << Checks();
     ovrig_scene_desc_t desc;
     std::memset(&desc, 0, sizeof(desc));
     desc.abi_version = OVRIG_ABI_VERSION;
@@ -279,6 +340,61 @@ main(int argc, char **argv)
           "one read from the mesh's displayColor leaves it to the mesh");
     Check(Near(colour("picture"), {0.2f, 0.4f, 0.6f}),
           "a texture's fallback stands in for it");
+    const auto text = [](ovrig_str_t s) { return std::string(s.data, s.size); };
+    got = scene.Of("/Set/painted");
+    Check(got.materials.size() == 1, "a painted mesh has its material");
+    const ovrig_material_t &painted = got.materials.at(0);
+    const ovrig_map_t &map = painted.colour_map;
+    Check(Near(got.Colour(), {0.2f, 0.4f, 0.6f}) &&
+              painted.threshold == 0.5f && painted.metallic == 0.75f &&
+              painted.metallic_map.file.size == 0,
+          "the numbers stand beside the pictures");
+    Check(text(map.file).find("checks.tga") != std::string::npos &&
+              text(map.st) == "map1" && map.space == 2 && map.channel == 4 &&
+              map.wrap[0] == 2 && map.wrap[1] == 1 && map.scale[0] == 0.5f &&
+              map.bias[0] == 0.0f && painted.opacity_map.channel == 3 &&
+              painted.roughness_map.channel == 1,
+          "a picture is told by its file, coordinates, part and edges");
+    // Scaled, then turned, then moved: (1, 0) goes to (0.25, 2.5).
+    Check(Near({map.place[0], map.place[3]}, {0, 2}) &&
+              Near({map.place[1], map.place[4]}, {-3, 0}) &&
+              Near({map.place[2], map.place[5]}, {0.25f, 0.5f}),
+          "and where it is placed");
+    const auto st = [&](const std::string &name) {
+        std::vector<float> out(24);
+        uint32_t corners = 0;
+        Check(ovrig_scene_mesh_st(scene.raw, scene.Id("/Set/painted"),
+                                  Str(name), out.data(), 12, &corners,
+                                  nullptr) == OVRIG_OK,
+              name + " answers");
+        out.resize(corners * 2);
+        return out;
+    };
+    Check(Near(st("map1"), {0, 0, 1, 0, 1, 1, 0, 1, 1, 0, 2, 0,
+                            2, 1, 1, 1, 2, 0, 3, 0, 3, 1, 2, 1}),
+          "coordinates of points are each corner's");
+    const std::vector<float> each = st("each");
+    Check(each.size() == 24 && each[0] == 0.0f && each[8] == 0.5f &&
+              each[15] == 1.0f && each[16] == 0.0f,
+          "and those of faces, by their indices");
+    Check(st("few").empty() && st("none").empty(), "what does not fit is none");
+    ovrig_picture_t *picture = nullptr;
+    const uint8_t *texels = nullptr;
+    uint32_t width = 0, height = 0;
+    bool srgb = false;
+    Check(ovrig_picture_read(map.file, map.space, 64, &picture) == OVRIG_OK &&
+              ovrig_picture_texels(picture, &texels, &width, &height, &srgb) ==
+                  OVRIG_OK &&
+              width == 2 && height == 2 && srgb,
+          "a picture is read");
+    const std::vector<uint8_t> want{255, 0, 0,   255, 0,   255, 0,   255,
+                                    0,   0, 255, 255, 255, 255, 255, 0};
+    Check(texels && std::vector<uint8_t>(texels, texels + 16) == want,
+          "from its top row, in red, green, blue and opacity");
+    ovrig_picture_free(picture);
+    Check(ovrig_picture_read(Str("nowhere.png"), 0, 64, &picture) != OVRIG_OK &&
+              !picture,
+          "one that is not there is refused");
     got = scene.Of("/Set/public");
     Check(Near(got.Colour(), {0, 1, 0}) &&
               got.materials[0].colour_from ==
