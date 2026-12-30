@@ -2127,6 +2127,10 @@ OVRIG_API ovrig_status_t ovrig_edit_move_arc(
     ovrig_edit_t *edit, uint32_t layer_index, ovrig_path_id_t prim,
     ovrig_arc_kind_t kind, ovrig_arc_arm_t arm, uint32_t index, bool stronger);
 
+/* Takes the last step back, or puts the last one taken back there again, with
+ * the specs its values were in. OVRIG_NOT_FOUND with none. OVRIG_ERROR where a
+ * layer does not take all of it: then none of it is done, and the step is
+ * still the next. */
 OVRIG_API ovrig_status_t ovrig_scene_undo(ovrig_scene_t *scene);
 OVRIG_API ovrig_status_t ovrig_scene_redo(ovrig_scene_t *scene);
 

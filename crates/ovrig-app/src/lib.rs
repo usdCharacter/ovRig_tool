@@ -7431,6 +7431,37 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_undo_or_redo_is_told_and_can_be_asked_for_again() {
+        let locked = Arc::new(AtomicBool::new(false));
+        let mut scene = ovrig_scene::NullScene::new();
+        scene.locked = Some(locked.clone());
+        let mut app = app_painting_in(scene);
+        let depths = |app: &App| {
+            let history = &app.session.history;
+            (history.undo_depth(), history.redo_depth())
+        };
+        let (steps, _) = depths(&app);
+        assert!(steps > 0);
+        let refused = |app: &mut App, ask: fn(&mut ovrig_core::Session)| {
+            let was = depths(app);
+            locked.store(true, Ordering::Relaxed);
+            app.notice = None;
+            ask(&mut app.session);
+            app.wait_for_commits().unwrap();
+            let said = app.notice().unwrap_or_default().to_string();
+            assert!(said.contains("does not take Body.points"), "{said}");
+            assert_eq!(depths(app), was, "the step is still the next");
+            locked.store(false, Ordering::Relaxed);
+            ask(&mut app.session);
+            app.wait_for_commits().unwrap();
+        };
+        refused(&mut app, ovrig_core::Session::undo);
+        assert_eq!(depths(&app), (steps - 1, 1));
+        refused(&mut app, ovrig_core::Session::redo);
+        assert_eq!(depths(&app), (steps, 0));
+    }
+
+    #[test]
     fn the_apps_notice_goes_under_a_tools_and_does_not_say_it_twice() {
         let mut app = null_app("rig.rig");
         let theirs = ovrig_types::Rect::from_xywh(400.0, 60.0, 300.0, 80.0);
