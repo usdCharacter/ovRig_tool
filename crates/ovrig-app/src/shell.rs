@@ -823,6 +823,20 @@ impl Shell {
                 }
                 return Ok(None);
             }
+            if let Step::PullOn {
+                tool,
+                what,
+                phase: PointerPhase::Down,
+                ..
+            } = &step
+            {
+                // A hand knows where the handle is. A script asks the tool,
+                // which asks the scene: while that is away and has not said
+                // yet, the press waits a frame and is not a failure.
+                if self.app.busy() && self.app.target(tool, what).is_none() {
+                    return Ok(None);
+                }
+            }
             *at += 1;
             match step {
                 Step::Together(count) => left += count,
