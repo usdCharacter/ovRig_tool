@@ -504,6 +504,9 @@ if (OVRIG_BUILD_TESTS)
         add_test(NAME testOvrigReadAgain COMMAND testOvrigScene again
             "${USDRIG_SOURCE_DIR}/examples/biped/Biped_stack.usda"
             "${CMAKE_CURRENT_BINARY_DIR}/testOvrigReadAgainFiles")
+        # The control wires of every frame, against reading them all again.
+        add_test(NAME testOvrigWires COMMAND testOvrigScene wires
+            "${CMAKE_CURRENT_BINARY_DIR}/testOvrigWiresFiles")
         # The one test that reads what the scene library authored back
         # through OpenUSD's own UsdGeomSubset, and the other way about.
         add_executable(testOvrigSubsets libs/tests/testOvrigSubsets.cpp)

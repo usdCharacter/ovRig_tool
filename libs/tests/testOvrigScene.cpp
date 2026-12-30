@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -6301,6 +6302,412 @@ CheckReadAgain(const std::string &folder, const std::string &biped)
     ovrig_scene_close(whole);
 }
 
+// The wires at every time are what reading all of them there gives, whatever
+// of them has keys: only those are read again from frame to frame. A second
+// scene on the same layers, given an edit of its own each time, reads all.
+struct WirePair {
+    std::string folder;
+    ovrig_scene_t *scene = nullptr, *whole = nullptr;
+    bool shown = false;
+
+    std::string File(const std::string &name) const
+    {
+        namespace fs = std::filesystem;
+        return (fs::u8path(folder) / name).generic_u8string();
+    }
+    void Write(const std::string &name, const std::string &text) const
+    {
+        namespace fs = std::filesystem;
+        std::ofstream(fs::u8path(File(name)), std::ios::binary) << text;
+    }
+    static ovrig_scene_t *Open(const std::string &file)
+    {
+        ovrig_scene_desc_t desc;
+        std::memset(&desc, 0, sizeof(desc));
+        desc.abi_version = OVRIG_ABI_VERSION;
+        desc.load_payloads = true;
+        desc.root_layer = Str(file.c_str());
+        ovrig_scene_t *scene = nullptr;
+        ovrig_scene_open(&desc, &scene);
+        return scene;
+    }
+    template <typename Queue>
+    static bool Commit(ovrig_scene_t *of, const Queue &queue)
+    {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(of, Str("Edit"), &edit);
+        queue(edit);
+        return ovrig_edit_commit(edit) == OVRIG_OK;
+    }
+    WirePair(const std::string &in, const std::string &root) : folder(in)
+    {
+        std::filesystem::create_directories(std::filesystem::u8path(folder));
+        Write("wires.usda", root);
+        Write("wires_other.usda",
+              "#usda 1.0\n(\n    subLayers = [@./wires.usda@]\n)\n");
+        scene = Open(File("wires.usda"));
+        whole = Open(File("wires_other.usda"));
+        if (whole) {
+            Commit(whole, [](ovrig_edit_t *edit) {
+                ovrig_edit_define_prim(edit, Str("/Else"), Str("Sphere"));
+            });
+        }
+    }
+    ~WirePair()
+    {
+        ovrig_scene_close(scene);
+        ovrig_scene_close(whole);
+    }
+    static std::string Lines(ovrig_scene_t *of)
+    {
+        std::ostringstream out;
+        uint32_t n = 0;
+        ovrig_scene_guide_lines(of, nullptr, 0, &n);
+        std::vector<ovrig_guide_line_t> lines(n);
+        ovrig_scene_guide_lines(of, lines.data(), n, &n);
+        for (const ovrig_guide_line_t &line : lines) {
+            out << Text(of, line.control);
+            for (const float c : line.rgba) {
+                out << ' ' << c;
+            }
+            out << ' ' << line.first << ' ' << line.count << '\n';
+        }
+        return out.str();
+    }
+    std::string All()
+    {
+        shown = !shown;
+        // Any prim's visibility may be a wire's.
+        const ovrig_path_id_t seen = Id(whole, "/Else.visibility");
+        const ovrig_str_t how = Str(shown ? "inherited" : "invisible");
+        const bool said = Commit(whole, [&](ovrig_edit_t *edit) {
+            ovrig_edit_set_texts(edit, seen, std::nan(""), &how, 1);
+        });
+        Check(said, "the other scene is to read all wires again");
+        return Lines(whole);
+    }
+    // A play and a scrub back and forth, on keys, between them and past
+    // them; whether what is shown changes with the time; and what the file
+    // opened anew shows, which has the layers this process holds.
+    void Same(const std::string &what, bool varies, bool anew = true)
+    {
+        // As in the app, whose lists are read: an edit then marks only those
+        // it is something to.
+        LimbsOf(scene);
+        std::vector<double> times;
+        for (int frame = 1; frame <= 16; ++frame) {
+            times.push_back(frame);
+        }
+        times.insert(times.end(), {3.5, 12, 4, 1, 30, 5});
+        std::set<std::string> seen;
+        std::string wrong;
+        for (const double time : times) {
+            ovrig_scene_set_time(scene, time);
+            ovrig_scene_set_time(whole, time);
+            const std::string said = Lines(scene);
+            if (said.empty() || said != All()) {
+                wrong += " " + std::to_string(time);
+            }
+            seen.insert(said);
+        }
+        Check(wrong.empty(),
+              (what + ": the same as reading all, but at" + wrong).c_str());
+        Check((seen.size() > 1) == varies,
+              (what + (varies ? ": changes over time" : ": stays")).c_str());
+        if (anew) {
+            ovrig_scene_t *fresh = Open(File("wires.usda"));
+            ovrig_scene_set_time(fresh, 5.0);
+            Check(Lines(fresh) == Lines(scene),
+                  (what + ": the same as opened anew").c_str());
+            ovrig_scene_close(fresh);
+        }
+    }
+    bool Keys(const std::string &attribute,
+              const std::vector<std::pair<double, double>> &at)
+    {
+        const ovrig_path_id_t id = Id(scene, attribute.c_str());
+        return Commit(scene, [&](ovrig_edit_t *edit) {
+            for (const std::pair<double, double> &key : at) {
+                ovrig_edit_set_doubles(edit, id, key.first, &key.second, 1);
+            }
+        });
+    }
+    static uint32_t Layer(ovrig_scene_t *of, const std::string &name,
+                          std::string *identifier = nullptr)
+    {
+        uint32_t n = 0;
+        ovrig_scene_layers(of, nullptr, 0, &n);
+        std::vector<ovrig_layer_info_t> layers(n);
+        ovrig_scene_layers(of, layers.data(), n, &n);
+        for (uint32_t i = 0; i < n; ++i) {
+            if (std::string(layers[i].name.data, layers[i].name.size) == name) {
+                if (identifier) {
+                    identifier->assign(layers[i].identifier.data,
+                                       layers[i].identifier.size);
+                }
+                return i;
+            }
+        }
+        return UINT32_MAX;
+    }
+    bool Type(const std::string &layer, const std::string &text)
+    {
+        std::string identifier;
+        Layer(scene, layer, &identifier);
+        ovrig_text_result_t result;
+        return ovrig_scene_apply_layer_text(scene, Str(identifier.c_str()),
+                                            Str(text.c_str()), Str("Type"),
+                                            &result) == OVRIG_OK;
+    }
+    bool Mute(const std::string &layer, bool muted)
+    {
+        return ovrig_scene_set_layer_muted(scene, Layer(scene, layer), muted) ==
+                   OVRIG_OK &&
+               ovrig_scene_set_layer_muted(whole, Layer(whole, layer), muted) ==
+                   OVRIG_OK;
+    }
+};
+
+// Every way a wire's colour or its visibility comes to be another over time,
+// and every way what it is read from can be replaced.
+void
+CheckKeyedWires(const std::string &folder)
+{
+    const std::string anim = "#usda 1.0\n";
+    const auto dialled = [](const std::string &samples) {
+        return "#usda 1.0\nover \"Rig\"\n{\n    over \"Controls\"\n    {\n"
+               "        over \"Dial\"\n        {\n"
+               "            float avars:ikfk.timeSamples = { " +
+               samples + " }\n        }\n    }\n}\n";
+    };
+    const std::string root =
+        "#usda 1.0\n(\n    subLayers = [@./wires_anim.usda@, "
+        "@./wires_rig.usda@]\n)\n";
+    std::filesystem::create_directories(std::filesystem::u8path(folder));
+    const auto write = [&](const char *name, const std::string &text) {
+        std::ofstream(std::filesystem::u8path(folder) / name, std::ios::binary)
+            << text;
+    };
+    write("wires_anim.usda", anim);
+    write("wires_more.usda", dialled("4: 0.9, 8: 0.3"));
+    write("wires_rig.usda", R"(#usda 1.0
+def Scope "Values"
+{
+    color3f tint = (0, 1, 0)
+    double mix = 0.5
+    double other.timeSamples = { 1: 0.2, 10: 0.7 }
+}
+def RigExecRoot "Rig"
+{
+    def Scope "Controls"
+    {
+        def RigExecControl "Dial"
+        {
+            custom float avars:ikfk = 0.5
+        }
+        def RigExecControl "Fk"
+        {
+            float guide:displayOpacity.connect = </Rig/Controls/Dial.avars:ikfk>
+            bool guide:displayOpacityInvert = 1
+            def RigExecControl "Under"
+            {
+                color3f guide:displayColor = (0, 0, 1)
+            }
+        }
+        def RigExecControl "Ik"
+        {
+            float guide:displayOpacity.connect = </Rig/Controls/Dial.avars:ikfk>
+            float guide:displayOpacityMin = 0.05
+        }
+        def RigExecControl "Tinted"
+        {
+            color3f guide:displayColor.connect = </Values.tint>
+            float guide:displayOpacity.connect = </Values.mix>
+        }
+        def RigExecControl "Plain"
+        {
+        }
+    }
+}
+)");
+    WirePair pair(folder, root);
+    if (!pair.scene || !pair.whole) {
+        Check(false, "the wires fixture opens twice");
+        return;
+    }
+    ovrig_scene_t *scene = pair.scene;
+    const std::string controls = "/Rig/Controls/",
+                      dial = controls + "Dial.avars:ikfk";
+    const auto undo = [&] { return ovrig_scene_undo(scene) == OVRIG_OK; };
+    const auto redo = [&] { return ovrig_scene_redo(scene) == OVRIG_OK; };
+    pair.Same("nothing keyed", false);
+
+    // Keys on what a wire is connected to, a control's dial and any value.
+    Check(pair.Keys(dial, {{2, 0}, {9, 1}}), "a dial is keyed");
+    pair.Same("a keyed dial", true);
+    Check(undo(), "its keys are undone");
+    pair.Same("a dial's keys undone", false);
+    Check(redo(), "its keys are back");
+    pair.Same("a dial's keys redone", true);
+    Check(pair.Keys(dial, {{9, 0.25}}), "a key's value is another");
+    pair.Same("a key's other value", true);
+    const double from[] = {9};
+    ovrig_curve_op_t move = CurveOp(OVRIG_CURVE_MOVE_KEYS, from, 1);
+    move.dt = 4;
+    Check(EditCurve(scene, Id(scene, dial.c_str()), move) == OVRIG_OK,
+          "a key is moved");
+    pair.Same("a moved key", true);
+    Check(pair.Commit(scene,
+                      [&](ovrig_edit_t *edit) {
+                          ovrig_edit_clear(edit, Id(scene, dial.c_str()));
+                      }),
+          "the last keys go");
+    pair.Same("no key left", false);
+    Check(pair.Keys("/Values.mix", {{3, 0.2}, {8, 0.9}}),
+          "a value outside the rig is keyed");
+    pair.Same("a keyed value outside the rig", true);
+    Check(undo(), "that is undone");
+    pair.Same("its keys undone", false);
+
+    Check(pair.Keys("/Values.mix", {{std::nan(""), 0.25}}),
+          "a value outside the rig is another");
+    pair.Same("a value outside the rig", false);
+    Check(undo(), "that is undone too");
+    pair.Same("that value undone", false);
+
+    // Keys on a wire's own colour, and one that is hidden for a while, with
+    // those under it. The colour of one that comes to light was never read.
+    const auto colour = [&](const std::string &of, double time, double r,
+                            double g) {
+        const double rgb[] = {r, g, 0};
+        return pair.Commit(scene, [&](ovrig_edit_t *edit) {
+            ovrig_edit_set_doubles(
+                edit,
+                Id(scene, (controls + of + ".guide:displayColor").c_str()),
+                time, rgb, 3);
+        });
+    };
+    Check(colour("Plain", 2, 1, 0) && colour("Plain", 12, 0, 1),
+          "a wire's own colour is keyed");
+    pair.Same("a keyed colour", true);
+    Check(undo() && undo(), "it is undone");
+    pair.Same("a colour's keys undone", false);
+    const auto show = [&](double time, const char *how) {
+        return pair.Commit(scene, [&](ovrig_edit_t *edit) {
+            const ovrig_str_t text = Str(how);
+            ovrig_edit_set_texts(
+                edit, Id(scene, (controls + "Fk.visibility").c_str()), time,
+                &text, 1);
+        });
+    };
+    Check(show(1, "invisible") && show(5, "inherited") && show(12, "invisible"),
+          "a control is hidden for a while");
+    pair.Same("a control hidden for a while", true);
+    Check(colour("Fk/Under", std::nan(""), 1, 0), "a hidden control's colour");
+    pair.Same("a hidden control of another colour", true);
+    Check(undo() && undo() && undo() && undo(), "all that is undone");
+    pair.Same("a control shown again", false);
+
+    // Another connection, and none.
+    const auto connect = [&](const char *to) {
+        const ovrig_path_id_t target = Id(scene, to);
+        return pair.Commit(scene, [&](ovrig_edit_t *edit) {
+            ovrig_edit_set_targets(
+                edit, Id(scene, (controls + "Ik.guide:displayOpacity").c_str()),
+                &target, 1);
+        });
+    };
+    Check(connect("/Values.other"), "a wire follows a keyed value");
+    pair.Same("a wire that follows a keyed value", true);
+    Check(connect("/Values.mix"), "it follows one with no keys");
+    pair.Same("a wire that follows one with no keys", false);
+    Check(undo(), "back to the keyed one");
+    pair.Same("a connection undone", true);
+    Check(undo(), "back to the dial");
+    pair.Same("both connections undone", false);
+
+    // What it follows, and the wire itself, go and come back.
+    Check(connect("/Values.other"), "a wire follows a keyed value again");
+    pair.Same("followed again", true);
+    const auto drop = [&](const std::string &path) {
+        return pair.Commit(scene, [&](ovrig_edit_t *edit) {
+            ovrig_edit_set_active(edit, Id(scene, path.c_str()), false);
+        });
+    };
+    Check(drop("/Values"), "what it follows is turned off");
+    pair.Same("a source turned off, which still has its values", true);
+    Check(undo(), "and on");
+    pair.Same("a source back", true);
+    Check(drop("/Rig/Controls/Ik"), "the wire is turned off");
+    pair.Same("a wire turned off", false);
+    Check(undo(), "and on");
+    pair.Same("a wire back", true);
+    std::string identifier;
+    const uint32_t rig = WirePair::Layer(scene, "wires_rig.usda", &identifier);
+    const auto remove = [&](const char *path) {
+        return pair.Commit(scene, [&](ovrig_edit_t *edit) {
+            ovrig_edit_remove_prim_spec(edit, rig, Id(scene, path));
+        });
+    };
+    Check(remove("/Values"), "what it follows is removed");
+    pair.Same("a source removed", false);
+    Check(undo(), "and put back");
+    pair.Same("a source put back", true);
+    Check(remove("/Rig/Controls/Ik"), "the wire is removed");
+    pair.Same("a wire removed", false);
+    Check(undo() && undo(), "and put back, following the dial");
+    pair.Same("a wire put back", false);
+
+    // Keys on an animation layer: typed there, muted, and its file changed
+    // by others.
+    Check(pair.Type("wires_anim.usda", dialled("1: 0, 6: 1, 14: 0.4")),
+          "an animation layer keys the dial");
+    pair.Same("keys on a sublayer", true);
+    Check(pair.Mute("wires_anim.usda", true), "that layer is muted");
+    pair.Same("its layer muted", false, false);
+    Check(pair.Mute("wires_anim.usda", false), "and not");
+    pair.Same("its layer on again", true);
+    pair.Write("wires_anim.usda", dialled("1: 1, 3: 0.6, 11: 0.1"));
+    Check(ovrig_scene_revert_layers(scene, false) == OVRIG_OK,
+          "its file, changed on disk, is read again");
+    pair.Same("a file read again", true);
+    Check(pair.Type("wires_anim.usda", dialled("1: 0.3")), "one key is left");
+    pair.Write("wires_anim.usda", anim);
+    Check(ovrig_scene_revert_layers(scene, false) == OVRIG_OK,
+          "its file, with none, is read again");
+    pair.Same("a file with no keys read again", false);
+    // A sublayer that is added, and taken out.
+    std::string more = root;
+    more.insert(more.find("@./wires_anim"), "@./wires_more.usda@, ");
+    Check(pair.Type("wires.usda", more), "a sublayer with keys is added");
+    pair.Same("a sublayer added", true);
+    Check(undo(), "and taken out");
+    pair.Same("a sublayer taken out", false);
+}
+
+// The same on a character, with every limb's switch keyed.
+void
+CheckKeyedBiped(const std::string &folder, const std::string &biped)
+{
+    WirePair pair(folder,
+                  "#usda 1.0\n(\n    subLayers = [@" + biped + "@]\n)\n");
+    if (!pair.scene || !pair.whole) {
+        Check(false, "the biped opens twice for its wires");
+        return;
+    }
+    pair.Same("the biped, nothing keyed", false, false);
+    const std::vector<ovrig_limb_t> limbs = LimbsOf(pair.scene);
+    Check(limbs.size() == 4, "the biped has four limbs");
+    double first = 1;
+    for (const ovrig_limb_t &limb : limbs) {
+        Check(pair.Keys(Text(pair.scene, limb.switch_attribute),
+                        {{first, 0}, {first + 5, 1}, {first + 9, 0}}),
+              "a limb's switch is keyed");
+        ++first;
+    }
+    pair.Same("the biped, every limb keyed", true);
+}
+
 // A stage just opened draws its meshes at rest until its rigs are compiled.
 void
 CheckAtRest(const std::string &layer)
@@ -6535,7 +6942,13 @@ main(int argc, char **argv)
     std::signal(SIGSEGV, OnCrash);
     std::signal(SIGABRT, OnCrash);
     std::signal(SIGFPE, OnCrash);
+    if (argc == 3 && std::string(argv[1]) == "wires") {
+        CheckKeyedWires(argv[2]);
+        std::fprintf(stderr, "%d failure(s)\n", gFailures);
+        return gFailures ? 1 : 0;
+    }
     if (argc == 4 && std::string(argv[1]) == "again") {
+        CheckKeyedBiped(argv[3], argv[2]);
         CheckReadAgain(argv[3], argv[2]);
         std::fprintf(stderr, "%d failure(s)\n", gFailures);
         return gFailures ? 1 : 0;

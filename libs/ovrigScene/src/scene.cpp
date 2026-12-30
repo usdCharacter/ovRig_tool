@@ -1825,9 +1825,9 @@ struct ovrig_scene : public TfWeakBase {
         bool wired = false;
         const uint32_t parts = index.Changed(stage, path, &wired);
         const bool other = parts & Index::Other;
-        // A wire's colour can follow any value a mover has, and a scope can
+        // A wire's colour can follow any value there is, and a scope can
         // hide it.
-        if ((parts && !(parts & Index::BlendShapes)) ||
+        if ((parts && !(parts & Index::BlendShapes)) || guides.Follows(path) ||
             path.GetNameToken() == UsdGeomTokens->visibility) {
             ++wireEdits;
         }
@@ -9231,11 +9231,14 @@ try {
         scene->ControlsUnder(OVRIG_INVALID_PATH_ID, &controls);
         scene->guides.Build(controls);
         scene->guidesStale = false;
+        scene->guideLinesEdits = 0;
     }
-    if (scene->guideLinesEdits != scene->wireEdits ||
-        (scene->guides.Varies() && scene->guideLinesTime != scene->time)) {
+    if (scene->guideLinesEdits != scene->wireEdits) {
         scene->guides.Lines(UsdTimeCode(scene->time), &scene->guideLines);
         scene->guideLinesEdits = scene->wireEdits;
+        scene->guideLinesTime = scene->time;
+    } else if (scene->guides.Varies() && scene->guideLinesTime != scene->time) {
+        scene->guides.LinesAt(UsdTimeCode(scene->time), &scene->guideLines);
         scene->guideLinesTime = scene->time;
     }
     const std::vector<ovrig::GuideLine> &lines = scene->guideLines;

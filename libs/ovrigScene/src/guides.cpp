@@ -132,47 +132,18 @@ UnitShape(const TfToken &shape)
     return {};
 }
 
-// The first connection source's value, when the attribute has one.
+// The value of what an attribute is connected to, when it is and has one of
+// the kind.
 template <typename V>
 bool
-Connected(const UsdAttribute &attr, UsdTimeCode time, V *out)
+Connected(const UsdAttributeQuery &source, UsdTimeCode time, V *out)
 {
-    SdfPathVector sources;
-    if (!attr || !attr.GetConnections(&sources) || sources.empty()) {
-        return false;
-    }
-    const UsdAttribute source =
-        attr.GetStage()->GetAttributeAtPath(sources.front());
-    if (!source) {
-        return false;
-    }
     VtValue held;
-    if (!source.Get(&held, time)) {
+    if (!source.IsValid() || !source.Get(&held, time) || !held.CanCast<V>()) {
         return false;
     }
-    if (held.CanCast<V>()) {
-        *out = held.Cast<V>().template UncheckedGet<V>();
-        return true;
-    }
-    return false;
-}
-
-// Whether an attribute, or what it is connected to, has values over time.
-bool
-Varying(const UsdAttribute &attr)
-{
-    if (!attr) {
-        return false;
-    }
-    if (attr.ValueMightBeTimeVarying()) {
-        return true;
-    }
-    SdfPathVector sources;
-    attr.GetConnections(&sources);
-    const UsdAttribute source =
-        sources.empty() ? UsdAttribute()
-                        : attr.GetStage()->GetAttributeAtPath(sources.front());
-    return source && source.ValueMightBeTimeVarying();
+    *out = held.Cast<V>().template UncheckedGet<V>();
+    return true;
 }
 
 } // namespace
@@ -240,7 +211,10 @@ GuideIndex::Build(const std::vector<UsdPrim> &controls)
         Read(prim, t.offset, &offset);
         Read(prim, t.orient, &orient);
         orient.Normalize();
-        Control control{prim, uint32_t(_lines.size()), uint32_t(lines.size())};
+        Control control;
+        control.prim = prim;
+        control.firstLine = uint32_t(_lines.size());
+        control.lineCount = uint32_t(lines.size());
         for (const Polyline &line : lines) {
             GuideLine out;
             out.control = prim.GetPath();
@@ -256,11 +230,86 @@ GuideIndex::Build(const std::vector<UsdPrim> &controls)
     }
 }
 
+bool
+GuideIndex::Visible(const Control &control, UsdTimeCode time)
+{
+    return control.prim &&
+           UsdGeomImageable(control.prim).ComputeVisibility(time) !=
+               UsdGeomTokens->invisible;
+}
+
+void
+GuideIndex::Value::Resolve(const UsdAttribute &attr)
+{
+    *this = Value();
+    if (!attr) {
+        return;
+    }
+    own = UsdAttributeQuery(attr);
+    varies = own.ValueMightBeTimeVarying();
+    SdfPathVector sources;
+    if (attr.GetConnections(&sources) && !sources.empty()) {
+        if (const UsdAttribute from =
+                attr.GetStage()->GetAttributeAtPath(sources.front())) {
+            source = UsdAttributeQuery(from);
+            varies = varies || source.ValueMightBeTimeVarying();
+        }
+    }
+}
+
+GfVec4f
+GuideIndex::Colour(const Control &control, UsdTimeCode time)
+{
+    GfVec3f color(1.0f, 0.85f, 0.2f);
+    if (!Connected(control.color.source, time, &color) &&
+        control.color.own.IsValid()) {
+        control.color.own.Get(&color, time);
+    }
+    float opacity = 1.0f;
+    double source = 1.0;
+    if (Connected(control.opacity.source, time, &source)) {
+        const double v = control.invert ? 1.0 - source : source;
+        opacity = std::max(float(std::clamp(v, 0.0, 1.0)), control.floor);
+    } else if (control.opacity.own.IsValid()) {
+        control.opacity.own.Get(&opacity, time);
+    }
+    return GfVec4f(color[0], color[1], color[2],
+                   std::clamp(opacity, 0.0f, 1.0f));
+}
+
+void
+GuideIndex::Shown(std::vector<GuideLine> *lines) const
+{
+    lines->clear();
+    for (const Control &control : _controls) {
+        for (uint32_t i = 0; control.visible && i < control.lineCount; ++i) {
+            lines->push_back(_lines[control.firstLine + i]);
+            lines->back().rgba = control.rgba;
+        }
+    }
+}
+
+void
+GuideIndex::LinesAt(UsdTimeCode time, std::vector<GuideLine> *lines)
+{
+    for (Control &control : _controls) {
+        const bool seen = control.visible;
+        if (control.hides) {
+            control.visible = Visible(control, time);
+        }
+        // One that comes to light has not had its colour read.
+        if (control.visible &&
+            (control.color.varies || control.opacity.varies || !seen)) {
+            control.rgba = Colour(control, time);
+        }
+    }
+    Shown(lines);
+}
+
 void
 GuideIndex::Lines(UsdTimeCode time, std::vector<GuideLine> *lines)
 {
     const Tokens &t = T();
-    lines->clear();
     _varies = false;
     _sources.clear();
     for (const Control &control : _controls) {
@@ -291,46 +340,28 @@ GuideIndex::Lines(UsdTimeCode time, std::vector<GuideLine> *lines)
         hides.emplace(prim.GetPath(), varies);
         return varies;
     };
-    for (const Control &control : _controls) {
-        if (_varies || !control.prim) {
+    for (Control &control : _controls) {
+        control.visible = false;
+        if (!control.prim) {
+            control.hides = false;
+            control.color = control.opacity = Value();
             continue;
         }
-        _varies = hiding(control.prim);
-        for (const TfToken &name : {t.color, t.opacity, t.invert, t.floor}) {
-            _varies = _varies || Varying(control.prim.GetAttribute(name));
+        control.hides = hiding(control.prim);
+        control.color.Resolve(control.prim.GetAttribute(t.color));
+        control.opacity.Resolve(control.prim.GetAttribute(t.opacity));
+        control.invert = false;
+        control.floor = 0.15f;
+        Read(control.prim, t.invert, &control.invert);
+        Read(control.prim, t.floor, &control.floor);
+        _varies = _varies || control.hides || control.color.varies ||
+                  control.opacity.varies;
+        control.visible = Visible(control, time);
+        if (control.visible) {
+            control.rgba = Colour(control, time);
         }
     }
-    for (const Control &control : _controls) {
-        const UsdPrim &prim = control.prim;
-        if (!prim || UsdGeomImageable(prim).ComputeVisibility(time) ==
-                         UsdGeomTokens->invisible) {
-            continue;
-        }
-        GfVec3f color(1.0f, 0.85f, 0.2f);
-        const UsdAttribute colorAttr = prim.GetAttribute(t.color);
-        if (!Connected(colorAttr, time, &color) && colorAttr) {
-            colorAttr.Get(&color, time);
-        }
-        float opacity = 1.0f;
-        const UsdAttribute opacityAttr = prim.GetAttribute(t.opacity);
-        double source = 1.0;
-        if (Connected(opacityAttr, time, &source)) {
-            bool invert = false;
-            float floor = 0.15f;
-            Read(prim, t.invert, &invert);
-            Read(prim, t.floor, &floor);
-            const double v = invert ? 1.0 - source : source;
-            opacity = std::max(float(std::clamp(v, 0.0, 1.0)), floor);
-        } else if (opacityAttr) {
-            opacityAttr.Get(&opacity, time);
-        }
-        for (uint32_t i = 0; i < control.lineCount; ++i) {
-            GuideLine line = _lines[control.firstLine + i];
-            line.rgba = GfVec4f(color[0], color[1], color[2],
-                                std::clamp(opacity, 0.0f, 1.0f));
-            lines->push_back(line);
-        }
-    }
+    Shown(lines);
 }
 
 } // namespace ovrig
