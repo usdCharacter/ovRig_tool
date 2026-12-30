@@ -66,7 +66,9 @@ pub struct Options {
     /// Compare a GPU-presented frame with the CPU composite, then close.
     pub check_present: bool,
     /// Lend the scene to a thread of its own for the length of a drag that
-    /// previews values, which evaluates the pose there ([`App::lends`]).
+    /// previews values, which evaluates the pose there ([`App::lends`]): a
+    /// gizmo's drag of controls and a number of the avar panel. On unless
+    /// `--no-pose-worker` or `OVRIG_POSE_WORKER=0` says otherwise.
     pub pose_worker: bool,
     /// Input to play into the window after the warm-up ([`script`]).
     pub script: Option<String>,
@@ -97,9 +99,11 @@ impl Default for Options {
             vsync: true,
             window_frames: None,
             check_present: false,
-            // A test run can be made with the scene lent in every drag.
+            // On, unless it is turned off (--no-pose-worker, or
+            // OVRIG_POSE_WORKER=0). A test asks for it in its options, or
+            // has every drag of a run lent with OVRIG_TEST_POSE_WORKER.
             pose_worker: pose_worker_asked()
-                .unwrap_or(cfg!(test) && std::env::var_os("OVRIG_TEST_POSE_WORKER").is_some()),
+                .unwrap_or(!cfg!(test) || std::env::var_os("OVRIG_TEST_POSE_WORKER").is_some()),
             script: None,
             ui_scale: None,
         }
@@ -292,9 +296,10 @@ struct Home {
     loan: Arc<Mutex<Loan>>,
 }
 
-/// What OVRIG_POSE_WORKER says of lending the scene in a drag: 0 turns it
-/// off and anything else on, as --no-pose-worker and --pose-worker do, which
-/// come after it. A test goes by its own options.
+/// What OVRIG_POSE_WORKER says of lending the scene in a drag, which is on
+/// when nothing is said: 0 turns it off and anything else on, as
+/// --no-pose-worker and --pose-worker do, which come after it. A test goes
+/// by its own options.
 fn pose_worker_asked() -> Option<bool> {
     let asked = std::env::var_os("OVRIG_POSE_WORKER").filter(|_| !cfg!(test))?;
     Some(asked != "0")

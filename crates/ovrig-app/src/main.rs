@@ -9,7 +9,7 @@ use ovrig_render::Image;
 use ovrig_tools::remembered::Remembered;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: ovrig [--layer FILE] [--backend null|ovrtx|metal] [--size WxH] [--workspace ID] [--present gpu|d3d12|vulkan|cpu] [--no-vsync] [--window-frames N] [--check-present] [--script FILE] [--ui-scale N] [--headless] [--frames N] [--save FILE.ppm]";
+const USAGE: &str = "usage: ovrig [--layer FILE] [--backend null|ovrtx|metal] [--size WxH] [--workspace ID] [--present gpu|d3d12|vulkan|cpu] [--no-vsync] [--window-frames N] [--check-present] [--no-pose-worker] [--script FILE] [--ui-scale N] [--headless] [--frames N] [--save FILE.ppm]";
 
 fn main() -> ExitCode {
     let code = run();
