@@ -18,14 +18,14 @@ use ovrig_types::{
     CurveSource, Deformer, Error, ExecKind, ExecOp, FileLayer, FiringShape, FrameState, Generation,
     GuideLine, Interp, Key, LayerInfo, LayerText, Limb, Matrix4, MeshHit, MeshMaterials,
     MeshTopology, MoverInfo, NewArc, OperatorCaps, OperatorType, Opinion, OpinionKind, PathId,
-    Picker, PickerButton, PickerButtonKind, PickerPanel, Pose, PoseGoal, PoseInterpolator,
-    PoseReader, PoseType, PrimInfo, ProfileOp, ProfileReport, ProfileScope, PropertyInfo, Result,
-    Rgba, RigRole, RootAssets, SculptNews, SculptResult, SculptStroke, SculptTarget, Shape,
-    ShapeDeltas, ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinClip, SkinEdit, SkinItem,
-    SkinLayout, SkinResult, SpaceSwitch, StackArc, StackOpinion, Status, Subset, SubsetEdit,
-    SubsetElement, SurfaceReach, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh,
-    TouchRegion, ValueInfo, ValueSource, ValueType, Vec2, WeightEdit, WeightKind, WeightNode,
-    IDENTITY,
+    Picker, PickerButton, PickerButtonKind, PickerPanel, Picture, PictureFile, Pose, PoseGoal,
+    PoseInterpolator, PoseReader, PoseType, PrimInfo, ProfileOp, ProfileReport, ProfileScope,
+    PropertyInfo, Result, Rgba, RigRole, RootAssets, SculptNews, SculptResult, SculptStroke,
+    SculptTarget, Shape, ShapeDeltas, ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinClip,
+    SkinEdit, SkinItem, SkinLayout, SkinResult, SpaceSwitch, StackArc, StackOpinion, Status,
+    Subset, SubsetEdit, SubsetElement, SurfaceReach, TextError, TextLayer, TimeRange, TouchFace,
+    TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, ValueType, Vec2, WeightEdit,
+    WeightKind, WeightNode, IDENTITY,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +45,10 @@ pub use recall::{Asked, Away, Left, Memo, Recording};
 pub use sculpt::{InHand, Sculpt, Trial};
 
 pub use ovrig_types::{PosePacket, SkinRows};
+
+/// The reading of a picture ([`Scene::picture`]); `None` for a file that is
+/// not there or holds none.
+pub type PictureJob = Box<dyn FnOnce() -> Option<Picture> + Send>;
 
 /// `avars:tx`, `avars:ty`, `avars:tz`.
 pub const AVAR_T: [&str; 3] = ["avars:tx", "avars:ty", "avars:tz"];
@@ -160,6 +164,15 @@ pub trait Scene {
     fn set_time(&mut self, time: f64) -> Result<()>;
     /// The newest evaluated pose, if a newer one than the last taken exists.
     fn take_pose(&mut self) -> Option<PosePacket>;
+    /// Reads what a stage's first picture shows, on the thread that opened
+    /// it: the controls' wires, and the poses the correctives are read at.
+    fn read_first(&mut self) {
+        self.guide_lines();
+        for of in self.pose_interpolators() {
+            self.interpolator_poses(of.interpolator);
+            self.pose_readers(of.interpolator);
+        }
+    }
     /// The first rig that is not in the newest pose, as it did not evaluate,
     /// or with none the first that left a skin out.
     fn bad_rig(&mut self) -> Option<BadRig> {
@@ -1103,6 +1116,22 @@ pub trait Scene {
         MeshMaterials::default()
     }
 
+    /// A mesh's texture coordinates by a primvar's name, one for each corner
+    /// of each face in turn, and whether they may be others at another time.
+    /// Empty when it has none that fit.
+    fn mesh_st(&mut self, mesh: PathId, name: &str) -> (Vec<[f32; 2]>, bool) {
+        let _ = (mesh, name);
+        Default::default()
+    }
+
+    /// The reading of a material's picture, no side of it longer than `most`,
+    /// to be done on a thread nothing waits for: it needs no scene and takes
+    /// as long as the file does.
+    fn picture(&self, file: &PictureFile, most: usize) -> Option<PictureJob> {
+        let _ = (file, most);
+        None
+    }
+
     /// A selection of a mesh's faces, points or edges one ring larger,
     /// or with `shrink` one smaller, in rising order. `indices` are faces
     /// or points, or for edges pairs of points, the lower first. A
@@ -1849,8 +1878,11 @@ pub struct NullScene {
     /// Meshes a test added, each with its topology; its points are its
     /// `points` attribute's.
     solids: Vec<(PathId, MeshTopology)>,
-    /// The materials a test bound to them.
+    /// The materials a test bound to them, their coordinates and what is in
+    /// the files.
     materials: HashMap<PathId, MeshMaterials>,
+    coordinates: HashMap<(PathId, String), Vec<[f32; 2]>>,
+    pictures: HashMap<PictureFile, Picture>,
     inactive: Vec<PathId>,
     orders: HashMap<String, Vec<String>>,
     edit_target: u32,
@@ -1883,6 +1915,12 @@ pub struct NullScene {
     /// The thread that first asked for the guide lines, which is the one
     /// that builds them.
     pub guides_built_by: std::sync::Arc<std::sync::OnceLock<std::thread::ThreadId>>,
+    /// The time it was at when the guide lines were first asked for, if it
+    /// had been given one.
+    pub opened_at: std::sync::Arc<std::sync::OnceLock<Option<f64>>>,
+    timed: bool,
+    /// The thread that first asked for an interpolator's poses.
+    pub poses_read_by: std::sync::Arc<std::sync::OnceLock<std::thread::ThreadId>>,
     /// [`Scene::warm_cost`], as a test has it.
     pub warm_cost: f64,
     /// Has edits compile until a test says it is done, and what then keeps
@@ -2357,6 +2395,8 @@ impl NullScene {
             limits: HashMap::new(),
             solids: Vec::new(),
             materials: HashMap::new(),
+            coordinates: HashMap::new(),
+            pictures: HashMap::new(),
             inactive: Vec::new(),
             orders: HashMap::new(),
             edit_target: 0,
@@ -2377,6 +2417,9 @@ impl NullScene {
             curve_previews: Vec::new(),
             unprepared: false,
             guides_built_by: Default::default(),
+            opened_at: Default::default(),
+            timed: false,
+            poses_read_by: Default::default(),
             warm_cost: 0.0,
             compiles: None,
             refuses: None,
@@ -3419,6 +3462,16 @@ impl NullScene {
         self.materials.insert(mesh, materials);
     }
 
+    /// Gives a mesh texture coordinates, one a corner.
+    pub fn place_texture(&mut self, mesh: PathId, name: &str, st: Vec<[f32; 2]>) {
+        self.coordinates.insert((mesh, name.into()), st);
+    }
+
+    /// Puts a picture where a material finds it.
+    pub fn add_picture(&mut self, file: PictureFile, picture: Picture) {
+        self.pictures.insert(file, picture);
+    }
+
     fn solid(&self, mesh: PathId) -> Option<&MeshTopology> {
         self.solids.iter().find(|(m, _)| *m == mesh).map(|(_, t)| t)
     }
@@ -3705,6 +3758,7 @@ impl Scene for NullScene {
 
     fn set_time(&mut self, time: f64) -> Result<()> {
         let time = self.range.clamp(time);
+        self.timed = true;
         if time != self.time {
             self.time = time;
             self.pending = true;
@@ -5138,6 +5192,7 @@ impl Scene for NullScene {
 
     fn guide_lines(&mut self) -> Vec<GuideLine> {
         let _ = self.guides_built_by.set(std::thread::current().id());
+        let _ = self.opened_at.set(self.timed.then_some(self.time));
         // Each control a circle five across in its XZ plane.
         self.movers
             .iter()
@@ -5555,6 +5610,19 @@ impl Scene for NullScene {
         bound
     }
 
+    fn mesh_st(&mut self, mesh: PathId, name: &str) -> (Vec<[f32; 2]>, bool) {
+        let key = (mesh, name.to_string());
+        (
+            self.coordinates.get(&key).cloned().unwrap_or_default(),
+            false,
+        )
+    }
+
+    fn picture(&self, file: &PictureFile, _most: usize) -> Option<PictureJob> {
+        let picture = self.pictures.get(file).cloned();
+        Some(Box::new(move || picture))
+    }
+
     fn mesh_topology(&mut self, mesh: PathId) -> Option<MeshTopology> {
         if let Some(topology) = self.solid(mesh) {
             return Some(topology.clone());
@@ -5930,6 +5998,7 @@ impl Scene for NullScene {
     }
 
     fn interpolator_poses(&mut self, interpolator: PathId) -> Vec<Pose> {
+        let _ = self.poses_read_by.set(std::thread::current().id());
         let Some(demo) = self
             .interpolators
             .iter()

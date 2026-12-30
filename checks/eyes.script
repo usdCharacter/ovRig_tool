@@ -39,14 +39,16 @@ wait 20
 expect colour pupil 0.5263 0.536 same
 expect value M_LookRot avars:ry 0
 
-# The pupil's own dial, with no point moved: what was iris is pupil. It is
-# looked at once the hand is off it: the engine refuses to hold a value that
-# only a projector's dials read, so nothing moves until then.
+# The pupil's own dial, with no point moved: what was iris is pupil, while
+# the hand is on the dial as after it.
 select L_Eye
 wait 20
+sample ring 0.5325 0.539
 press 0.756 0.678
 move 0.82 0.678
 move 0.9 0.678
+wait 20
+expect colour ring 0.5325 0.539 differs 30
 release 0.9 0.678
 wait 20
 select

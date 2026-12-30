@@ -1,0 +1,28 @@
+# The bust that is painted on cards: its materials' pictures, cut out where
+# they are clear, without a GPU.
+#
+#   ovrig --layer extern/usdRig/examples/2d/bust_dd_a/bust_dd_a_rig.usda \
+#         --size 1600x900 --script checks/pictures.script
+#
+# Nothing is written.
+
+wait 200
+command control_wires.hide_all
+wait 5
+sample disc 0.5344 0.4633
+sample wall 0.625 0.362
+sample jacket 0.4469 0.59
+expect colour disc 0.625 0.362 differs 25
+expect colour jacket 0.625 0.362 differs 25
+# Between the cards' edges and what is painted on them the wall shows.
+expect colour wall 0.43 0.45 same
+
+command view.materials
+wait 6
+expect colour disc 0.5344 0.4633 differs 25
+expect colour jacket 0.4469 0.59 differs 25
+# They are kept, and are back as they were.
+command view.materials
+wait 60
+expect colour disc 0.5344 0.4633 same
+expect colour jacket 0.4469 0.59 same

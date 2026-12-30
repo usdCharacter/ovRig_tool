@@ -1,0 +1,169 @@
+#usda 1.0
+(
+    startTimeCode = 1
+    endTimeCode = 5
+)
+
+def Xform "Set"
+{
+    def Mesh "colour" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </Looks/keyed>
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (9, 0)] (interpolation = "vertex")
+    }
+
+    def Mesh "faces" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </Looks/still>
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (9, 0)] (interpolation = "vertex")
+
+        def GeomSubset "part" (prepend apiSchemas = ["MaterialBindingAPI"])
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices.timeSamples = { 1: [0], 3: [1], 5: [0, 1] }
+            rel material:binding = </Looks/other>
+        }
+    }
+
+    def Mesh "coordinates" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </Looks/still>
+        texCoord2f[] primvars:st (interpolation = "vertex")
+        texCoord2f[] primvars:st.timeSamples = {
+            1: [(0, 0), (1, 0), (1, 1), (0, 1)],
+            5: [(2, 0), (3, 0), (3, 1), (2, 1)],
+        }
+    }
+
+    def Mesh "all" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </Looks/keyed>
+        texCoord2f[] primvars:st (interpolation = "vertex")
+        texCoord2f[] primvars:st.timeSamples = {
+            1: [(0, 0), (1, 0), (1, 1), (0, 1)],
+            5: [(2, 0), (3, 0), (3, 1), (2, 1)],
+        }
+
+        def GeomSubset "part" (prepend apiSchemas = ["MaterialBindingAPI"])
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices.timeSamples = { 1: [0], 3: [1], 5: [0, 1] }
+            rel material:binding = </Looks/other>
+        }
+    }
+
+    def Mesh "none" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </Looks/still>
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (9, 0)] (interpolation = "vertex")
+    }
+}
+
+def Scope "Looks"
+{
+    def Material "keyed"
+    {
+        token outputs:surface.connect = </Looks/keyed/Surface.outputs:surface>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor.connect = </Looks/keyed/Picture.outputs:rgb>
+            float inputs:opacity.timeSamples = { 1: 1, 5: 0.5 }
+            token outputs:surface
+        }
+
+        def Shader "Picture"
+        {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @./card.png@
+            float2 inputs:st.connect = </Looks/keyed/Reader.outputs:result>
+            float3 outputs:rgb
+        }
+
+        def Shader "Reader"
+        {
+            uniform token info:id = "UsdPrimvarReader_float2"
+            string inputs:varname = "st"
+            float2 outputs:result
+        }
+    }
+
+    def Material "still"
+    {
+        token outputs:surface.connect = </Looks/still/Surface.outputs:surface>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor.connect = </Looks/still/Picture.outputs:rgb>
+            float inputs:opacity = 1
+            token outputs:surface
+        }
+
+        def Shader "Picture"
+        {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @./card.png@
+            float2 inputs:st.connect = </Looks/still/Reader.outputs:result>
+            float3 outputs:rgb
+        }
+
+        def Shader "Reader"
+        {
+            uniform token info:id = "UsdPrimvarReader_float2"
+            string inputs:varname = "st"
+            float2 outputs:result
+        }
+    }
+
+    def Material "other"
+    {
+        token outputs:surface.connect = </Looks/other/Surface.outputs:surface>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor.connect = </Looks/other/Picture.outputs:rgb>
+            float inputs:opacity = 0.25
+            token outputs:surface
+        }
+
+        def Shader "Picture"
+        {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @./card.png@
+            float2 inputs:st.connect = </Looks/other/Reader.outputs:result>
+            float3 outputs:rgb
+        }
+
+        def Shader "Reader"
+        {
+            uniform token info:id = "UsdPrimvarReader_float2"
+            string inputs:varname = "st"
+            float2 outputs:result
+        }
+    }
+}

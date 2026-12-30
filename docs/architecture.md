@@ -1409,17 +1409,38 @@ smooth normals and three lights, so a build with no GPU backend shows what is
 being edited. It keeps that picture until the view or a mesh moves, since most
 frames change only what is laid over it. It is not meant for a heavy scene.
 
-Of a material it draws the base colour and the opacity. `ovrigScene` reads
+Of a material it draws the base colour and the opacity, numbers or pictures. `ovrigScene` reads
 them (`ovrig_scene_mesh_materials`): the material `UsdShade` computes for the
 mesh and for each of its `materialBind` face subsets, with its own rules for
 strength, collections, inheritance and the `preview` purpose. A
 `UsdPreviewSurface` gives its `diffuseColor`, any other shader the first colour
 input named as a base colour, made linear when it is authored in another colour
-space. A colour read from a texture is the texture's `fallback` for now. Where
+space. Where
 a material names no colour the mesh is in its `displayColor`, and without one in
 grey. An opacity
 is drawn to the nearest quarter by leaving samples out, so nothing has to be
 sorted and a clear cornea hides nothing.
+
+An input that a `UsdUVTexture` gives comes with that (`ovrig_map_t`): the
+resolved file, the part of it that is read, its wrap, scale, bias and colour
+space, the primvar its coordinates are in and a `UsdTransform2d` between them.
+Other nodes, and files of many tiles (`<UDIM>`), are left to the texture's
+`fallback`. `ovrig_scene_mesh_st` gives the coordinates for each corner; a mesh
+has one set, and a map that reads another is not drawn. The files are read once
+each through OpenUSD's `HioImage`, on up to four threads
+(`ovrig-viewport::pictures`), to at most 1024 texels a side and halved down to
+one. Until one is there the material is drawn by its numbers, and no frame waits
+for it. The CPU renderer reads the size that fits how
+small a triangle is on screen, and cuts out what is under `opacityThreshold`.
+While the view or a mesh moves it reads one texel for a pixel, nearest meshes
+first and without smooth edges, so that pictures cost a frame nothing. A tenth
+of a second after the last move the same picture is drawn well, by threads that
+no frame waits for (`raster::rest`), and put in band by band; the next move
+drops the rest. A press, a drag, a key or a scroll stops them at once
+(`Renderer::give_way`), and what is not done begins again after a tenth of a
+second without one; a pointer that only hovers does not. It is
+given roughness and metallic too, as numbers and pictures, but draws one gloss
+for everything: they are for a renderer on a GPU.
 
 An eye's shader works its picture out itself and names no colour, but an
 animator needs the gaze. A shader with an `irisRadius` and a `pupilRadius` is

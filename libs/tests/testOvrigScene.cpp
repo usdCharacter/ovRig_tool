@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <set>
 #include <sstream>
@@ -6843,6 +6844,141 @@ CheckControlDrawn(const char *directory)
           "one without a size, or that is not there, is not drawn");
 }
 
+// The box around all there is to see is that of a scene opened anew on the same
+// layers, which has nothing kept of them, whatever was edited since it was last
+// asked for; and each of these edits changes it.
+void
+CheckBoundsFollow(const char *directory)
+{
+    namespace fs = std::filesystem;
+    const fs::path scratch = fs::u8path(directory);
+    const std::string file = (scratch / "bounds.usda").generic_u8string();
+    const auto sheet = [](const char *name, double at, const char *more = "") {
+        std::ostringstream out;
+        out << "def Mesh \"" << name << "\"\n{\n"
+            << more
+            << "    int[] faceVertexCounts = [4]\n"
+               "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
+               "    point3f[] points = [(0,0,"
+            << at << "), (1,0," << at << "), (1,1," << at << "), (0,1," << at
+            << ")]\n}\n";
+        return out.str();
+    };
+    std::ofstream(scratch / "bounds_more.usda", std::ios::binary)
+        << "#usda 1.0\n"
+        << sheet("Muted", -50)
+        << "over \"Low\"\n{\n    token visibility = \"invisible\"\n}\n";
+    std::ofstream(scratch / "bounds.usda", std::ios::binary)
+        << "#usda 1.0\n(\n    startTimeCode = 1\n    endTimeCode = 10\n"
+           "    subLayers = [@./bounds_more.usda@]\n)\n"
+        << sheet("Floor", -600) << sheet("Low", -90)
+        << "def Xform \"Group\"\n{\n"
+        << sheet("Top", 200) << "}\n"
+        << "def Xform \"Moves\"\n{\n"
+           "    double3 xformOp:translate.timeSamples = "
+           "{1: (0,0,0), 10: (0,300,0)}\n"
+           "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+        << sheet("Sheet", 1) << "}\n"
+        << sheet("Comes", 400,
+                 "    token visibility.timeSamples = "
+                 "{1: \"invisible\", 5: \"inherited\"}\n")
+        << "def Cube \"Cube\"\n{\n    double size = 60\n}\n"
+        << sheet("Guide", 900, "    uniform token purpose = \"guide\"\n");
+    WeightScene stage(file);
+    Check(stage.scene, "a stage to put a box around opens");
+    if (!stage.scene) {
+        return;
+    }
+    // Kept, for a crash to name the last one.
+    static std::set<std::string> names;
+    const auto said = [](bool ok, const std::string &what) {
+        Check(ok, names.insert(what).first->c_str());
+    };
+    bool muted = false;
+    double time = 1.0;
+    using Box = std::array<double, 6>;
+    const auto mute = [&](ovrig_scene_t *scene) {
+        ovrig_layer_info_t layers[8];
+        uint32_t count = 0, found = 0;
+        ovrig_scene_layers(scene, layers, 8, &count);
+        for (uint32_t i = 0; i < count; ++i) {
+            if (Of(layers[i].name).find("bounds_more") != std::string::npos) {
+                ovrig_scene_set_layer_muted(scene, i, muted);
+                ++found;
+            }
+        }
+        return found == 1;
+    };
+    const auto box = [](ovrig_scene_t *scene) {
+        ovrig_bounds_t b;
+        std::memset(&b, 0, sizeof(b));
+        Check(ovrig_scene_bounds(scene, &b) == OVRIG_OK, "there is a box");
+        return Box{b.lo[0], b.lo[1], b.lo[2], b.hi[0], b.hi[1], b.hi[2]};
+    };
+    Box last{};
+    const auto follows = [&](const std::string &what) {
+        WeightScene anew(file);
+        if (muted) {
+            mute(anew.scene);
+        }
+        ovrig_scene_set_time(anew.scene, time);
+        ovrig_scene_set_time(stage.scene, time);
+        const Box now = box(stage.scene);
+        said(now == box(anew.scene), "the box follows: " + what);
+        said(now != last, "the box is another: " + what);
+        said(now == box(stage.scene), "it is the same asked again: " + what);
+        last = now;
+    };
+    const auto edit = [&](const std::string &what,
+                          const std::function<void(ovrig_edit_t *)> &say) {
+        const Box before = last;
+        said(WirePair::Commit(stage.scene, say), "the edit is made: " + what);
+        follows(what);
+        const Box after = last;
+        said(ovrig_scene_undo(stage.scene) == OVRIG_OK, "undone: " + what);
+        follows("undo of " + what);
+        said(last == before, "as it was before " + what);
+        said(ovrig_scene_redo(stage.scene) == OVRIG_OK, "redone: " + what);
+        follows("redo of " + what);
+        said(last == after, "as it was after " + what);
+    };
+    const auto text = [&](const char *path, const char *value) {
+        const ovrig_path_id_t id = Id(stage.scene, path);
+        const ovrig_str_t said = Str(value);
+        return [id, said](ovrig_edit_t *e) {
+            ovrig_edit_set_texts(e, id, std::nan(""), &said, 1);
+        };
+    };
+    follows("opened");
+    time = 5.0;
+    follows("a time at which a mesh comes and another has moved");
+    time = 1.0;
+    follows("back in time");
+    edit("hiding a group", text("/Group.visibility", "invisible"));
+    edit("showing it", text("/Group.visibility", "inherited"));
+    edit("points moved", [&](ovrig_edit_t *e) {
+        const uint32_t at = 0;
+        const double to[3] = {0, 0, -700};
+        ovrig_edit_set_elements(e, Id(stage.scene, "/Floor.points"),
+                                std::nan(""), &at, 1, to, 3);
+    });
+    edit("a mesh taken away", [&](ovrig_edit_t *e) {
+        ovrig_edit_remove_prim(e, Id(stage.scene, "/Floor"));
+    });
+    edit("a mesh turned off", [&](ovrig_edit_t *e) {
+        ovrig_edit_set_active(e, Id(stage.scene, "/Cube"), false);
+    });
+    edit("a shape added", [&](ovrig_edit_t *e) {
+        ovrig_edit_define_prim(e, Str("/Added"), Str("Cube"));
+    });
+    muted = true;
+    Check(mute(stage.scene), "the other layer is muted");
+    follows("a muted layer");
+    muted = false;
+    Check(mute(stage.scene), "and is on again");
+    follows("a layer that is on again");
+}
+
 // A mesh whose points and faces are only at times, as a cache is written,
 // hides what is under it and is touched like any other.
 void
@@ -7431,6 +7567,7 @@ main(int argc, char **argv)
         if (argc >= 11) {
             CheckControlDrawn(argv[10]);
             CheckTouchOfACache(argv[10]);
+            CheckBoundsFollow(argv[10]);
             CheckSubsets(argv[10]);
         }
     }
