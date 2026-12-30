@@ -562,6 +562,17 @@ impl ShapeEditor {
         )
     }
 
+    /// The panel at its longest: whatever the weights are, it is in here.
+    fn reach(&self, pane: Rect) -> Rect {
+        let height = ROW + self.bar_height() + ROW * ROWS as f32 + 6.0;
+        Rect::from_xywh(
+            pane.max.x - MARGIN - WIDTH,
+            pane.min.y + MARGIN + BADGE,
+            WIDTH,
+            height,
+        )
+    }
+
     /// Where the first list row starts.
     pub fn list_top(&self, pane: Rect) -> f32 {
         self.panel(pane).min.y + ROW + self.bar_height()
@@ -941,11 +952,24 @@ impl Tool for ShapeEditor {
         if !Self::on(ctx.session) || self.hidden {
             return Ok(false);
         }
-        self.refresh(ctx.scene, ctx.session);
+        self.list(ctx.scene, ctx.session);
+        let pane = ctx.view.rect;
+        // The weights say which rows there are while only the firing ones
+        // show, so a press on the panel reads them first. No other gesture
+        // does: reading them poses the rig, and every move of a drag that
+        // waited for the scene posed it once more as it was played, all in
+        // the one frame the scene came back in. They are as last drawn.
+        let pressed = match gesture {
+            Gesture::Tap { position, .. } => Some(*position),
+            Gesture::DragBegin { point, .. } => Some(point.position),
+            _ => None,
+        };
+        if pressed.is_some_and(|at| self.reach(pane).contains(at)) {
+            self.weigh(ctx.scene, None);
+        }
         if self.entries.is_empty() {
             return Ok(false);
         }
-        let pane = ctx.view.rect;
         match gesture {
             Gesture::Tap {
                 position,
@@ -1208,6 +1232,53 @@ mod tests {
             .on_command(&mut ctx(&mut r), "shape_editor.firing")
             .unwrap());
         assert_eq!(names(&tool), ["ElbowSwing_L", "  bent", "  half"]);
+    }
+
+    /// A gesture that is not a press on the panel does not have the scene
+    /// read: a drag in the viewport, played move by move when the scene is
+    /// back, posed the rig once for each. A press on the panel reads.
+    #[test]
+    fn only_a_press_on_the_panel_reads_the_weights() {
+        let mut r = rig();
+        let mut tool = ShapeEditor::default();
+        drawn(&mut tool, &mut r);
+        let weights = |tool: &ShapeEditor| -> Vec<f64> {
+            tool.entries()[0].poses.iter().map(|p| p.weight).collect()
+        };
+        let before = weights(&tool);
+        set_avar(&mut r, "/Rig/Arm_L/hand_ctl.avars:tx", 1.5);
+        let off = Vec2::new(40.0, 500.0);
+        let point = ovrig_input::StrokePoint {
+            position: off,
+            pressure: 1.0,
+            tilt: Vec2::new(0.0, 0.0),
+            contact_size: 0.0,
+            time: 0.0,
+        };
+        let device = PointerDevice::Pen;
+        let gestures = [
+            Gesture::DragBegin {
+                device,
+                point,
+                modifiers: Modifiers::default(),
+                buttons: ovrig_types::Buttons {
+                    primary: true,
+                    ..ovrig_types::Buttons::default()
+                },
+            },
+            Gesture::Drag { device, point },
+            Gesture::DragEnd { device, point },
+            tap(off),
+        ];
+        for gesture in &gestures {
+            assert!(!tool.on_gesture(&mut ctx(&mut r), gesture).unwrap());
+            assert_eq!(weights(&tool), before, "{gesture:?}");
+        }
+        // On the panel, the rows are of the pose as it is now.
+        let name = at(&tool, &r, 0, false);
+        assert!(tool.on_gesture(&mut ctx(&mut r), &tap(name)).unwrap());
+        let now = weights(&tool);
+        assert!((now[1] - 0.5).abs() < 1e-9 && (now[2] - 0.5).abs() < 1e-9);
     }
 
     #[test]
