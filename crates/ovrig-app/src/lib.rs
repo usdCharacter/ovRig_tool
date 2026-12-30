@@ -64,6 +64,9 @@ pub struct Options {
     pub window_frames: Option<u32>,
     /// Compare a GPU-presented frame with the CPU composite, then close.
     pub check_present: bool,
+    /// Lend the scene to a thread of its own for the length of a drag that
+    /// previews values, which evaluates the pose there ([`App::lends`]).
+    pub pose_worker: bool,
     /// Input to play into the window after the warm-up ([`script`]).
     pub script: Option<String>,
     /// How many pixels a point takes in the window (`--ui-scale`); by
@@ -93,6 +96,8 @@ impl Default for Options {
             vsync: true,
             window_frames: None,
             check_present: false,
+            // A test run can be made with the scene lent in every drag.
+            pose_worker: cfg!(test) && std::env::var_os("OVRIG_TEST_POSE_WORKER").is_some(),
             script: None,
             ui_scale: None,
         }
@@ -102,7 +107,7 @@ impl Default for Options {
 impl Options {
     /// Parses `--layer`, `--backend`, `--size WxH`, `--workspace`,
     /// `--present gpu|d3d12|vulkan|metal|cpu`, `--no-vsync`, `--window-frames N` and
-    /// `--check-present`, `--script FILE` and `--ui-scale N`.
+    /// `--check-present`, `--pose-worker`, `--script FILE` and `--ui-scale N`.
     pub fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Options, String> {
         let mut options = Options::default();
         let mut args = args.into_iter();
@@ -142,6 +147,7 @@ impl Options {
                     options.window_frames = Some(value()?.parse().map_err(|_| "bad frame count")?)
                 }
                 "--check-present" => options.check_present = true,
+                "--pose-worker" => options.pose_worker = true,
                 "--script" => options.script = Some(value()?),
                 "--ui-scale" => {
                     let scale: f32 = value()?.parse().map_err(|_| "bad ui scale")?;
@@ -243,9 +249,50 @@ struct Flying {
     recalls: bool,
     /// It writes files, which are not to be left half written.
     writes: bool,
+    /// It is lent for a drag ([`App::launch_pose`]): the drag goes on with
+    /// the stand-in, and the thread evaluates the values it leaves there.
+    poses: bool,
+    /// When it was first asked back, for the trace of a loan.
+    called: std::cell::Cell<Option<std::time::Instant>>,
     /// Another stage comes back in place of the one sent.
     replaces: bool,
 }
+
+/// How often the device of a timing run reports (`OVRIG_DEVICE_HZ`), as the
+/// time between two reports.
+fn device_period() -> Option<std::time::Duration> {
+    static PERIOD: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
+    *PERIOD.get_or_init(|| {
+        let hz = std::env::var("OVRIG_DEVICE_HZ").ok()?.parse::<f64>().ok()?;
+        (hz > 0.0).then(|| std::time::Duration::from_secs_f64(1.0 / hz))
+    })
+}
+
+/// How long a frame waits for a pose of a drag that is about to land
+/// ([`App::await_pose`]).
+const POSE_WAIT: std::time::Duration = std::time::Duration::from_millis(2);
+
+/// The same, or what a timing run asks for in `OVRIG_POSE_WAIT_MS` (0 for
+/// none), to hold one against the other.
+fn pose_wait() -> std::time::Duration {
+    static WAIT: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
+    *WAIT.get_or_init(|| {
+        let asked = std::env::var("OVRIG_POSE_WAIT_MS").ok();
+        let asked = asked
+            .and_then(|ms| ms.parse::<f64>().ok())
+            .filter(|ms| *ms >= 0.0);
+        asked.map_or(POSE_WAIT, |ms| std::time::Duration::from_secs_f64(ms / 1e3))
+    })
+}
+
+/// Whether a loan says on stderr what it did (`OVRIG_POSE_LOG`).
+fn pose_log() -> bool {
+    std::env::var_os("OVRIG_POSE_LOG").is_some()
+}
+
+/// An evaluation of a drag's pose that takes longer than this is said so:
+/// the pose is then well behind the hand, whose handles stay with it.
+const POSE_LATE_MS: f64 = 50.0;
 
 /// What a scene that is away has of where it came from.
 struct Home {
@@ -261,8 +308,19 @@ impl Home {
 
     /// Has a pose shown before it is back.
     fn show(&self, pose: PosePacket) {
+        self.show_of(pose, None, None);
+    }
+
+    /// The same, of the values of that number, which the hand gave at
+    /// `given`.
+    fn show_of(&self, pose: PosePacket, given: Option<std::time::Instant>, number: Option<u64>) {
         if let Ok(mut left) = self.left.lock() {
             left.pose = Some(pose);
+            left.pose_given = given.or(left.pose_given);
+            left.pose_number = number.or(left.pose_number);
+            if let Some(since) = left.posing_since.take() {
+                left.posed_in = Some(since.elapsed());
+            }
         }
     }
 }
@@ -364,6 +422,8 @@ pub struct CommitLog {
     pub missed: u64,
     /// The longest the scene was away, in seconds.
     pub longest: f64,
+    /// How many times the scene was lent for a drag's poses.
+    pub lent: u64,
 }
 
 /// The end of a drag for a camera that is turned: it stays where it is, also
@@ -493,6 +553,24 @@ pub struct App {
     pub scene: Box<dyn Scene + Send>,
     /// The commit thread, while the scene is with it.
     flight: Option<Flying>,
+    /// Whether a drag that previews values has the scene lent to a thread
+    /// that evaluates them ([`App::launch_pose`]).
+    pose_worker: bool,
+    /// The drag under way asked the stand-in what it could not say, so the
+    /// scene stays here for the rest of it.
+    loan_spent: bool,
+    /// When the hand last moved, when it gave the values of the pose that
+    /// is being drawn, and how long after that each pose of a drag was on
+    /// screen, in milliseconds, since [`App::take_freshness`].
+    moved_at: Option<std::time::Instant>,
+    moved_last: Option<std::time::Instant>,
+    fresh: Option<std::time::Instant>,
+    freshness: Vec<f64>,
+    moves: u32,
+    /// The poses of a drag shown since then, and when the hand gave the
+    /// values of the last of them.
+    fresh_poses: u32,
+    fresh_before: Option<std::time::Instant>,
     held: Vec<Held>,
     /// What was held when a panel came up that everything waits behind: it is
     /// for what lies under that, and played once that is gone.
@@ -776,6 +854,15 @@ impl App {
         Ok(App {
             scene,
             flight: None,
+            pose_worker: options.pose_worker,
+            loan_spent: false,
+            moved_at: None,
+            moved_last: None,
+            fresh: None,
+            freshness: Vec::new(),
+            moves: 0,
+            fresh_poses: 0,
+            fresh_before: None,
             held: Vec::new(),
             aside: Vec::new(),
             behind: false,
@@ -1027,9 +1114,202 @@ impl App {
             left,
             recalls,
             writes: false,
+            poses: false,
+            called: std::cell::Cell::new(None),
             replaces: false,
         });
         Ok(())
+    }
+
+    /// Whether the scene may be lent for the drag under way: the option is
+    /// on, a tool's drag in the viewport has values up as a preview, and
+    /// nothing else wants the scene or plays. A drag that asked the
+    /// stand-in what it could not say is not lent to again.
+    fn lends(&self) -> bool {
+        self.pose_worker
+            && !self.loan_spent
+            && self.recognizer.dragging()
+            && !self.viewport.steering()
+            && self.held.is_empty()
+            && self.going.is_none()
+            && self.scrubs.is_none()
+            && !self.session.playing
+            && !self.scene.compiling()
+            && self.scene.overriding()
+            && !self.errands()
+            && !self.readying.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    /// Lends the scene to a thread of its own for the rest of a drag. The
+    /// drag goes on here with the stand-in, which keeps the values it is
+    /// given last; the thread takes the newest of them, evaluates and shows
+    /// the pose, and takes the newest again, so the picture is one
+    /// evaluation behind the hand at most and nothing queues up. This
+    /// thread evaluates nothing. It is the scene's own evaluator, so the
+    /// pose is the one it would have made here.
+    ///
+    /// The scene comes back when it is wanted: for the release, which
+    /// commits on it as ever, for any other input, and for a frame that
+    /// asked the stand-in what it had no answer to. Values left since its
+    /// last evaluation are put up on it then ([`App::catch_up`]).
+    fn launch_pose(&mut self, memo: Option<Memo>) -> Result<()> {
+        let Some(memo) = memo else {
+            return Ok(());
+        };
+        self.send("ovrig-pose", Some(memo), |scene, home| {
+            // From here to the end of the loan only this thread evaluates.
+            scene.lend(true);
+            let (mut slow, mut poses) = (0u32, 0u32);
+            loop {
+                if home.calls() {
+                    // Called home: values still waiting are put up there
+                    // ([`App::catch_up`]), which is sooner than a pose of
+                    // them made here first.
+                    break;
+                }
+                let next = home.left.lock().ok().and_then(|mut left| {
+                    // Not before they are numbered ([`App::number_left`]).
+                    let number = left.number.take()?;
+                    let given = left.given.take();
+                    left.posing_since = Some(std::time::Instant::now());
+                    Some((left.overrides.take(), left.curves.take(), given, number))
+                });
+                let Some((values, curves, given, number)) = next else {
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                    continue;
+                };
+                let began = std::time::Instant::now();
+                if let Some((values, key_time)) = values {
+                    let _ = scene.set_overrides_keyed(&values, key_time);
+                }
+                if let Some(curves) = curves {
+                    let _ = scene.preview_curves(&curves);
+                }
+                if let Some(pose) = scene.take_pose() {
+                    home.show_of(pose, given, Some(number));
+                    poses += 1;
+                }
+                // A pose this late is not one frame behind the hand.
+                let took = began.elapsed().as_secs_f64() * 1e3;
+                if took > POSE_LATE_MS {
+                    slow += 1;
+                    if slow == 1 || pose_log() {
+                        eprintln!("ovrig: a pose of a drag took {took:.1} ms to evaluate");
+                    }
+                }
+            }
+            // Nobody else has the scene, so nobody else can have: said, and
+            // in a debug build not let pass, if the scene counts otherwise.
+            let breaches = scene.lend(false);
+            if pose_log() {
+                eprintln!("ovrig: the scene was lent for {poses} poses");
+            }
+            if breaches > 0 {
+                eprintln!("ovrig: the scene was evaluated from elsewhere while lent ({breaches})");
+            }
+            debug_assert_eq!(breaches, 0);
+            Errand::default()
+        })?;
+        if let Some(flying) = &mut self.flight {
+            flying.poses = true;
+        }
+        self.session.lent = true;
+        self.commits.lent += 1;
+        Ok(())
+    }
+
+    /// The frame is on screen: a pose of a drag in it is as late as this.
+    ///
+    /// A script moves the hand once a frame, at its start, which is the
+    /// kindest a hand can be: a mouse or a pen reports at any time, many
+    /// times a frame, and a report waits for the frame that takes it. With
+    /// `OVRIG_DEVICE_HZ` the reports such a device would have sent since
+    /// the pose before are counted too, each from its own time: the same
+    /// times whoever evaluates, so two runs can be held against each other.
+    pub fn presented(&mut self) {
+        let Some(given) = self.fresh.take() else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        let late = |at: std::time::Instant| now.duration_since(at).as_secs_f64() * 1e3;
+        self.fresh_poses += 1;
+        let before = self.fresh_before.replace(given);
+        let Some((period, before)) = device_period().zip(before) else {
+            self.freshness.push(late(given));
+            return;
+        };
+        // The newest report is half a period old on average; none is of
+        // before the pose before, or of longer ago than a drag pauses.
+        let mut back = period / 2;
+        let most = std::time::Duration::from_millis(100);
+        while let Some(at) = given
+            .checked_sub(back)
+            .filter(|at| *at > before && back < most)
+        {
+            self.freshness.push(late(at));
+            back += period;
+        }
+    }
+
+    /// How long after the hand gave its values each pose of a drag was on
+    /// screen, in milliseconds, how many times the hand moved and how many
+    /// poses were shown, since this was last asked.
+    pub fn take_freshness(&mut self) -> (Vec<f64>, u32, u32) {
+        (
+            std::mem::take(&mut self.freshness),
+            std::mem::take(&mut self.moves),
+            std::mem::take(&mut self.fresh_poses),
+        )
+    }
+
+    /// Numbers the values a tool has just left with the stand-in, so the
+    /// thread that has the scene takes them: the pose it makes of them says
+    /// that number, and when the hand gave them.
+    fn number_left(&mut self) {
+        let (number, moved_at) = (self.session.previews, self.moved_at.take());
+        if let Some(mut left) = self.flight.as_ref().and_then(|f| f.left.lock().ok()) {
+            if (left.overrides.is_some() || left.curves.is_some()) && left.number.is_none() {
+                left.number = Some(number);
+                left.given = moved_at.or(left.given);
+            }
+        }
+    }
+
+    /// Has a scene that is lent for a drag come back. Whatever needs the
+    /// scene itself and is not input, which calls it back as it is held,
+    /// asks so: a script's step, which reads it. The rest of that drag
+    /// keeps the scene here, or the step would wait for ever on a scene
+    /// that is lent again as soon as it is back.
+    pub fn call_back(&mut self) {
+        if self.flight.as_ref().is_some_and(|f| f.poses) {
+            self.loan_spent = true;
+            self.hurry();
+        }
+    }
+
+    /// A gesture while the scene is lent for a drag: the drag's own moves
+    /// go to the tools, which give the stand-in their values. Returns
+    /// whether it was one; anything else waits for the scene, which is
+    /// called back for it.
+    fn drag_on_loan(&mut self, gesture: &Gesture) -> Result<bool> {
+        let lent = self.flight.as_ref().is_some_and(|f| f.poses && f.recalls);
+        if !lent || !matches!(gesture, Gesture::Drag { .. }) || !self.held.is_empty() {
+            return Ok(false);
+        }
+        let nothing = |_: &Session| ovrig_overlay::MenuContent::default();
+        let events = self.viewport.handle(gesture, &self.session, &nothing)?;
+        let given = self.host.dispatch(
+            events,
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+        );
+        self.number_left();
+        if given.is_err() {
+            // The tool wanted the scene itself.
+            self.hurry();
+        }
+        Ok(true)
     }
 
     /// Hands the scene and the waiting commits to a thread of their own, or
@@ -1666,6 +1946,7 @@ impl App {
             .join()
             .map_err(|_| Error::new(Status::Error, "the commit thread died with the scene"))?;
         self.session.landing = false;
+        self.session.lent = false;
         self.session.underway.clear();
         if let Some((arrival, why)) = flight.errand.opened {
             self.show(flight.scene, arrival)?;
@@ -1715,10 +1996,23 @@ impl App {
                 self.turn_down(&Step::Edit, &label, &back.why);
             }
         }
-        self.commits.longest = self
-            .commits
-            .longest
-            .max(flying.since.elapsed().as_secs_f64());
+        if flying.poses {
+            // As long as the drag was, and no commit.
+            let missed = flying
+                .left
+                .lock()
+                .map_or(true, |left| !left.missed.is_empty());
+            self.loan_spent |= missed || !flying.recalls;
+            if let Some(called) = flying.called.get().filter(|_| pose_log()) {
+                let back = called.elapsed().as_secs_f64() * 1e3;
+                eprintln!("ovrig: the lent scene was back {back:.2} ms after it was called");
+            }
+        } else {
+            self.commits.longest = self
+                .commits
+                .longest
+                .max(flying.since.elapsed().as_secs_f64());
+        }
         for Landed {
             step,
             label,
@@ -1762,12 +2056,45 @@ impl App {
         self.commits.refused += 1;
     }
 
+    /// Waits a moment for a pose of the drag that is about to land, so it
+    /// is in this frame and not the next: only when the thread that has
+    /// the scene has been at it nearly as long as the pose before took, and
+    /// no longer than [`POSE_WAIT`].
+    fn await_pose(&self) {
+        let Some(left) = self.flight.as_ref().filter(|f| f.poses).map(|f| &f.left) else {
+            return;
+        };
+        let (began, wait) = (std::time::Instant::now(), pose_wait());
+        while began.elapsed() < wait {
+            let about_to = left.lock().is_ok_and(|left| {
+                let due = (left.posing_since.zip(left.posed_in))
+                    .is_some_and(|(since, usual)| since.elapsed() + wait >= usual);
+                left.pose.is_none() && due
+            });
+            if !about_to {
+                return;
+            }
+            // Not a yield: on a busy machine that gives the frame away.
+            for _ in 0..64 {
+                std::hint::spin_loop();
+            }
+        }
+    }
+
     /// Shows the pose the scene has made of its commits while it is away
     /// with them.
     fn show_early(&mut self) -> Result<()> {
         let left = self.flight.as_ref().map(|f| f.left.clone());
-        let pose = left.and_then(|left| left.lock().ok()?.pose.take());
-        pose.map_or(Ok(()), |pose| self.viewport.posed(pose, &self.session))
+        let pose = left.and_then(|left| {
+            let mut left = left.lock().ok()?;
+            let pose = left.pose.take()?;
+            Some((pose, left.pose_given.take(), left.pose_number.take()))
+        });
+        let Some((pose, given, number)) = pose else {
+            return Ok(());
+        };
+        self.fresh = given.or(self.fresh);
+        self.viewport.posed(pose, number, &self.session)
     }
 
     /// Does on the scene what was asked of its stand-in, and has what was
@@ -1777,7 +2104,9 @@ impl App {
             return;
         };
         if let Some(pose) = left.pose.take() {
-            let shown = self.viewport.posed(pose, &self.session);
+            let shown = self
+                .viewport
+                .posed(pose, left.pose_number.take(), &self.session);
             self.declined(shown);
         }
         if let Some((values, key_time)) = left.overrides.take() {
@@ -1946,6 +2275,10 @@ impl App {
             self.launch(None)?;
             if !self.busy() {
                 return Ok(());
+            }
+            if self.flight.as_ref().is_some_and(|f| f.poses) {
+                // Lent for a drag: it comes back when it is called.
+                self.hurry();
             }
             while !self.flight.as_ref().is_some_and(|f| f.handle.is_finished()) {
                 std::thread::yield_now();
@@ -2688,6 +3021,18 @@ impl App {
     /// camera and the panels' grips still go by it; what a tool is to have
     /// of it waits.
     pub fn pointer(&mut self, sample: &PointerSample) -> Result<()> {
+        if sample.phase == PointerPhase::Move && self.recognizer.pressed() {
+            let now = std::time::Instant::now();
+            // A hand that rested sent nothing meanwhile.
+            let rested = std::time::Duration::from_millis(50);
+            if (self.moved_last.replace(now)).is_some_and(|last| now - last > rested) {
+                self.fresh_before = None;
+            }
+            self.moved_at = Some(now);
+            self.moves += 1;
+        } else if sample.phase == PointerPhase::Down {
+            self.fresh_before = None;
+        }
         let asks = self.asks_to_close();
         if self.leaving() && !asks {
             self.held.push(Held::Pointer(*sample));
@@ -2923,11 +3268,23 @@ impl App {
     fn hurry(&self) {
         if let Some(flying) = &self.flight {
             flying.wanted.store(true, Ordering::Relaxed);
+            if flying.called.get().is_none() {
+                flying.called.set(Some(std::time::Instant::now()));
+            }
         }
     }
 
     /// Holds input that needs the scene until it is back.
     fn wait_with(&mut self, input: Held) {
+        if std::env::var_os("OVRIG_RECALL_LOG").is_some() {
+            match &input {
+                Held::Gesture(gesture) => eprintln!("ovrig: waits for the scene: {gesture:?}"),
+                Held::Pointer(sample) => {
+                    eprintln!("ovrig: waits for the scene: {:?}", sample.phase)
+                }
+                _ => eprintln!("ovrig: waits for the scene: a key or a command"),
+            }
+        }
         self.hurry();
         if !self.queued() {
             self.behind = self.host.modal(&self.session);
@@ -3017,6 +3374,9 @@ impl App {
     /// does and one a tool takes without the scene goes to it, unless
     /// something before it still waits, and any other waits.
     fn route_away(&mut self, gesture: Gesture) -> Result<()> {
+        if self.drag_on_loan(&gesture)? {
+            return Ok(());
+        }
         let first = !self
             .held
             .iter()
@@ -3532,6 +3892,13 @@ impl App {
             self.session.leave_run();
         }
         let leaves = self.errands() && !self.in_hand() && !let_go;
+        self.loan_spent &= self.recognizer.dragging();
+        let lends = !leaves && self.lends();
+        // This frame draws the pose of what the hand last gave.
+        let moved_at = self.moved_at.take();
+        if self.recognizer.dragging() && self.scene.overriding() {
+            self.fresh = self.fresh.or(moved_at);
+        }
         // The pose first, so the wires and handles are drawn where it has them.
         self.viewport
             .follow(self.scene.as_mut(), &mut self.session)?;
@@ -3539,7 +3906,7 @@ impl App {
         // The docked panels say where they are, and their grips, as they
         // draw.
         self.session.undocked.docked.clear();
-        let memo = if leaves {
+        let memo = if leaves || lends {
             let mut asked = Recording::new(self.scene.as_mut());
             self.host
                 .draw(&mut self.session, &mut asked, &mut self.viewport)?;
@@ -3554,7 +3921,8 @@ impl App {
             .viewport
             .frame(self.scene.as_mut(), &mut self.session)?;
         // A pick changes what the tools ask: they are drawn with it first.
-        let leaves = leaves && events.is_empty();
+        let events_none = events.is_empty();
+        let leaves = leaves && events_none;
         self.host.dispatch(
             events,
             &mut self.session,
@@ -3577,6 +3945,9 @@ impl App {
             &self.key_lane.timed,
             &mut self.timeline,
         );
+        if lends && events_none {
+            return self.launch_pose(memo);
+        }
         if !leaves {
             self.look_ahead(now);
             return Ok(());
@@ -3612,6 +3983,7 @@ impl App {
     /// the scene last said.
     fn still(&mut self, now: f64) -> Result<()> {
         self.commits.held_frames += 1;
+        self.await_pose();
         self.show_early()?;
         let gestures = self.held_still(now);
         self.route(gestures)?;
@@ -3624,6 +3996,8 @@ impl App {
         let drawn = self
             .host
             .draw(&mut self.session, self.scene.as_mut(), &mut self.viewport);
+        // Values a tool put up as it drew are a drag's too.
+        self.number_left();
         if let Err(error) = drawn {
             // It wanted what the scene had not said. The last frame stands
             // until the scene can say it.
@@ -3631,10 +4005,17 @@ impl App {
             if let Some(flying) = &mut self.flight {
                 flying.recalls = false;
             }
+            self.hurry();
             return self.viewport.hold();
         }
         self.draw_over(now);
         self.commits.live_frames += 1;
+        // A frame of a loan that asked what the stand-in could not say has
+        // the scene back for the next.
+        let missed = |f: &Flying| f.poses && f.left.lock().map_or(true, |l| !l.missed.is_empty());
+        if self.flight.as_ref().is_some_and(missed) {
+            self.hurry();
+        }
         self.viewport.still(&mut self.session)
     }
 
@@ -4317,7 +4698,8 @@ mod tests {
         // Nothing leaves from under it, even what is asked meanwhile.
         leave(&mut app, tx, 9.0);
         app.frame(0.7, 1.0 / 60.0).unwrap();
-        assert!(!app.busy() && app.settled());
+        // Lent for the drag, it is away for that and nothing else.
+        assert!(app.session.lent || !app.busy() && app.settled());
         mouse(&mut app, PointerPhase::Up, (at.x + 60.0, at.y), false);
         app.frame(0.8, 1.0 / 60.0).unwrap();
         assert!(app.busy());
@@ -4657,6 +5039,86 @@ mod tests {
             app.wait_for_commits().unwrap();
             assert_eq!(app.session.history.undo_depth(), 1, "{device:?}");
         }
+    }
+
+    #[test]
+    fn a_drag_with_the_scene_lent_ends_as_one_without_and_evaluates_away() {
+        use ovrig_core::SelectMode;
+        use ovrig_types::math;
+        // The place the hand ends at, the steps to undo and the loans made.
+        let run = |pose_worker: bool| {
+            let options = Options {
+                backend: Backend::Null,
+                size: (1280, 720),
+                workspace: "animate".into(),
+                pose_worker,
+                ..Options::default()
+            };
+            let mut app = App::new(&options).unwrap();
+            let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+            app.session.selection.apply(SelectMode::Replace, &[hand]);
+            app.key(&KeyChord::plain("f")).unwrap();
+            app.frame(0.0, 0.0).unwrap();
+            let before = math::translation(&app.scene.control_frame(hand).unwrap().world);
+            let centre = app.viewport.view().project(before).unwrap();
+            let put = |app: &mut App, phase, dx: f32| {
+                let clock = app.clock + 0.016;
+                let mut sample = PointerSample::new(
+                    PointerDevice::Mouse,
+                    phase,
+                    1,
+                    clock,
+                    centre.x + dx,
+                    centre.y,
+                );
+                sample.pressure = if phase == PointerPhase::Up { 0.0 } else { 0.6 };
+                app.pointer(&sample).unwrap();
+                app.frame(clock, 0.016).unwrap();
+            };
+            put(&mut app, PointerPhase::Down, 0.0);
+            put(&mut app, PointerPhase::Move, 10.0);
+            let lent = app.flight.as_ref().is_some_and(|f| f.poses);
+            assert_eq!(lent, pose_worker, "lent once values are up");
+            let here = app.authored_here();
+            for step in 2..=8 {
+                put(&mut app, PointerPhase::Move, 10.0 * step as f32);
+            }
+            if pose_worker {
+                // The hand went on with the stand-in, and the poses of its
+                // values came from the thread that has the scene.
+                assert!(app.busy(), "still lent ({:?})", app.commit_log());
+                let shown = |app: &App| app.viewport.view().world.get(&hand).copied();
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                let mut at = shown(&app);
+                // MSRV 1.75: no Option::is_none_or.
+                while !at.is_some_and(|m| (m[12] - before[0]).abs() >= 1e-6) {
+                    assert!(std::time::Instant::now() < until, "no pose from the loan");
+                    std::thread::yield_now();
+                    app.frame(app.clock + 0.016, 0.016).unwrap();
+                    at = shown(&app);
+                }
+                assert_eq!(app.authored_here(), here, "nothing written meanwhile");
+            }
+            put(&mut app, PointerPhase::Up, 80.0);
+            app.wait_for_commits().unwrap();
+            app.frame(app.clock + 1.0, 0.016).unwrap();
+            app.wait_for_commits().unwrap();
+            assert!(!app.scene.overriding());
+            let after = math::translation(&app.scene.control_frame(hand).unwrap().world);
+            let log = app.commit_log();
+            (
+                after,
+                app.session.history.undo_depth(),
+                log.landed,
+                log.lent,
+            )
+        };
+        let (here, steps, landed, lent) = run(false);
+        assert_eq!((steps, landed, lent), (1, 1, 0));
+        let (away, steps, landed, lent) = run(true);
+        assert_eq!((steps, landed), (1, 1), "one step, as without");
+        assert!(lent >= 1);
+        assert_eq!(away, here, "the same pose, bit for bit");
     }
 
     #[test]
@@ -5420,7 +5882,14 @@ mod tests {
             while !said(&app).contains("stroke=yes") {
                 let said = said(&app);
                 assert!(!app.viewport.menu_open(), "{rest} {after}: a menu, {said}");
-                assert!(began.elapsed().as_secs() < 5, "{rest} {after}: {said}");
+                assert!(
+                    began.elapsed().as_secs() < 5,
+                    "{rest} {after}: {said}; held {}, busy {}, dragging {}, away {}",
+                    app.held.len(),
+                    app.busy(),
+                    app.recognizer.dragging(),
+                    app.flight.is_some(),
+                );
                 frames(&mut app, 1);
             }
         }

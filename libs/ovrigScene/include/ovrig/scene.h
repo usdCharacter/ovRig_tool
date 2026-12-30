@@ -682,6 +682,15 @@ OVRIG_API ovrig_status_t ovrig_scene_layout_stamp(ovrig_scene_t *scene,
  * built) leaves it as it was; tests and timings ask. */
 OVRIG_API ovrig_status_t ovrig_scene_evaluations(ovrig_scene_t *scene,
                                                  uint64_t *out_count);
+/* Lends the rigs' evaluator to the calling thread (`lent` true), or takes
+ * it back for whoever calls next (`lent` false). A scene is used by one
+ * thread at a time, which its owner sees to; while it is lent, an
+ * evaluation asked for by any other thread shows that the owner did not.
+ * Such an evaluation is still made, counted, and said on stderr the first
+ * time. `out_breaches`, if not null, receives how many there have been
+ * since the scene opened: a test or the owner checks that it is zero. */
+OVRIG_API ovrig_status_t ovrig_scene_lend(ovrig_scene_t *scene, bool lent,
+                                          uint64_t *out_breaches);
 
 /* Every visible control's wire lines, in stage order. *out_count as for
  * ovrig_scene_controls. */

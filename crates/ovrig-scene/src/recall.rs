@@ -279,6 +279,23 @@ pub struct Left {
     /// The other way round: the pose the scene has already made of the
     /// commits, while it reads the rest of what they changed.
     pub pose: Option<PosePacket>,
+    /// When the hand gave the values in `overrides`: how late their pose is
+    /// shown is counted from it.
+    pub given: Option<std::time::Instant>,
+    /// When the hand gave the values `pose` was made of.
+    pub pose_given: Option<std::time::Instant>,
+    /// Which of a drag's values those in `overrides` and `curves` are, once
+    /// who had them given has said: a thread that poses them takes them
+    /// only then, so a pose is never said to be of other values than it is.
+    pub number: Option<u64>,
+    /// Which of them `pose` was made of.
+    pub pose_number: Option<u64>,
+    /// Since when a thread has been making a pose that is not here yet, and
+    /// how long the one before took it: a frame can tell from them that a
+    /// pose is about to land.
+    pub posing_since: Option<std::time::Instant>,
+    /// How long the last pose took to make.
+    pub posed_in: Option<std::time::Duration>,
 }
 
 /// A scene that keeps what it says, for an [`Away`] to say again.
@@ -313,6 +330,9 @@ pub struct Away {
     range: TimeRange,
     memo: Memo,
     left: Arc<Mutex<Left>>,
+    /// The previews it was last given: those are the values of their
+    /// attributes, whatever the scene said before.
+    given: Vec<(PathId, Vec<f64>)>,
 }
 
 impl Away {
@@ -327,6 +347,7 @@ impl Away {
             range,
             memo,
             left: Arc::default(),
+            given: Vec::new(),
         }
     }
 
@@ -400,7 +421,6 @@ questions! {
         fn curve_keys(self, attribute: PathId) -> Vec<Key>;
         fn curve_values(self, attribute: PathId, start: f64, end: f64, count: u32) -> Vec<f64>;
         fn curve_preview(self, attribute: PathId, edit: &CurveEdit, start: f64, end: f64, count: u32) -> Option<(Vec<Key>, Vec<f64>)>;
-        fn attribute_value(self, attribute: PathId) -> Option<Vec<f64>>;
         fn live_supported(self) -> bool;
         fn live_joined(self) -> bool;
         fn live_carries_curves(self) -> bool;
@@ -482,6 +502,12 @@ questions! {
         fn placed_prims(self, prim: PathId) -> Vec<PathId>;
     }
     recording {
+    fn attribute_value(&self, attribute: PathId) -> Option<Vec<f64>> {
+        let said = self.scene.attribute_value(attribute);
+        self.memo.keep("attribute_value", asked(&[&attribute]), &said);
+        said
+    }
+
     fn touch_occluded(&mut self, eye: math::Vec3, points: &[math::Vec3]) -> Vec<bool> {
         let hidden = self.scene.touch_occluded(eye, points);
         *self.memo.hidden.borrow_mut() = (asked(&[&points]), hidden.clone());
@@ -626,6 +652,9 @@ questions! {
         self.memo.spoil();
         self.scene.set_edit_target(layer)
     }
+    fn lend(&mut self, lent: bool) -> u64 {
+        self.scene.lend(lent)
+    }
     fn apply(&mut self, transaction: &Transaction) -> Result<()> {
         self.memo.spoil();
         self.scene.apply(transaction)
@@ -701,6 +730,16 @@ questions! {
         self.range
     }
 
+    fn attribute_value(&self, attribute: PathId) -> Option<Vec<f64>> {
+        // A preview it holds is the value: a panel that shows what a drag
+        // is giving goes on with the hand while the scene is away.
+        let given = self.given.iter().find(|(id, _)| *id == attribute);
+        match given {
+            Some((_, value)) => Some(value.clone()),
+            None => self.say("attribute_value", asked(&[&attribute])),
+        }
+    }
+
     fn touch_occluded(&mut self, _eye: math::Vec3, points: &[math::Vec3]) -> Vec<bool> {
         let hidden = self.memo.hidden.borrow();
         if hidden.0 == asked(&[&points]) {
@@ -731,12 +770,19 @@ questions! {
     }
 
     fn set_overrides_keyed(&mut self, values: &[(PathId, Vec<f64>)], key_time: f64) -> Result<()> {
-        self.note(|left| left.overrides = Some((values.to_vec(), key_time)));
+        self.given = values.to_vec();
+        self.note(|left| {
+            left.overrides = Some((values.to_vec(), key_time));
+            left.number = None;
+        });
         Ok(())
     }
 
     fn preview_curves(&mut self, edits: &[(PathId, CurveEdit)]) -> Result<()> {
-        self.note(|left| left.curves = Some(edits.to_vec()));
+        self.note(|left| {
+            left.curves = Some(edits.to_vec());
+            left.number = None;
+        });
         Ok(())
     }
 
@@ -835,6 +881,8 @@ mod tests {
         away.set_overrides(&[(tx, vec![2.0])]).unwrap();
         let kept = left.lock().unwrap().overrides.take().unwrap();
         assert_eq!(kept.0, [(tx, vec![2.0])], "the last asked for");
+        assert_eq!(away.attribute_value(tx), Some(vec![2.0]), "which it says");
+        assert!(left.lock().unwrap().missed.is_empty());
         let nothing = Transaction {
             label: "Nothing".into(),
             commands: Vec::new(),

@@ -403,7 +403,9 @@ impl Tool for TouchPose {
         // Nobody taps during it, and where the meshes were will do.
         let pose = crate::control_wires::pose_stamp(ctx.view);
         let moved = std::mem::replace(&mut self.pose, pose) != pose;
-        let held = ctx.scene.overriding() && !ctx.session.unsettled();
+        // Lent for that drag, the scene is away with nothing landing: the
+        // pose is as much in hand as with the scene here.
+        let held = ctx.scene.overriding() && (ctx.session.lent || !ctx.session.unsettled());
         self.dragged = held && (self.dragged || moved);
         let dragged = self.dragged;
         if !dragged {

@@ -183,6 +183,15 @@ pub trait Scene {
     fn ghost_layer(&mut self, _tints: &[Rgba]) -> Option<(String, Vec<PathId>)> {
         None
     }
+    /// Lends the rigs' evaluator to the calling thread (`lent`), or takes
+    /// it back (`ovrig_scene_lend`). A scene is with one thread at a time;
+    /// while it is lent, an evaluation another thread asks for is counted.
+    /// Returns how many there have been, which is to be none.
+    fn lend(&mut self, lent: bool) -> u64 {
+        let _ = lent;
+        0
+    }
+
     /// Whether [`Scene::set_overrides`] values are in force, so the pose is
     /// a preview of an edit and not what the stage holds.
     fn overriding(&self) -> bool {

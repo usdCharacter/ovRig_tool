@@ -237,9 +237,9 @@ enum Motion {
     Trackball { last: Vec2, rotation: Matrix4 },
 }
 
-/// How many of the hand's places a drag keeps to know the pose on show by:
-/// more than the requests a pose can be behind.
-const RECENT: usize = 16;
+/// How many of the hand's places a drag keeps to hold the pose on show
+/// against: more than the requests a pose can be behind.
+const RECENT: usize = 64;
 
 /// How far the pose on show may be from where the hand's values put a
 /// control and still be that: per unit of the control's distance from the
@@ -259,12 +259,13 @@ struct Drag {
     // so that those values say where every one of them is.
     shown: Vec<Avars>,
     whole: bool,
-    // Where the hand's values have put a lone control of late, the press
-    // first: the pose on show is the answer to one of them. When it is to
-    // none, the rig has put the control elsewhere than its channels say (it
+    // Where the hand's values have put a lone control of late, each under
+    // its number (`Session::previews`), the press first: the pose on show
+    // says which of them it is of. When it has the control elsewhere than
+    // that one, the rig has put it elsewhere than its channels say (it
     // limits or drives it), and the handles go by the pose on show for the
     // rest of the drag.
-    recent: Vec<Matrix4>,
+    recent: Vec<(u64, Matrix4)>,
     follows: bool,
     pen: bool,
     readout: String,
@@ -819,11 +820,12 @@ impl Gizmo {
     }
 
     /// Holds the place the pose on show has for a lone control in hand
-    /// against the places the hand's values gave it of late. It asks the
-    /// scene nothing. The pose may be a request or two behind the hand, so
-    /// it is right when it is any of them; when it is none, the handles
-    /// follow the pose on show from here to the end of the drag: a frame
-    /// late, but where the rig has the control.
+    /// against the place the hand's values gave it. It asks the scene
+    /// nothing. The pose may be a request or more behind the hand, and
+    /// says which of the hand's values it is of: when it has the control
+    /// elsewhere than those put it, the handles follow the pose on show
+    /// from here to the end of the drag: a frame late, but where the rig
+    /// has the control.
     fn watch(&mut self, view: &ViewState) {
         let Some(drag) = self.drag.as_mut() else {
             return;
@@ -839,7 +841,11 @@ impl Gizmo {
             let off = hand.iter().zip(shown).map(|(a, b)| (a - b).abs());
             off.fold(0.0, f64::max) <= PLACE_TOLERANCE * reach
         };
-        if !drag.follows && !drag.shown.is_empty() && !drag.recent.iter().any(near) {
+        let given = drag
+            .recent
+            .iter()
+            .find(|(number, _)| *number == view.pose_of);
+        if given.is_some_and(|(_, hand)| !near(hand)) {
             drag.follows = true;
         }
     }
@@ -1006,7 +1012,9 @@ impl Gizmo {
             motion,
             gizmo: g,
             whole: targets.len() == framed,
-            recent: targets.iter().map(|t| t.frame.world).take(1).collect(),
+            recent: (targets.iter().take(1))
+                .map(|t| (ctx.session.previews, t.frame.world))
+                .collect(),
             follows: false,
             targets,
             shown: Vec::new(),
@@ -1196,10 +1204,12 @@ impl Gizmo {
         drag.shown.clone_from(&solved);
         if let ([target], [avars]) = (&drag.targets[..], &solved[..]) {
             if drag.recent.len() == RECENT {
-                drag.recent.remove(0);
+                // The press stays: a pose from before the first move is of it.
+                drag.recent.remove(1);
             }
             let world = math::mul(&avars.matrix(), &target.frame.channel_space);
-            drag.recent.push(world);
+            ctx.session.previews += 1;
+            drag.recent.push((ctx.session.previews, world));
         }
         let values: Vec<(PathId, Vec<f64>)> = drag
             .targets
@@ -1825,6 +1835,7 @@ mod tests {
         };
         gizmo.on_gesture(&mut ctx(&mut r), &further).unwrap();
         r.view.world.insert(r.hand, first);
+        r.view.pose_of = r.session.previews - 1;
         let led = pivot(&mut gizmo, &mut r);
         assert!(
             (led[0] - g.pivot[0] - g.length).abs() < 1e-3,
@@ -1834,6 +1845,7 @@ mod tests {
         let mut limited = at_press;
         limited[12] += g.length * 0.7;
         r.view.world.insert(r.hand, limited);
+        r.view.pose_of = r.session.previews;
         let held = pivot(&mut gizmo, &mut r);
         assert!((held[0] - limited[12]).abs() < 1e-9, "where the rig has it");
         // And stays with the pose on show though the two agree again.

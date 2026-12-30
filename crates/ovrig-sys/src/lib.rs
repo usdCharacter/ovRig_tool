@@ -2612,6 +2612,11 @@ extern "C" {
         capacity: u32,
         out_count: *mut u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_lend(
+        scene: *mut ovrig_scene_t,
+        lent: bool,
+        out_breaches: *mut u64,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_set_overrides(
         scene: *mut ovrig_scene_t,
         overrides: *const ovrig_value_override_t,

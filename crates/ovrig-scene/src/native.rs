@@ -2593,6 +2593,13 @@ impl Scene for NativeScene {
         self.overriding || self.previewing
     }
 
+    fn lend(&mut self, lent: bool) -> u64 {
+        let mut breaches = 0;
+        // SAFETY: breaches outlives the call.
+        unsafe { sys::ovrig_scene_lend(self.raw, lent, &mut breaches) };
+        breaches
+    }
+
     fn rigs(&self) -> Vec<PathId> {
         let mut n = 0;
         // SAFETY: n outlives the call.

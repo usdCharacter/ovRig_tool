@@ -1114,6 +1114,10 @@ pub struct Session {
     /// hover: a press there takes it before whatever is under the wire, so
     /// that is what lights up there, and not the skin beneath.
     pub over_wire: Option<PathId>,
+    /// How many times a tool has put up the values of a drag that counts
+    /// them. The pose on show says which of them it is of (the view's
+    /// `pose_of`), so the tool can hold it against what it gave then.
+    pub previews: u64,
     /// Poses at other frames, for the ghosts and the trails.
     pub poses: PoseCache,
     /// Commits waiting for the scene to take them.
@@ -1129,6 +1133,9 @@ pub struct Session {
     /// Whether the scene is away taking what was on the outbox; the app
     /// says ([`Session::unsettled`]).
     pub landing: bool,
+    /// The scene is away, but with nothing to land: it is lent to a thread
+    /// that makes the poses of the drag in hand, whose values are still up.
+    pub lent: bool,
     /// The steps that are away with the scene, each with its label, for
     /// [`Session::turning`].
     pub underway: Vec<(Step, String)>,
@@ -1239,12 +1246,14 @@ impl Session {
             over_handle: false,
             through_handle: false,
             over_wire: None,
+            previews: 0,
             poses: PoseCache::default(),
             outbox: Vec::new(),
             run: None,
             kept: Vec::new(),
             switches: Vec::new(),
             landing: false,
+            lent: false,
             underway: Vec::new(),
             asked: Asked::default(),
             stage: StageDesk::default(),

@@ -316,6 +316,33 @@ pub fn scroll_lines(delta: MouseScrollDelta) -> f32 {
     }
 }
 
+/// Waits for a display's next beat, as the present of a window on a display
+/// does: for timing a run on a desktop that has none, where a present comes
+/// back at once. `OVRIG_PACE_HZ` says how many beats a second; without it
+/// nothing waits.
+fn wait_for_beat() {
+    static BEAT: std::sync::OnceLock<Option<(Instant, f64)>> = std::sync::OnceLock::new();
+    let beat = BEAT.get_or_init(|| {
+        let hz = std::env::var("OVRIG_PACE_HZ").ok()?.parse::<f64>().ok()?;
+        (hz > 0.0).then(|| (Instant::now(), 1.0 / hz))
+    });
+    let Some((since, beat)) = *beat else {
+        return;
+    };
+    let next = (since.elapsed().as_secs_f64() / beat).ceil() * beat;
+    loop {
+        let left = next - since.elapsed().as_secs_f64();
+        if left <= 0.0 {
+            return;
+        }
+        // A sleep is a millisecond or two late; the last of it is spun.
+        match left > 0.003 {
+            true => std::thread::sleep(std::time::Duration::from_secs_f64(left - 0.003)),
+            false => std::hint::spin_loop(),
+        }
+    }
+}
+
 /// The raw handles of a winit window, for the renderer's presenter.
 pub fn native_window(window: &Window) -> Option<NativeWindow> {
     let handle = window.window_handle().ok()?.as_raw();
@@ -667,6 +694,8 @@ impl Shell {
         if let Err(error) = presented {
             return self.fail(event_loop, error);
         }
+        wait_for_beat();
+        self.app.presented();
         // The panels' windows open, close and draw what changed, on this
         // thread: their time is the main window's too, and counts in it.
         let panels = Instant::now();
@@ -775,6 +804,8 @@ impl Shell {
             // A step sees the scene, so it waits for a commit to bring it
             // back, unless the script plays on as a hand would.
             if !self.app.settled() && !self.live {
+                // Lent for a drag, the scene comes back when it is called.
+                self.app.call_back();
                 return Ok(None);
             }
             let Some((steps, at)) = self.script.as_mut() else {
@@ -999,6 +1030,20 @@ impl Shell {
                 self.lapped = true;
                 let lap = std::mem::take(&mut self.lap);
                 let pace = self.pace.lap();
+                let (mut late, moves, poses) = self.app.take_freshness();
+                if let (Some(label), false) = (&label, late.is_empty()) {
+                    late.sort_by(f64::total_cmp);
+                    let at = |share: f64| late[((late.len() - 1) as f64 * share).round() as usize];
+                    println!(
+                        "ovrig: lap {label}: hand to picture ms p50 / p95 / worst: {:.2} / {:.2} / {:.2} \
+                         over {} reports, {poses} poses of {moves} moves, {:.1} poses a second",
+                        at(0.5),
+                        at(0.95),
+                        at(1.0),
+                        late.len(),
+                        f64::from(poses) / lap.total.max(1e-9),
+                    );
+                }
                 if let Some(label) = label {
                     let mean = lap.total / f64::from(lap.frames.max(1)) * 1e3;
                     self.ledger.lap_ms = Some(mean);
