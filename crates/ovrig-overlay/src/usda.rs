@@ -509,6 +509,173 @@ pub fn outline<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<Block> {
     out
 }
 
+/// What a line has to do with blocks: the state it starts in, and in order
+/// what opens or closes one, a letter each.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Row {
+    state: LineState,
+    marks: Vec<u8>,
+}
+
+/// Which blocks of a text span lines, kept up to date with its edits: only
+/// the lines that changed are read again, and those below for as long as
+/// the state they start in is another.
+#[derive(Clone, Debug, Default)]
+pub struct Folds {
+    rows: Vec<Row>,
+    /// The last line of the longest block each line starts, or 0.
+    ends: Vec<usize>,
+    /// Whether the ends are those of the rows.
+    current: bool,
+    tokens: Vec<Token>,
+    read: u64,
+}
+
+impl Folds {
+    /// Has lines `at..at + old` of the text replaced by the `new` lines
+    /// that are there now. `line` gives the text's lines as they are.
+    pub fn replaced<'a>(
+        &mut self,
+        (at, old, new): (usize, usize, usize),
+        line: impl Fn(usize) -> &'a str,
+    ) {
+        let state = self.rows.get(at).map_or(LineState::Normal, |r| r.state);
+        if old != new {
+            let fresh = std::iter::repeat_with(Row::default).take(new);
+            self.rows.splice(at..at + old, fresh);
+            self.current = false;
+        }
+        if let Some(row) = self.rows.get_mut(at) {
+            row.state = state;
+        }
+        let mut index = at;
+        while index < self.rows.len() {
+            let left = self.read(index, line(index));
+            index += 1;
+            let Some(next) = self.rows.get_mut(index) else {
+                break;
+            };
+            let was = std::mem::replace(&mut next.state, left);
+            if index >= at + new && was == left {
+                break;
+            }
+        }
+    }
+
+    /// Reads a line's marks and returns the state it leaves.
+    fn read(&mut self, index: usize, text: &str) -> LineState {
+        self.read += 1;
+        let mut tokens = std::mem::take(&mut self.tokens);
+        tokens.clear();
+        let row = &mut self.rows[index];
+        let left = lex_line(text, row.state, index == 0, &mut tokens);
+        let was = std::mem::take(&mut row.marks);
+        for token in &tokens {
+            let text = &text[token.start..token.end];
+            let mark = match token.kind {
+                TokenKind::Keyword if matches!(text, "def" | "over" | "class") => b'd',
+                TokenKind::PrimName => b'n',
+                TokenKind::Punct if matches!(text, "{" | "(" | "[" | "}" | ")" | "]") => {
+                    text.as_bytes()[0]
+                }
+                _ => continue,
+            };
+            // A pair on one line spans none, and an array has thousands.
+            // Not so `{}`, which can be the body a `def` waits for.
+            let opener = match mark {
+                b')' => b'(',
+                b']' => b'[',
+                _ => 0,
+            };
+            if opener != 0 && row.marks.last() == Some(&opener) {
+                row.marks.pop();
+            } else {
+                row.marks.push(mark);
+            }
+        }
+        self.current = self.current && was == row.marks;
+        self.tokens = tokens;
+        left
+    }
+
+    /// How many lines all edits so far had it read, for a test: what an
+    /// edit costs.
+    pub fn read_so_far(&self) -> u64 {
+        self.read
+    }
+
+    /// The state a line starts in.
+    pub fn state(&self, line: usize) -> LineState {
+        self.rows.get(line).map_or(LineState::Normal, |r| r.state)
+    }
+
+    /// The last line of the longest block that starts on a line, if one
+    /// spans lines. As of the last [`Folds::update`].
+    pub fn end(&self, line: usize) -> Option<usize> {
+        self.ends.get(line).copied().filter(|end| *end > 0)
+    }
+
+    /// The lines on which a block starts that spans lines.
+    pub fn starts(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.ends.len()).filter(|line| self.ends[*line] > 0)
+    }
+
+    /// Works out the blocks again when an edit changed what opens or
+    /// closes one, as [`outline`] finds them.
+    pub fn update(&mut self) {
+        if std::mem::replace(&mut self.current, true) {
+            return;
+        }
+        self.ends.clear();
+        self.ends.resize(self.rows.len(), 0);
+        let ends = &mut self.ends;
+        let mut close = |from: usize, to: usize| {
+            if to > from {
+                ends[from] = ends[from].max(to);
+            }
+        };
+        // The bracket and the line of each block that is open.
+        let mut stack: Vec<(u8, usize)> = Vec::new();
+        // As in `outline`: the line, whether named, and how deep.
+        let mut pending: Option<(usize, bool, usize)> = None;
+        for (index, row) in self.rows.iter().enumerate() {
+            for mark in &row.marks {
+                match mark {
+                    b'd' => pending = Some((index, false, stack.len())),
+                    b'n' => {
+                        if let Some(p) = &mut pending {
+                            p.1 = true;
+                        }
+                    }
+                    b'{' | b'(' | b'[' => {
+                        let body = pending.filter(|p| *mark == b'{' && p.1 && p.2 == stack.len());
+                        if body.is_some() {
+                            pending = None;
+                        }
+                        stack.push((*mark, body.map_or(index, |p| p.0)));
+                    }
+                    _ => {
+                        let want = match mark {
+                            b'}' => b'{',
+                            b')' => b'(',
+                            _ => b'[',
+                        };
+                        if let Some(at) = stack.iter().rposition(|o| o.0 == want) {
+                            for (_, from) in stack.drain(at..) {
+                                close(from, index);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let last = self.rows.len().saturating_sub(1);
+        for (_, from) in stack {
+            close(from, last);
+        }
+    }
+}
+
 /// Where the spec of the prim at `path` starts in a layer's text: its
 /// line and byte column, both from 0.
 pub fn locate_prim<'a>(
@@ -519,15 +686,6 @@ pub fn locate_prim<'a>(
         .into_iter()
         .find(|b| b.prim.as_deref() == Some(path))
         .map(|b| (b.line, b.column))
-}
-
-/// The state a line leaves for the next, without its tokens.
-pub fn end_state(line: &str, state: LineState) -> LineState {
-    // Most lines open nothing: only a quote, a slash or an asset can.
-    if state == LineState::Normal && !line.bytes().any(|b| matches!(b, b'"' | b'\'' | b'/')) {
-        return LineState::Normal;
-    }
-    scan(line, state, false, |_| {})
 }
 
 fn scan(line: &str, entry: LineState, first: bool, mut emit: impl FnMut(Token)) -> LineState {
@@ -998,15 +1156,11 @@ def Xform "Shot" (
                 TokenKind::Number
             ]
         );
-        assert_eq!(
-            end_state("a /* open", LineState::Normal),
-            LineState::BlockComment
-        );
-        assert_eq!(
-            end_state("closed */ def", LineState::BlockComment),
-            LineState::Normal
-        );
-        assert_eq!(end_state("int x = 1", LineState::Normal), LineState::Normal);
+        let mut leaves = |line, state| lex_line(line, state, false, &mut Vec::new());
+        let (normal, comment) = (LineState::Normal, LineState::BlockComment);
+        assert_eq!(leaves("a /* open", normal), comment);
+        assert_eq!(leaves("closed */ def", comment), normal);
+        assert_eq!(leaves("int x = 1", normal), normal);
     }
 
     #[test]
@@ -1048,9 +1202,7 @@ def Xform "Shot" (
             let mut state = LineState::Normal;
             for (index, line) in text.lines().enumerate() {
                 tokens.clear();
-                let next = lex_line(line, state, index == 0, &mut tokens);
-                assert_eq!(next, end_state(line, state), "{name}:{}", index + 1);
-                state = next;
+                state = lex_line(line, state, index == 0, &mut tokens);
                 let mut at = 0;
                 for token in &tokens {
                     assert!(
