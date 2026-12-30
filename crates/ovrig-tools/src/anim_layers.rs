@@ -349,8 +349,6 @@ pub fn set_switch(
     Ok(())
 }
 
-/// Writes a layer's influence as one undo step: keyed at the current time
-/// when the influence is keyed, else its default.
 /// The middle of a layer's influence bar, in a pane whose panel lists
 /// `layers` of them: where a drag of it begins, for who is not the panel.
 pub fn influence_bar(pane: Rect, layers: usize, row: usize) -> Vec2 {
@@ -361,6 +359,8 @@ pub fn influence_bar(pane: Rect, layers: usize, row: usize) -> Vec2 {
     )
 }
 
+/// Writes a layer's influence as one undo step: keyed at the current time
+/// when the influence is keyed, else its default.
 pub fn set_influence(
     scene: &mut dyn Scene,
     session: &mut Session,

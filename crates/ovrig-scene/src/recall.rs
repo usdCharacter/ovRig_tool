@@ -441,36 +441,35 @@ impl Away {
 
     fn say<T: Answer>(&self, name: &'static str, arguments: &[&dyn Ask]) -> T {
         let asked = asked(arguments);
-        let can = Asked::of(name, arguments).is_some();
-        let renewed = can && self.left.lock().is_ok_and(|left| left.renewed);
+        let ask = Asked::of(name, arguments);
+        let renewed = ask.is_some() && self.left.lock().is_ok_and(|left| left.renewed);
+        let old = self.memo.recall::<T>(name, asked);
         if !renewed {
-            if let Some(said) = self.memo.recall(name, asked) {
+            if let Some(said) = old {
                 return said;
             }
         }
         // Not said before the scene left, or of a pose that is gone: said
-        // since, where it is, or asked there if it can be.
+        // since, where it is, or asked there if it can be. With nobody
+        // there to answer, what was said of the older pose is better than
+        // nothing: a handle a little behind, not none.
+        let old = old.filter(|_| renewed);
         let mut since = None;
         self.note(|left| {
             since = (left.answers.as_ref()).and_then(|memo| memo.recall::<T>(name, asked));
             if since.is_some() {
                 return;
             }
-            match Asked::of(name, arguments) {
-                Some(ask) => {
-                    if !left.asked.contains(&ask) {
-                        left.asked.push(ask);
-                    }
-                    if !left.answering {
-                        left.missed.insert(name);
-                    }
-                }
-                None => {
-                    left.missed.insert(name);
+            if let Some(ask) = ask.filter(|_| left.answering || old.is_none()) {
+                if !left.asked.contains(&ask) {
+                    left.asked.push(ask);
                 }
             }
+            if !(left.answering && ask.is_some()) && old.is_none() {
+                left.missed.insert(name);
+            }
         });
-        since.unwrap_or_else(T::none)
+        since.or(old).unwrap_or_else(T::none)
     }
 }
 
@@ -1021,8 +1020,18 @@ mod tests {
         assert!(away.control_frame(hand).is_ok(), "as it was told");
         left.lock().unwrap().renewed = true;
         left.lock().unwrap().answering = true;
-        assert!(away.control_frame(hand).is_err(), "that was of the old pose");
+        assert!(
+            away.control_frame(hand).is_err(),
+            "that was of the old pose"
+        );
         assert_eq!(left.lock().unwrap().asked, [Asked::ControlFrame(hand)]);
+        assert!(left.lock().unwrap().missed.is_empty());
+        // With nobody about to answer, the older one is better than none.
+        left.lock().unwrap().answering = false;
+        assert!(
+            away.control_frame(hand).is_ok(),
+            "a little behind, not gone"
+        );
         assert!(left.lock().unwrap().missed.is_empty());
     }
 

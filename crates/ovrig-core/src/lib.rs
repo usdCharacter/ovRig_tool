@@ -1175,9 +1175,11 @@ pub struct Session {
     /// The drag in hand is one its tool can carry on and end without the
     /// scene: it previews through values it holds, and commits from them
     /// asking nothing new. Only such a drag may have the scene lent
-    /// ([`Session::lent`]). The tool says so each time it puts its values
-    /// up; the app takes it back when a drag begins and when none is on.
-    pub lendable: bool,
+    /// ([`Session::lent`]), and only while it is the one drag in hand. The
+    /// tool says so, with the device that drags, each time it puts its
+    /// values up; the app takes it back whenever a drag begins or ends, so
+    /// it is never one contact's word for another's drag.
+    pub lendable: Option<ovrig_types::PointerDevice>,
     /// Poses at other frames, for the ghosts and the trails.
     pub poses: PoseCache,
     /// Commits waiting for the scene to take them.
@@ -1312,7 +1314,7 @@ impl Session {
             through_handle: false,
             over_wire: None,
             previews: 0,
-            lendable: false,
+            lendable: None,
             poses: PoseCache::default(),
             outbox: Vec::new(),
             run: None,

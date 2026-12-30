@@ -744,9 +744,9 @@ impl Tool for AvarHud {
                 }
                 return Ok(true);
             }
-            Gesture::Drag { point, .. } if self.scrub.is_some() => {
+            Gesture::Drag { point, device } if self.scrub.is_some() => {
                 // It ends from what it holds: the scene may be lent for it.
-                ctx.session.lendable = true;
+                ctx.session.lendable = Some(*device);
                 self.preview(ctx.scene, point.position)?;
                 return Ok(true);
             }

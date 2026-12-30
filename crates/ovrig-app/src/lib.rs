@@ -320,6 +320,17 @@ struct Loan {
     told: bool,
     /// What the scene refused there, to be said when it is back.
     failed: Vec<String>,
+    /// That thread panicked, and why. It caught it and gave the scene
+    /// back: nothing is lent again in this run of the app.
+    broke: Option<String>,
+    /// A test has it panic at its next pose.
+    trip: bool,
+}
+
+/// OVRIG_POSE_PANIC=N has the thread a scene is lent to panic at its Nth
+/// pose, in every loan: to see that the scene comes back and can be saved.
+fn pose_panic_at() -> Option<u32> {
+    std::env::var("OVRIG_POSE_PANIC").ok()?.parse().ok()
 }
 
 impl Home {
@@ -609,6 +620,8 @@ pub struct App {
     loan_spent: bool,
     /// The last number given to values left with a stand-in.
     numbered: u64,
+    /// How many contacts dragged when [`App::net`] last looked.
+    drags: usize,
     /// When the hand last moved, when it gave the values of the pose that
     /// is being drawn, and how long after that each pose of a drag was on
     /// screen, in milliseconds, since [`App::take_freshness`].
@@ -907,6 +920,7 @@ impl App {
             pose_worker: options.pose_worker,
             loan_spent: false,
             numbered: 0,
+            drags: 0,
             moved_at: None,
             moved_last: None,
             fresh: None,
@@ -1214,10 +1228,18 @@ impl App {
     fn unlendable(&self) -> Option<&'static str> {
         let onion = &self.session.onion;
         let whys = [
-            (!self.recognizer.dragging(), "no drag is in hand"),
-            (!self.session.lendable, "the drag is not one that is lent"),
+            (self.recognizer.drags() == 0, "no drag is in hand"),
+            (self.recognizer.drags() > 1, "more than one drag is in hand"),
+            (
+                self.session.lendable.is_none(),
+                "the drag is not one that is lent",
+            ),
             (self.viewport.steering(), "the camera is steered"),
-            (!self.held.is_empty(), "input waits for the scene"),
+            // Where a pointer rested on the way is not worth the scene.
+            (
+                self.held.iter().any(Held::first),
+                "input waits for the scene",
+            ),
             (self.session.playing, "it plays"),
             (self.asks_to_close() || self.insisted, "closing is asked"),
             (onion.enabled, "ghosts are on"),
@@ -1244,8 +1266,11 @@ impl App {
     /// is called home, whatever the reason. Returns whether it is lent
     /// with nobody having called it, which must not be once this has run.
     fn net(&mut self) -> bool {
-        if !self.recognizer.dragging() {
-            self.session.lendable = false;
+        // One drag fewer than before: what was said of the drag in hand
+        // may have been said of the one that ended.
+        let drags = self.recognizer.drags();
+        if drags < std::mem::replace(&mut self.drags, drags) || drags == 0 {
+            self.session.lendable = None;
         }
         let called = |f: &Flying| f.wanted.load(Ordering::Relaxed);
         let lent = self.flight.as_ref().is_some_and(|f| f.poses);
@@ -1273,154 +1298,177 @@ impl App {
         let Some(memo) = memo else {
             return Ok(());
         };
+        // The first values of this loan have a number of their own.
+        self.numbered = self.session.previews;
         self.send("ovrig-pose", Some(memo), |scene, home| {
-            // From here to the end of the loan only this thread evaluates.
-            scene.lend(true);
-            let (mut slow, mut poses) = (0u32, 0u32);
-            // Which values the scene now stands at, and what the wires ask
-            // at every pose of a run that compares them.
-            let (mut at, mut standing): (Option<u64>, Option<CoverAsk>) = (None, None);
-            let mut covered: Option<u64> = None;
-            let after = loop {
-                // The drag has ended and left its commits: after the pose
-                // of its last values, which are still to be seen.
-                let after = home.loan.lock().ok().and_then(|mut loan| loan.after.take());
-                if after.is_none() && home.calls() {
-                    // Called home: values still waiting are put up there
-                    // ([`App::catch_up`]), which is sooner than a pose of
-                    // them made here first.
-                    break None;
-                }
-                let next = home.left.lock().ok().and_then(|mut left| {
-                    // Not before they are numbered ([`App::number_left`]).
-                    let number = left.number.take()?;
-                    let given = left.given.take();
-                    Some((left.overrides.take(), left.curves.take(), given, number))
-                });
-                let asked = home
-                    .loan
-                    .lock()
-                    .ok()
-                    .and_then(|mut loan| loan.cover_ask.take());
-                if ovrig_core::wires_every() {
-                    standing = asked.clone().or(standing);
-                }
-                // One that stands is answered once for each pose.
-                let asked = asked.or_else(|| standing.clone().filter(|_| covered != at));
-                let Some((values, curves, given, number)) = next else {
-                    if after.is_some() {
-                        break after;
+            // A panic here must not take the scene with it: it is caught,
+            // and the scene goes back as it is, to be saved.
+            let trips = pose_panic_at();
+            let posed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // From here to the end of the loan only this thread evaluates.
+                scene.lend(true);
+                let (mut slow, mut poses) = (0u32, 0u32);
+                // Which values the scene now stands at, and what the wires ask
+                // at every pose of a run that compares them.
+                let (mut at, mut standing): (Option<u64>, Option<CoverAsk>) = (None, None);
+                let mut covered: Option<u64> = None;
+                let after = loop {
+                    // The drag has ended and left its commits: after the pose
+                    // of its last values, which are still to be seen.
+                    let after = home.loan.lock().ok().and_then(|mut loan| loan.after.take());
+                    if after.is_none() && home.calls() {
+                        // Called home: values still waiting are put up there
+                        // ([`App::catch_up`]), which is sooner than a pose of
+                        // them made here first.
+                        break None;
                     }
-                    match (asked, at) {
-                        // Held still: of the pose on show.
-                        (Some(ask), Some(number)) => {
+                    let next = home.left.lock().ok().and_then(|mut left| {
+                        // Not before they are numbered ([`App::number_left`]).
+                        let number = left.number.take()?;
+                        let given = left.given.take();
+                        Some((left.overrides.take(), left.curves.take(), given, number))
+                    });
+                    let asked = home
+                        .loan
+                        .lock()
+                        .ok()
+                        .and_then(|mut loan| loan.cover_ask.take());
+                    if ovrig_core::wires_every() {
+                        standing = asked.clone().or(standing);
+                    }
+                    // One that stands is answered once for each pose.
+                    let asked = asked.or_else(|| standing.clone().filter(|_| covered != at));
+                    let Some((values, curves, given, number)) = next else {
+                        if after.is_some() {
+                            break after;
+                        }
+                        match (asked, at) {
+                            // Held still: of the pose on show.
+                            (Some(ask), Some(number)) => {
+                                home.cover(&mut *scene, number, &ask);
+                                covered = at;
+                            }
+                            // Not before a pose was made here.
+                            (Some(ask), None) => {
+                                if let Ok(mut loan) = home.loan.lock() {
+                                    loan.cover_ask.get_or_insert(ask);
+                                }
+                                std::thread::sleep(std::time::Duration::from_micros(200));
+                            }
+                            (None, _) => std::thread::sleep(std::time::Duration::from_micros(200)),
+                        }
+                        continue;
+                    };
+                    let began = std::time::Instant::now();
+                    // A scene that refuses the values is no scene to go on
+                    // posing with: it is called home, and what it said is said.
+                    let put = (values
+                        .map(|(values, key_time)| scene.set_overrides_keyed(&values, key_time)))
+                    .unwrap_or(Ok(()))
+                    .and(curves.map_or(Ok(()), |curves| scene.preview_curves(&curves)));
+                    if let Err(error) = put.or_else(|e| match e.status {
+                        Status::Unavailable => Ok(()),
+                        _ => Err(e),
+                    }) {
+                        if let Ok(mut loan) = home.loan.lock() {
+                            loan.failed.push(error.to_string());
+                        }
+                        home.wanted.store(true, Ordering::Relaxed);
+                    }
+                    let trip = home.loan.lock().is_ok_and(|loan| loan.trip);
+                    if trip || trips.is_some_and(|n| n == poses + 1) {
+                        panic!("asked to, at pose {}", poses + 1);
+                    }
+                    if let Some(pose) = scene.take_pose() {
+                        at = Some(number);
+                        if let Some(ask) = asked {
                             home.cover(&mut *scene, number, &ask);
                             covered = at;
                         }
-                        // Not before a pose was made here.
-                        (Some(ask), None) => {
-                            if let Ok(mut loan) = home.loan.lock() {
-                                loan.cover_ask.get_or_insert(ask);
-                            }
-                            std::thread::sleep(std::time::Duration::from_micros(200));
+                        home.show_of(pose, given, Some(number));
+                        poses += 1;
+                    } else if let Some(ask) = asked {
+                        if let Ok(mut loan) = home.loan.lock() {
+                            loan.cover_ask.get_or_insert(ask);
                         }
-                        (None, _) => std::thread::sleep(std::time::Duration::from_micros(200)),
                     }
-                    continue;
+                    // A pose this late is not one frame behind the hand.
+                    let took = began.elapsed().as_secs_f64() * 1e3;
+                    if took > POSE_LATE_MS {
+                        slow += 1;
+                        if slow == 1 || pose_log() {
+                            eprintln!("ovrig: a pose of a drag took {took:.1} ms to evaluate");
+                        }
+                    }
+                    if after.is_some() {
+                        break after;
+                    }
                 };
-                let began = std::time::Instant::now();
-                // A scene that refuses the values is no scene to go on
-                // posing with: it is called home, and what it said is said.
-                let put = (values.map(|(values, key_time)| {
-                    scene.set_overrides_keyed(&values, key_time)
-                }))
-                .unwrap_or(Ok(()))
-                .and(curves.map_or(Ok(()), |curves| scene.preview_curves(&curves)));
-                if let Err(error) = put.or_else(|e| match e.status {
-                    Status::Unavailable => Ok(()),
-                    _ => Err(e),
-                }) {
-                    if let Ok(mut loan) = home.loan.lock() {
-                        loan.failed.push(error.to_string());
-                    }
-                    home.wanted.store(true, Ordering::Relaxed);
+                // Nobody else has the scene, so nobody else can have: said, and
+                // in a debug build not let pass, if the scene counts otherwise.
+                let breaches = scene.lend(false);
+                if pose_log() {
+                    eprintln!("ovrig: the scene was lent for {poses} poses");
                 }
-                if let Some(pose) = scene.take_pose() {
-                    at = Some(number);
-                    if let Some(ask) = asked {
-                        home.cover(&mut *scene, number, &ask);
-                        covered = at;
-                    }
-                    home.show_of(pose, given, Some(number));
-                    poses += 1;
-                } else if let Some(ask) = asked {
-                    if let Ok(mut loan) = home.loan.lock() {
-                        loan.cover_ask.get_or_insert(ask);
-                    }
+                if breaches > 0 {
+                    eprintln!(
+                        "ovrig: the scene was evaluated from elsewhere while lent ({breaches})"
+                    );
                 }
-                // A pose this late is not one frame behind the hand.
-                let took = began.elapsed().as_secs_f64() * 1e3;
-                if took > POSE_LATE_MS {
-                    slow += 1;
-                    if slow == 1 || pose_log() {
-                        eprintln!("ovrig: a pose of a drag took {took:.1} ms to evaluate");
+                debug_assert_eq!(breaches, 0);
+                // The drag's commits land here, as they would on a thread of
+                // their own ([`App::launch`]), with no way home in between.
+                let Some(commits) = after else {
+                    return Errand::default();
+                };
+                // What a frame asks once the drag has ended, it did not ask
+                // during it: the first such frame is waited for, not long, and
+                // told what the scene says in the last pose. It is not put on
+                // screen without ([`App::still`]).
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(50);
+                let drawn = || home.loan.lock().map_or(true, |loan| loan.drawn);
+                while !drawn() && std::time::Instant::now() < until && !home.calls() {
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                }
+                let asked =
+                    (home.left.lock()).map_or(Vec::new(), |mut l| std::mem::take(&mut l.asked));
+                if !asked.is_empty() {
+                    let memo = Memo::default();
+                    asked.iter().for_each(|ask| ask.answer(&mut *scene, &memo));
+                    if let Ok(mut left) = home.left.lock() {
+                        left.answers.get_or_insert_with(Memo::default).absorb(memo);
                     }
                 }
-                if after.is_some() {
-                    break after;
-                }
-            };
-            // Nobody else has the scene, so nobody else can have: said, and
-            // in a debug build not let pass, if the scene counts otherwise.
-            let breaches = scene.lend(false);
-            if pose_log() {
-                eprintln!("ovrig: the scene was lent for {poses} poses");
-            }
-            if breaches > 0 {
-                eprintln!("ovrig: the scene was evaluated from elsewhere while lent ({breaches})");
-            }
-            debug_assert_eq!(breaches, 0);
-            // The drag's commits land here, as they would on a thread of
-            // their own ([`App::launch`]), with no way home in between.
-            let Some(commits) = after else {
-                return Errand::default();
-            };
-            // What a frame asks once the drag has ended, it did not ask
-            // during it: the first such frame is waited for, not long, and
-            // told what the scene says in the last pose. It is not put on
-            // screen without ([`App::still`]).
-            let until = std::time::Instant::now() + std::time::Duration::from_millis(50);
-            let drawn = || home.loan.lock().map_or(true, |loan| loan.drawn);
-            while !drawn() && std::time::Instant::now() < until && !home.calls() {
-                std::thread::sleep(std::time::Duration::from_micros(200));
-            }
-            let asked = (home.left.lock()).map_or(Vec::new(), |mut l| std::mem::take(&mut l.asked));
-            if !asked.is_empty() {
-                let memo = Memo::default();
-                asked.iter().for_each(|ask| ask.answer(&mut *scene, &memo));
+                // The lock on what is left before that on the loan, as the
+                // frame that waits takes them one after the other and never
+                // both.
                 if let Ok(mut left) = home.left.lock() {
-                    left.answers.get_or_insert_with(Memo::default).absorb(memo);
+                    left.answering = false;
                 }
-            }
-            // The lock on what is left before that on the loan, as the
-            // frame that waits takes them one after the other and never
-            // both.
-            if let Ok(mut left) = home.left.lock() {
-                left.answering = false;
-            }
-            if let Ok(mut loan) = home.loan.lock() {
-                loan.told = true;
-            }
-            let landed = ovrig_scene::land(
-                scene,
-                commits,
-                &|| home.calls(),
-                Some(&|pose| home.show(pose)),
-            );
-            Errand {
-                landed,
-                ..Errand::default()
-            }
+                if let Ok(mut loan) = home.loan.lock() {
+                    loan.told = true;
+                }
+                let landed = ovrig_scene::land(
+                    scene,
+                    commits,
+                    &|| home.calls(),
+                    Some(&|pose| home.show(pose)),
+                );
+                Errand {
+                    landed,
+                    ..Errand::default()
+                }
+            }));
+            posed.unwrap_or_else(|panic| {
+                let why = (panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "no reason given".into());
+                scene.lend(false);
+                if let Ok(mut loan) = home.loan.lock() {
+                    loan.broke = Some(why);
+                }
+                Errand::default()
+            })
         })?;
         if let Some(flying) = &mut self.flight {
             flying.poses = true;
@@ -1579,9 +1627,17 @@ impl App {
     /// called back for it.
     fn drag_on_loan(&mut self, gesture: &Gesture) -> Result<bool> {
         let lent = self.flight.as_ref().is_some_and(|f| f.poses && f.recalls);
-        let ends = matches!(gesture, Gesture::DragEnd { .. });
-        let its = ends || matches!(gesture, Gesture::Drag { .. });
-        if !lent || !its || !self.held.is_empty() {
+        // Of the contact it is lent for, and of no other: that one's drag
+        // is the only one, or has just ended with none left.
+        let (ends, device, others) = match gesture {
+            Gesture::Drag { device, .. } => (false, Some(*device), 1),
+            Gesture::DragEnd { device, .. } => (true, Some(*device), 0),
+            _ => (false, None, 0),
+        };
+        let its = device.is_some()
+            && device == self.session.lendable
+            && self.recognizer.drags() == others;
+        if !lent || !its || self.held.iter().any(Held::first) {
             return Ok(false);
         }
         let nothing = |_: &Session| ovrig_overlay::MenuContent::default();
@@ -1593,9 +1649,13 @@ impl App {
             self.viewport.view(),
         );
         self.number_left();
-        if given.is_err() {
+        if let Err(error) = given {
             // The tool wanted the scene itself.
             self.call_home("a tool's drag wanted the scene itself");
+            if ends {
+                // A release that could not be done is not passed over.
+                self.note(&error.to_string());
+            }
         } else if ends {
             self.release_on_loan();
         }
@@ -2250,9 +2310,23 @@ impl App {
             commits.append(&mut self.session.outbox);
             self.session.outbox = commits;
         }
-        let failed = (flying.loan.lock()).map_or(Vec::new(), |mut l| std::mem::take(&mut l.failed));
+        let (failed, broke) = (flying.loan.lock()).map_or((Vec::new(), None), |mut loan| {
+            (std::mem::take(&mut loan.failed), loan.broke.take())
+        });
+        // Not lent again to be refused again, for the rest of this drag.
+        self.loan_spent |= !failed.is_empty();
         for text in failed {
             self.note(&text);
+        }
+        if let Some(why) = broke {
+            // The scene is back as that thread left it. Nothing is lent
+            // again: drags are posed here, as they are without lending.
+            self.pose_worker = false;
+            self.loan_spent = true;
+            self.note(&format!(
+                "Posing a drag failed ({why}). The scene is back and drags go on without \
+                 it; save your work and start ovRig again."
+            ));
         }
         if let Some((arrival, why)) = flight.errand.opened {
             self.show(flight.scene, arrival)?;
@@ -3313,6 +3387,13 @@ impl App {
             self.moves += 1;
         } else if sample.phase == PointerPhase::Down {
             self.fresh_before = None;
+            if self.flight.as_ref().is_some_and(|f| f.poses) {
+                // The drag it is lent for is down already: this is another
+                // contact, and whatever it is on has the scene at home
+                // before it is handled.
+                self.loan_spent = true;
+                self.call_home("another contact came down");
+            }
         }
         let asks = self.asks_to_close();
         if self.leaving() && !asks {
@@ -3798,7 +3879,7 @@ impl App {
         for gesture in gestures {
             if matches!(gesture, Gesture::DragBegin { .. }) {
                 // Its tool has not said yet that the scene may be lent.
-                self.session.lendable = false;
+                self.session.lendable = None;
             }
             if self.press(&gesture)? {
                 continue;
@@ -5354,11 +5435,11 @@ mod tests {
         use ovrig_core::SelectMode;
         use ovrig_types::math;
         // The place the hand ends at, the steps to undo and the loans made.
-        let run = |pose_worker: bool| {
+        let run = |workspace: &str, pose_worker: bool| {
             let options = Options {
                 backend: Backend::Null,
                 size: (1280, 720),
-                workspace: "animate".into(),
+                workspace: workspace.into(),
                 pose_worker,
                 ..Options::default()
             };
@@ -5414,26 +5495,45 @@ mod tests {
             assert!(!app.scene.overriding());
             let after = math::translation(&app.scene.control_frame(hand).unwrap().world);
             let log = app.commit_log();
+            let label = app
+                .session
+                .history
+                .done()
+                .last()
+                .map(|(_, l)| l.to_string());
             (
                 after,
-                app.session.history.undo_depth(),
+                (app.session.history.undo_depth(), label),
                 log.landed,
                 (log.lent, log.ended_lent, log.called_home),
             )
         };
-        let (here, steps, landed, lent) = run(false);
-        assert_eq!((steps, landed, lent), (1, 1, (0, 0, 0)));
-        let (away, steps, landed, (lent, ended, called)) = run(true);
-        assert_eq!(called, 0, "an ordinary drag is not called home");
-        assert_eq!((steps, landed), (1, 1), "one step, as without");
-        assert!(lent >= 1);
-        assert_eq!(ended, 1, "its commit landed where the scene was");
-        assert_eq!(away, here, "the same pose, bit for bit");
+        // Where rigs are made no tool asks for the control's name in every
+        // frame: the step is named from what the drag read as it began.
+        for workspace in ["animate", "rig.rig"] {
+            let (here, steps, landed, lent) = run(workspace, false);
+            assert_eq!((steps.0, landed, lent), (1, 1, (0, 0, 0)), "{workspace}");
+            let named = steps.1.as_deref().unwrap_or_default();
+            assert!(named.ends_with("hand_ctl"), "{workspace}: {named}");
+            let (away, named, landed, (lent, ended, called)) = run(workspace, true);
+            assert_eq!(
+                called, 0,
+                "{workspace}: an ordinary drag is not called home"
+            );
+            assert_eq!(
+                (&named, landed),
+                (&steps, 1),
+                "{workspace}: one step, as without"
+            );
+            assert!(lent >= 1, "{workspace}");
+            assert_eq!(
+                ended, 1,
+                "{workspace}: its commit landed where the scene was"
+            );
+            assert_eq!(away, here, "{workspace}: the same pose, bit for bit");
+        }
     }
 
-    /// A drag in hand whose tool has not said it can end without the scene
-    /// keeps the scene: the influence bar asks for its attribute at the
-    /// release, which a stand-in could not say, and the edit was lost.
     #[test]
     fn the_influence_bar_keeps_the_scene_and_its_edit_with_lending_on() {
         use ovrig_core::SelectMode;
@@ -5478,7 +5578,12 @@ mod tests {
             assert!(!app.scene.overriding(), "the preview is let go of");
             let log = app.commit_log();
             let depth = app.session.history.undo_depth();
-            (app.scene.anim_layers()[0].influence, depth, log.landed, log.lent)
+            (
+                app.scene.anim_layers()[0].influence,
+                depth,
+                log.landed,
+                log.lent,
+            )
         };
         let (influence, steps, landed, lent) = run(true);
         assert!((influence - 0.75).abs() < 1e-6, "on the stage: {influence}");
@@ -5568,7 +5673,11 @@ mod tests {
             (after, depth, app.scene.overriding())
         };
         for act in [Act::CloseTwice, Act::Cancelled, Act::Tool, Act::Ghosts] {
-            assert_eq!(run(act, true), run(act, false), "{act:?}: as without lending");
+            assert_eq!(
+                run(act, true),
+                run(act, false),
+                "{act:?}: as without lending"
+            );
         }
     }
 
@@ -5611,6 +5720,193 @@ mod tests {
             assert!(app.scene.overriding(), "it previews here");
             assert_eq!(app.commit_log().lent, 0);
         }
+    }
+
+    /// Two contacts: a finger on the influence bar and the pen on the
+    /// gizmo. Whichever comes up first, the bar's release has the scene
+    /// itself, and both edits are kept.
+    #[test]
+    fn a_second_contact_has_the_scene_at_home_and_both_edits_are_kept() {
+        use ovrig_core::SelectMode;
+        use ovrig_types::math;
+        use PointerDevice::{Pen, Touch};
+        #[derive(Clone, Copy, Debug)]
+        enum Order {
+            BarThenPen,
+            PenThenBar,
+        }
+        let run = |first_down: Order, first_up: Order, pose_worker: bool| {
+            let options = Options {
+                backend: Backend::Null,
+                size: (1280, 720),
+                workspace: "animate".into(),
+                pose_worker,
+                ..Options::default()
+            };
+            let mut app = App::new(&options).unwrap();
+            let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+            app.session.selection.apply(SelectMode::Replace, &[hand]);
+            app.key(&KeyChord::plain("f")).unwrap();
+            app.frame(0.0, 0.0).unwrap();
+            app.wait_for_commits().unwrap();
+            app.frame(0.016, 0.016).unwrap();
+            let before = math::translation(&app.scene.control_frame(hand).unwrap().world);
+            let centre = app.viewport.view().project(before).unwrap();
+            let all = app.scene.anim_layers();
+            let layers = all.iter().filter(|l| l.stack == all[0].stack).count();
+            let pane = app.viewport.view().rect;
+            let bar = ovrig_tools::anim_layers::influence_bar(pane, layers, 0);
+            let quarter = -ovrig_tools::anim_layers::INFLUENCE_PIXELS * 0.25;
+            // The finger is contact 1 and the pen contact 2.
+            let put = |app: &mut App, device, phase, dx: f32| {
+                let clock = app.clock + 0.016;
+                let (id, from) = match device {
+                    Touch => (1, bar),
+                    _ => (2, centre),
+                };
+                let mut sample = PointerSample::new(device, phase, id, clock, from.x + dx, from.y);
+                sample.pressure = if phase == PointerPhase::Up { 0.0 } else { 0.6 };
+                app.pointer(&sample).unwrap();
+                app.frame(clock, 0.016).unwrap();
+            };
+            let (a, b) = match first_down {
+                Order::BarThenPen => (Touch, Pen),
+                Order::PenThenBar => (Pen, Touch),
+            };
+            let far = |device| if device == Touch { quarter } else { 40.0 };
+            put(&mut app, a, PointerPhase::Down, 0.0);
+            for step in 1..=4 {
+                put(&mut app, a, PointerPhase::Move, far(a) * step as f32 / 8.0);
+            }
+            put(&mut app, b, PointerPhase::Down, 0.0);
+            for step in 1..=8 {
+                put(&mut app, b, PointerPhase::Move, far(b) * step as f32 / 8.0);
+                put(
+                    &mut app,
+                    a,
+                    PointerPhase::Move,
+                    far(a) * (4 + step.min(4)) as f32 / 8.0,
+                );
+                let lent = app.flight.as_ref().is_some_and(|f| f.poses);
+                let called = app
+                    .flight
+                    .as_ref()
+                    .is_some_and(|f| f.wanted.load(Ordering::Relaxed));
+                assert!(!lent || called, "two in hand: not lent, or on its way home");
+            }
+            let (up, then) = match first_up {
+                Order::BarThenPen => (Touch, Pen),
+                Order::PenThenBar => (Pen, Touch),
+            };
+            put(&mut app, up, PointerPhase::Up, far(up));
+            for _ in 0..3 {
+                put(&mut app, then, PointerPhase::Move, far(then));
+            }
+            put(&mut app, then, PointerPhase::Up, far(then));
+            for _ in 0..3 {
+                app.wait_for_commits().unwrap();
+                app.frame(app.clock + 1.0, 0.016).unwrap();
+            }
+            app.wait_for_commits().unwrap();
+            assert!(!app.scene.overriding(), "no preview is left up");
+            let after = math::translation(&app.scene.control_frame(hand).unwrap().world);
+            let influence = app.scene.anim_layers()[0].influence;
+            (after, influence, app.session.history.undo_depth())
+        };
+        use Order::{BarThenPen, PenThenBar};
+        for down in [BarThenPen, PenThenBar] {
+            for up in [BarThenPen, PenThenBar] {
+                let without = run(down, up, false);
+                let (_, influence, steps) = without;
+                assert!(
+                    (influence - 0.75).abs() < 1e-6,
+                    "{down:?} {up:?}: {influence}"
+                );
+                assert_eq!(steps, 2, "{down:?} {up:?}: both edits");
+                assert_eq!(run(down, up, true), without, "{down:?} {up:?}: as without");
+            }
+        }
+    }
+
+    /// A panic on the thread a scene is lent to does not take the scene
+    /// with it: the scene comes back, it is said, nothing is lent again,
+    /// and the drag goes on and ends as one that was never lent.
+    #[test]
+    fn a_panic_where_the_scene_is_lent_gives_the_scene_back() {
+        use ovrig_core::SelectMode;
+        use ovrig_types::math;
+        let run = |panics: bool| {
+            let options = Options {
+                backend: Backend::Null,
+                size: (1280, 720),
+                workspace: "animate".into(),
+                pose_worker: panics,
+                ..Options::default()
+            };
+            let mut app = App::new(&options).unwrap();
+            let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+            app.session.selection.apply(SelectMode::Replace, &[hand]);
+            app.key(&KeyChord::plain("f")).unwrap();
+            app.frame(0.0, 0.0).unwrap();
+            let before = math::translation(&app.scene.control_frame(hand).unwrap().world);
+            let centre = app.viewport.view().project(before).unwrap();
+            let put = |app: &mut App, phase, dx: f32| {
+                let clock = app.clock + 0.016;
+                let (x, y) = (centre.x + dx, centre.y);
+                let mut sample = PointerSample::new(PointerDevice::Mouse, phase, 1, clock, x, y);
+                sample.pressure = if phase == PointerPhase::Up { 0.0 } else { 0.6 };
+                app.pointer(&sample).unwrap();
+                app.frame(clock, 0.016).unwrap();
+            };
+            put(&mut app, PointerPhase::Down, 0.0);
+            put(&mut app, PointerPhase::Move, 10.0);
+            if panics {
+                let flying = app.flight.as_ref().expect("lent once values are up");
+                assert!(flying.poses);
+                flying.loan.lock().unwrap().trip = true;
+            }
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let mut step = 2;
+            while app.busy() || step <= 8 {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "the scene never came back"
+                );
+                put(&mut app, PointerPhase::Move, 10.0 * step.min(8) as f32);
+                step += 1;
+                std::thread::yield_now();
+            }
+            if panics {
+                let notice = app.notice().unwrap_or_default().to_string();
+                assert!(notice.starts_with("Posing a drag failed"), "{notice}");
+                assert!(!app.pose_worker, "nothing is lent again");
+                put(&mut app, PointerPhase::Move, 80.0);
+                assert!(!app.busy(), "the drag goes on with the scene here");
+            }
+            put(&mut app, PointerPhase::Up, 80.0);
+            app.wait_for_commits().unwrap();
+            app.frame(app.clock + 1.0, 0.016).unwrap();
+            app.wait_for_commits().unwrap();
+            assert!(!app.scene.overriding());
+            let after = math::translation(&app.scene.control_frame(hand).unwrap().world);
+            // What a save would write of it: the control's own values.
+            let values: Vec<_> = ["tx", "ty", "tz"]
+                .iter()
+                .map(|channel| {
+                    let path = format!("/Rig/Arm_L/hand_ctl.avars:{channel}");
+                    let id = app.scene.path_id(&path).unwrap();
+                    app.scene.attribute_value(id)
+                })
+                .collect();
+            (after, app.session.history.undo_depth(), values)
+        };
+        let without = run(false);
+        assert_eq!(without.1, 1);
+        assert!(without
+            .2
+            .iter()
+            .any(|v| v.as_ref().is_some_and(|v| v[0] != 0.0)));
+        assert_eq!(run(true), without, "the stage it would save is the same");
     }
 
     #[test]

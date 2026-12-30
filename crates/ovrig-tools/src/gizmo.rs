@@ -272,6 +272,8 @@ struct Drag {
     // The picked knot's frame, when the edit keys there and not at the
     // playhead.
     knot: Option<f64>,
+    // The lead control's name, for the step of a drag of one control.
+    subject: String,
 }
 
 /// The controls as they are at a picked knot's frame, read once and kept
@@ -1006,6 +1008,10 @@ impl Gizmo {
                 "two channels of this control share one source avar: edit it in the avar editor",
             ));
         }
+        // What a lone control's step is named after.
+        let lead = ctx.session.selection.lead().unwrap_or(PathId::INVALID);
+        let path = ctx.scene.path_text(lead).unwrap_or_default();
+        let subject = path.rsplit('/').next().unwrap_or("control").to_string();
         self.drag = Some(Drag {
             handle,
             mode: self.mode,
@@ -1021,6 +1027,7 @@ impl Gizmo {
             pen,
             readout: String::new(),
             knot,
+            subject,
         });
         Ok(())
     }
@@ -1202,8 +1209,6 @@ impl Gizmo {
             return Ok(());
         };
         drag.shown.clone_from(&solved);
-        // It ends from what it holds: the scene may be lent for it.
-        ctx.session.lendable = true;
         if let ([target], [avars]) = (&drag.targets[..], &solved[..]) {
             if drag.recent.len() == RECENT {
                 // The press stays: a pose from before the first move is of it.
@@ -1270,11 +1275,8 @@ impl Gizmo {
             _ => "Move",
         };
         let subject = match drag.targets.len() {
-            1 => {
-                let lead = ctx.session.selection.lead().unwrap_or(PathId::INVALID);
-                let path = ctx.scene.path_text(lead).unwrap_or_default();
-                path.rsplit('/').next().unwrap_or("control").to_string()
-            }
+            // Read when the drag began: the scene may be away by now.
+            1 => drag.subject.clone(),
             n => format!("{n} controls"),
         };
         // The preview stays up until the stage holds what it shows: the
@@ -1514,6 +1516,9 @@ impl Tool for Gizmo {
                         let pen = *device == PointerDevice::Pen;
                         self.begin(ctx, handle, g, point.position, *modifiers, pen)?;
                         self.preview(ctx, point.position, point.pressure)?;
+                        // It ends from what it holds: the scene may be
+                        // lent for it.
+                        ctx.session.lendable = Some(*device);
                     }
                     None => {
                         self.marquee = Some(Marquee {
@@ -1525,9 +1530,10 @@ impl Tool for Gizmo {
                 }
                 Ok(true)
             }
-            Gesture::Drag { point, .. } => {
+            Gesture::Drag { point, device } => {
                 if self.drag.is_some() {
                     self.preview(ctx, point.position, point.pressure)?;
+                    ctx.session.lendable = Some(*device);
                     Ok(true)
                 } else if let Some(m) = self.marquee.as_mut() {
                     m.end = point.position;
