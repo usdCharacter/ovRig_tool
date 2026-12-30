@@ -2669,9 +2669,10 @@ impl Tool for Studio {
     }
 
     fn brushes(&self) -> Option<crate::Brushed> {
-        (self.work.as_ref()).filter(|w| w.ready()).map(|w| match w {
-            Work::Weights(_) => crate::Brushed::Weights,
-            Work::Sculpt(_) => crate::Brushed::Points,
+        // Weights a worker still makes ready are as good as in hand.
+        (self.work.as_ref()).and_then(|w| match w {
+            Work::Weights(_) => (w.refused().is_none()).then_some(crate::Brushed::Weights),
+            Work::Sculpt(_) => w.ready().then_some(crate::Brushed::Points),
         })
     }
 
