@@ -1349,6 +1349,20 @@ struct ovrig_scene : public TfWeakBase {
     };
     // Of the rig last sculpted: one is as large as the rig itself.
     std::shared_ptr<ovrig::RigSession> rigSession;
+    // Copies its rig for it, a little in each frame. `copies`: somebody asks
+    // for that (ovrig_scene_shapes_copy).
+    struct RigCopying {
+        rigExec::RigExecRigCopier copier;
+        std::weak_ptr<ovrig::RigSession> of;
+        rigExec::RigExecRigCopier::State last =
+            rigExec::RigExecRigCopier::State::Working;
+        bool awaited = false; // by a hand
+        uint64_t edits = 0;   // when it was refused
+        std::chrono::steady_clock::time_point since;
+    };
+    RigCopying rigCopying;
+    std::shared_ptr<std::atomic<bool>> copies =
+        std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<ovrig::PosedSample> posedSample;
     std::shared_ptr<const ovrig::SculptPose> sculptPose;
     // Their mesh in that pose without the shapes, and the stageEdits it was
@@ -4211,9 +4225,70 @@ SessionOf(ovrig_scene &scene, const SdfPath &rig)
 {
     if (!scene.rigSession || scene.rigSession->Rig() != rig) {
         scene.rigSession = std::make_shared<ovrig::RigSession>(
-            scene.stage, rig, scene.stageEdits);
+            scene.stage, rig, scene.stageEdits, scene.copies);
     }
     return scene.rigSession;
+}
+
+// Goes on for some milliseconds with the copy a session is opened from, or at
+// 0 to its end. A rig that changed too often to be copied is tried again once
+// a hand is on a shape of it, and for that hand each time the stage has been
+// still a while: compiling it takes seconds in which edits wait.
+ovrig_copy_state_t
+CopyRig(ovrig_scene &scene, const std::shared_ptr<ovrig::RigSession> &session,
+        double milliseconds)
+{
+    using State = rigExec::RigExecRigCopier::State;
+    using Clock = std::chrono::steady_clock;
+    if (!session->TakesCopy()) {
+        return OVRIG_COPY_MADE;
+    }
+    const auto rig =
+        std::find_if(scene.rigs.begin(), scene.rigs.end(), [&](const Rig &one) {
+            return one.path == session->Rig() && one.evaluator;
+        });
+    if (rig == scene.rigs.end()) {
+        session->NoCopy();
+        return OVRIG_COPY_REFUSED;
+    }
+    ovrig_scene::RigCopying &copying = scene.rigCopying;
+    const bool awaited = session->Awaits();
+    bool anew = copying.of.lock() != session;
+    if (copying.last == State::Refused) {
+        if (copying.edits != *scene.stageEdits) {
+            copying.edits = *scene.stageEdits;
+            copying.since = Clock::now();
+        }
+        anew |= awaited && (!copying.awaited ||
+                            Clock::now() - copying.since > std::chrono::seconds(1));
+    }
+    copying.awaited = awaited;
+    if (anew) {
+        copying.copier.Reset();
+        copying.of = session;
+        copying.last = State::Working;
+    } else if (copying.last == State::Refused && milliseconds > 0) {
+        return OVRIG_COPY_REFUSED;
+    }
+    std::shared_ptr<rigExec::RigExecRigCopy> copy;
+    copying.last = copying.copier.Step(*rig->evaluator, milliseconds, &copy);
+    switch (copying.last) {
+    case State::Done:
+        session->Give(std::move(copy));
+        return OVRIG_COPY_MADE;
+    case State::Resting:
+        return OVRIG_COPY_RESTING;
+    case State::Refused:
+        // At its first step it is not for having changed.
+        if (anew) {
+            session->NoCopy();
+        }
+        copying.edits = *scene.stageEdits;
+        copying.since = Clock::now();
+        return OVRIG_COPY_REFUSED;
+    default:
+        return OVRIG_COPY_WORKING;
+    }
 }
 
 // Puts a mover's listed shapes in the order they have with `on` turned on:
@@ -12786,6 +12861,44 @@ try {
 OVRIG_GUARD
 
 ovrig_status_t
+ovrig_scene_shapes_copy(ovrig_scene_t *scene, ovrig_path_id_t of,
+                        double milliseconds, ovrig_copy_state_t *out_state)
+try {
+    const char *const call = "ovrig_scene_shapes_copy";
+    if (!scene || !out_state || !(milliseconds > 0)) {
+        return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
+    }
+    *out_state = OVRIG_COPY_NONE;
+    *scene->copies = true;
+    if (scene->compile) {
+        return OVRIG_OK; // the rigs are with its thread
+    }
+    if (scene->rigSession && scene->rigSession->Awaits()) {
+        *out_state = CopyRig(*scene, scene->rigSession, milliseconds);
+        return OVRIG_OK;
+    }
+    if (of == OVRIG_INVALID_PATH_ID) {
+        return OVRIG_OK;
+    }
+    SdfPath path;
+    if (const ovrig_status_t s = NeedPath(scene, of, &path, call)) {
+        return s;
+    }
+    // One that is kept for a mesh in hand is not taken from it.
+    const bool kept = scene->rigSession && scene->rigSession.use_count() > 1;
+    for (const ovrig_scene::ShapeMover &one : ShapeMovers(*scene)) {
+        if ((one.mesh == path || one.mover == path) &&
+            (!kept || scene->rigSession->Rig() == one.rig)) {
+            *out_state =
+                CopyRig(*scene, SessionOf(*scene, one.rig), milliseconds);
+            break;
+        }
+    }
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+ovrig_status_t
 ovrig_scene_sculpt_ahead(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                          ovrig_standing_t **out_standing)
 try {
@@ -13818,11 +13931,20 @@ try {
     ovrig_scene &scene = *owned->scene;
     // Waits for a shape that is being prepared.
     FinishCompile(scene);
-    // A stroke on a shape needs the compile that others have dropped.
-    const bool shapes =
-        std::any_of(owned->ops.begin(), owned->ops.end(), [](const PendingOp &op) {
+    // A stroke on a shape needs the rig that others have dropped.
+    const auto shape =
+        std::find_if(owned->ops.begin(), owned->ops.end(), [](const PendingOp &op) {
             return op.kind == PendingOp::Sculpt && op.pose != 0;
         });
+    const bool shapes = shape != owned->ops.end();
+    if (shapes && *scene.copies) {
+        const auto pose = scene.strokePoses.find(shape->pose);
+        if (pose != scene.strokePoses.end()) {
+            const std::shared_ptr<ovrig::RigSession> session =
+                SessionOf(scene, pose->second.rig);
+            CopyRig(scene, session, 0);
+        }
+    }
     std::optional<ovrig::LayerLock> lock;
     if (shapes) {
         lock.emplace();

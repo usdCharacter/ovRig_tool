@@ -11,6 +11,7 @@
 #define OVRIG_SCENE_SHAPES_H
 
 #include "rigExec/api/posedShape.h"
+#include "rigExec/api/rigCopy.h"
 
 #include "pxr/base/gf/vec3f.h"
 #include "pxr/usd/sdf/path.h"
@@ -18,8 +19,8 @@
 
 #include <atomic>
 #include <cmath>
-#include <functional>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -61,9 +62,12 @@ bool OnPrivateStage();
 // to the next that works on one (CloseShapes).
 class RigSession {
 public:
-    // `edits` counts what is written to the stage.
+    // `edits` counts what is written to the stage. While `copies` is set the
+    // thread that has the scene gives copies of its rig (Give), and Warm waits
+    // for one where it would compile.
     RigSession(UsdStageRefPtr stage, SdfPath rig,
-               std::shared_ptr<const std::atomic<uint64_t>> edits);
+               std::shared_ptr<const std::atomic<uint64_t>> edits,
+               std::shared_ptr<const std::atomic<bool>> copies);
     ~RigSession();
 
     // Whether Warm has something to do: the rig is not open, or the stage has
@@ -79,6 +83,23 @@ public:
     // dropped and a rest, which gets longer. Returns once a shape can be
     // measured without a compile, or `left` says that nobody waits any more.
     void WarmBetween(const std::function<bool()> &left);
+
+    // The scene's compiled rig, for Open to take in place of a compile. On the
+    // thread that has the scene, without waiting, as are the next three.
+    void Give(std::shared_ptr<rigExec::RigExecRigCopy> copy);
+    // There is no copying the rig, so it is compiled. Until one is given.
+    void NoCopy()
+    {
+        _uncopied = true;
+    }
+    // Whether a copy would be of use: none is there that stands, and the rig
+    // is not open.
+    bool TakesCopy() const;
+    // Whether a hand is on a shape and waits for one.
+    bool Awaits() const
+    {
+        return _awaits > 0;
+    }
 
     // The rest is for whoever holds the LayerLock.
     //
@@ -116,12 +137,25 @@ public:
 private:
     // Lets go of a session left half way through an edit or a compile.
     void _Drop();
+    std::shared_ptr<rigExec::RigExecRigCopy> _Copy() const;
+    // Whether there is nothing to open it from but a compile that is not due:
+    // a copy is still to come.
+    bool _ForCopy() const
+    {
+        return *_copies && !_uncopied && !_Copy();
+    }
 
     UsdStageRefPtr _stage;
     SdfPath _rig;
     std::shared_ptr<const std::atomic<uint64_t>> _edits;
     std::shared_ptr<rigExec::RigExecSculptSession> _session;
-    std::string _why; // it did not open
+    std::atomic<bool> _open{false}; // there is a _session
+    std::string _why;               // it did not open
+    std::shared_ptr<const std::atomic<bool>> _copies;
+    mutable std::mutex _copying; // for _copy
+    std::shared_ptr<rigExec::RigExecRigCopy> _copy;
+    std::atomic<bool> _uncopied{false};
+    std::atomic<int> _awaits{0};
     // The edits it was opened, tried or brought up to date at.
     std::atomic<uint64_t> _seen{0};
 };

@@ -2951,6 +2951,24 @@ OVRIG_API ovrig_status_t ovrig_scene_shape_movers(ovrig_scene_t *scene,
 OVRIG_API ovrig_status_t
 ovrig_scene_shapes_ahead(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                          ovrig_standing_t **out_standing);
+/* How far a copy of a rig is. */
+typedef enum ovrig_copy_state {
+    OVRIG_COPY_NONE = 0,    /* of nothing that has shapes */
+    OVRIG_COPY_WORKING = 1, /* ask again in the next frame */
+    OVRIG_COPY_RESTING = 2, /* the rig changed just now: ask again later */
+    OVRIG_COPY_REFUSED = 3, /* it changes too often, or cannot be copied */
+    OVRIG_COPY_MADE = 4     /* it is there, or a shape has the rig open */
+} ovrig_copy_state_t;
+/* Copies the compiled rig of a mesh's shapes for about so many milliseconds,
+ * so that the first shape taken in hand has nothing to compile. `of` is the
+ * mesh, or what moves it by them. For each frame the scene is there for: from
+ * the first call on, a shape in hand whose rig is not open yet waits for these
+ * calls, and that rig goes before `of`, which may be OVRIG_INVALID_PATH_ID. A stroke that lands copies what is left at
+ * once. A rig that cannot be copied is compiled as before. */
+OVRIG_API ovrig_status_t ovrig_scene_shapes_copy(ovrig_scene_t *scene,
+                                                 ovrig_path_id_t of,
+                                                 double milliseconds,
+                                                 ovrig_copy_state_t *out_state);
 /* What of opening a mesh for sculpting or painting can be done before one
  * does, for as soon as somebody may: it takes milliseconds. *out_standing is
  * to be found on another thread and closed; null when there is nothing to

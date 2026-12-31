@@ -2873,6 +2873,12 @@ extern "C" {
         mesh: ovrig_path_id_t,
         out_standing: *mut *mut ovrig_standing_t,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_shapes_copy(
+        scene: *mut ovrig_scene_t,
+        of: ovrig_path_id_t,
+        milliseconds: f64,
+        out_state: *mut u32,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_sculpt_ahead(
         scene: *mut ovrig_scene_t,
         mesh: ovrig_path_id_t,
