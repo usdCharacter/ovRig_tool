@@ -60,13 +60,14 @@ pub const INFO: ToolInfo = ToolInfo {
 };
 
 /// The File wedge's items: command id and label.
-pub const ITEMS: [(&str, &str); 6] = [
+pub const ITEMS: [(&str, &str); 7] = [
     ("file.open", "Open\u{2026}"),
     ("file.save", "Save"),
     ("file.save_as", "Save as\u{2026}"),
     ("file.edit_text", "Edit as text"),
     ("file.opinions", "Opinions"),
     ("file.live", "Live session"),
+    ("preferences.toggle", "Preferences"),
 ];
 
 /// Frames between two looks at which layers have unsaved edits.
@@ -2040,7 +2041,8 @@ mod tests {
                     "file.save_as",
                     "file.edit_text",
                     "file.opinions",
-                    "file.live"
+                    "file.live",
+                    "preferences.toggle",
                 ]
             );
         }
@@ -2054,7 +2056,8 @@ mod tests {
                 "file.save",
                 "file.save_as",
                 "file.edit_text",
-                "file.live"
+                "file.live",
+                "preferences.toggle",
             ]
         );
         assert!(crate::catalogue()

@@ -78,6 +78,13 @@ pub struct GestureConfig {
     /// How far a finger that draws may go, pixels, and still rest: one that
     /// goes on is drawing slowly, and opens no menu.
     pub rest_slop: f32,
+    /// A finger held still opens the menu.
+    pub finger_holds: bool,
+    /// The pen held still does.
+    pub pen_holds: bool,
+    /// So many fingers tapped together open it, a bit for each count: for a
+    /// hand with no right button.
+    pub menu_taps: u8,
 }
 
 impl Default for GestureConfig {
@@ -89,6 +96,9 @@ impl Default for GestureConfig {
             touch_slop_scale: 2.0,
             take_back_time: 0.25,
             rest_slop: 3.0,
+            finger_holds: true,
+            pen_holds: true,
+            menu_taps: 0,
         }
     }
 }
@@ -310,6 +320,11 @@ impl GestureRecognizer {
             config,
             ..GestureRecognizer::default()
         }
+    }
+
+    /// Goes on with other tunables; what the hands are at is kept.
+    pub fn configure(&mut self, config: GestureConfig) {
+        self.config = config;
     }
 
     fn slop(&self, device: PointerDevice) -> f32 {
@@ -659,10 +674,15 @@ impl GestureRecognizer {
         let was_multi = sample.device == PointerDevice::Touch && self.max_touch_fingers >= 2;
         if was_multi {
             if self.touches().is_empty() {
-                if !self.touch_moved {
-                    out.push(Gesture::MultiTap {
-                        fingers: self.max_touch_fingers,
-                    });
+                let fingers = self.max_touch_fingers;
+                if !self.touch_moved && fingers < 8 && self.config.menu_taps >> fingers & 1 == 1 {
+                    // Open for the next tap: the hand has let go.
+                    let position = contact.down.position;
+                    let device = contact.device;
+                    out.push(Gesture::MenuOpen { device, position });
+                    out.push(Gesture::MenuRelease { position });
+                } else if !self.touch_moved {
+                    out.push(Gesture::MultiTap { fingers });
                 }
                 self.max_touch_fingers = 0;
             }
@@ -722,6 +742,7 @@ impl GestureRecognizer {
             }
             if contact.resting.is_some() {
                 if contact.device == PointerDevice::Touch
+                    && self.config.finger_holds
                     && single_touch
                     && contact.rests.seconds() >= self.config.long_press_time
                     && opens(contact.last.position)
@@ -741,7 +762,11 @@ impl GestureRecognizer {
                 }
                 continue;
             }
-            let eligible = contact.device != PointerDevice::Mouse || contact.modifiers.alt;
+            let eligible = match contact.device {
+                PointerDevice::Mouse => contact.modifiers.alt,
+                PointerDevice::Touch => self.config.finger_holds,
+                _ => self.config.pen_holds,
+            };
             if eligible
                 && single_touch
                 && !contact.menu
@@ -1001,6 +1026,8 @@ impl KeyChord {
 #[derive(Clone, Debug)]
 pub struct InputMap {
     keys: BTreeMap<KeyChord, Action>,
+    /// What so many fingers tapped together do.
+    taps: BTreeMap<u32, Action>,
 }
 
 impl Default for InputMap {
@@ -1083,6 +1110,10 @@ impl Default for InputMap {
                 ..KeyChord::plain("p")
             },
             Action::Tool("gizmo.pivot".into()),
+        );
+        keys.insert(
+            KeyChord::ctrl(","),
+            Action::Tool("preferences.toggle".into()),
         );
         // Shift+T turns Touch Pose on or off in the rigging workspaces.
         keys.insert(
@@ -1169,7 +1200,8 @@ impl Default for InputMap {
                 ]),
             );
         }
-        InputMap { keys }
+        let taps = BTreeMap::from([(2, Action::Undo), (3, Action::Redo)]);
+        InputMap { keys, taps }
     }
 }
 
@@ -1177,6 +1209,14 @@ impl InputMap {
     /// The action bound to a chord.
     pub fn action_for_key(&self, chord: &KeyChord) -> Option<&Action> {
         self.keys.get(chord)
+    }
+
+    /// Sets what so many fingers tapped together do.
+    pub fn bind_tap(&mut self, fingers: u32, action: Option<Action>) {
+        match action {
+            Some(action) => self.taps.insert(fingers, action),
+            None => self.taps.remove(&fingers),
+        };
     }
 
     /// Binds a chord, replacing any earlier binding.
@@ -1187,8 +1227,7 @@ impl InputMap {
     /// The action for a gesture that is a command by itself.
     pub fn action_for_gesture(&self, gesture: &Gesture) -> Option<Action> {
         match gesture {
-            Gesture::MultiTap { fingers: 2 } => Some(Action::Undo),
-            Gesture::MultiTap { fingers: 3 } => Some(Action::Redo),
+            Gesture::MultiTap { fingers } => self.taps.get(fingers).cloned(),
             _ => None,
         }
     }
@@ -1208,6 +1247,61 @@ mod tests {
         y: f32,
     ) -> S {
         S::new(device, phase, contact, time, x, y)
+    }
+
+    /// Fingers that tap together do what they are set to; the menu they open
+    /// stays for the next tap.
+    #[test]
+    fn a_tap_of_some_fingers_and_a_hold_do_what_they_are_set_to() {
+        let tapped = |rec: &mut GestureRecognizer| {
+            let mut out = Vec::new();
+            for (phase, time) in [(PointerPhase::Down, 0.0), (PointerPhase::Up, 0.1)] {
+                for contact in [1, 2] {
+                    let x = 100.0 * contact as f32;
+                    out.extend(rec.feed(&sample(
+                        PointerDevice::Touch,
+                        phase,
+                        contact,
+                        time,
+                        x,
+                        50.0,
+                    )));
+                }
+            }
+            out
+        };
+        let mut rec = GestureRecognizer::default();
+        let mut map = InputMap::default();
+        let two = tapped(&mut rec);
+        assert_eq!(two, [Gesture::MultiTap { fingers: 2 }]);
+        assert_eq!(map.action_for_gesture(&two[0]), Some(Action::Undo));
+        map.bind_tap(2, Some(Action::TogglePlay));
+        assert_eq!(map.action_for_gesture(&two[0]), Some(Action::TogglePlay));
+        map.bind_tap(2, None);
+        assert_eq!(map.action_for_gesture(&two[0]), None);
+
+        rec.configure(GestureConfig {
+            menu_taps: 1 << 2,
+            finger_holds: false,
+            ..GestureConfig::default()
+        });
+        let menu = tapped(&mut rec);
+        assert!(
+            matches!(
+                menu[..],
+                [Gesture::MenuOpen { .. }, Gesture::MenuRelease { .. }]
+            ),
+            "{menu:?}"
+        );
+        for (device, opens) in [(PointerDevice::Touch, false), (PointerDevice::Pen, true)] {
+            rec.feed(&sample(device, PointerPhase::Down, 5, 1.0, 9.0, 9.0));
+            for i in 1..=20 {
+                let held = rec.tick(1.0 + f64::from(i) * 0.05, |_| true);
+                assert!(opens || held.is_empty());
+            }
+            let up = rec.feed(&sample(device, PointerPhase::Up, 5, 2.1, 9.0, 9.0));
+            assert_eq!(matches!(up[..], [Gesture::MenuRelease { .. }]), opens);
+        }
     }
 
     #[test]

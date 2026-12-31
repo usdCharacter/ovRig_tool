@@ -25,7 +25,8 @@
 //!
 //! Replaces: gizmoModel, gizmoUI, gizmoDrag, gizmoFrames, gizmoRotation, gizmoScreen, gizmoSnap, gizmoTargets, gizmoSettings, gizmoPreview, gizmoPerformance, gizmoWidgets, gizmoIcons, gizmoMarquee.
 
-use crate::{Tool, ToolContext, ToolInfo};
+use crate::{preferences, Tool, ToolContext, ToolInfo};
+use ovrig_core::touch::Setting;
 use ovrig_core::{Command, Holds, SelectMode, Session, Transaction};
 use ovrig_input::Gesture;
 use ovrig_overlay::{layers, theme, MenuItem};
@@ -1575,11 +1576,21 @@ impl Tool for Gizmo {
                         // lent for it.
                         ctx.session.lendable = Some(*device);
                     }
+                    // The camera's, for whom a finger turns it.
+                    None if *device == PointerDevice::Touch
+                        && ctx.session.touch.get(Setting::Drag) == "orbit" =>
+                    {
+                        return Ok(false);
+                    }
                     None => {
+                        let adds = preferences::adds(ctx.session, *device);
                         self.marquee = Some(Marquee {
                             start: point.position,
                             end: point.position,
-                            mode: select_mode(*device, *modifiers),
+                            mode: match select_mode(*device, *modifiers) {
+                                SelectMode::Replace if adds => SelectMode::Toggle,
+                                mode => mode,
+                            },
                         });
                     }
                 }

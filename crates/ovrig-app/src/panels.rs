@@ -720,7 +720,7 @@ mod tests {
 
     /// Every panel there is: the workspace, what is selected, the commands
     /// that open it, its tool and what the command `panel.close` is told.
-    const EVERY: [(&str, &str, &[&str], &str); 18] = [
+    const EVERY: [(&str, &str, &[&str], &str); 19] = [
         ("animate", "/Rig/Arm_L/hand_ctl", &[], "avar"),
         ("animate", "/Rig/Arm_L/hand_ctl", &[], "anim_layers"),
         ("animate", "/Rig/Arm_L/hand_ctl", &["munge.open"], "munge"),
@@ -754,6 +754,7 @@ mod tests {
         ),
         ("rig.rig", "/Model/Body", &["profiler.toggle"], "profiler"),
         ("rig.graph", "", &[], "noodles"),
+        ("animate", "", &["preferences.toggle"], "preferences"),
     ];
 
     fn touch(app: &mut App, device: PointerDevice, phase: PointerPhase, at: Vec2) {

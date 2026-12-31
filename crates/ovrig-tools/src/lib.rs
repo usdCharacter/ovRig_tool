@@ -40,6 +40,7 @@ pub mod operators;
 pub mod outliner;
 pub mod picker;
 pub mod playblast;
+pub mod preferences;
 pub mod profiler;
 pub mod remembered;
 pub mod shape_editor;
@@ -446,6 +447,7 @@ pub fn catalogue() -> Vec<Box<dyn Tool>> {
         layer_stack::tool(),
         layer_opinions::tool(),
         composition_arcs::tool(),
+        preferences::tool(),
         file::tool(),
         assistant::tool(),
     ]

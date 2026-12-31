@@ -2210,6 +2210,13 @@ pressure, tilt, twist, hover and contact id, then into gestures:
 | Paint, touchPose | tip with pressure | finger with contact size | left button, fixed pressure |
 | Undo, redo | flick gestures on the workspace ring | two- and three-finger tap | Ctrl+Z, Ctrl+Shift+Z |
 
+What a finger and the pencil do can be changed, since a tablet has no buttons
+and no keys: File > Preferences (Ctrl+comma) lists one finger's drag, tap and
+hold, two, three and four fingers tapped together, a finger with a brush in
+hand, and the pencil's hold. A tap on a row opens a wheel of what it can do. The
+settings are `ovrig_core::touch`, on the session; the app gives them to the
+recognizer and the input map, and `Remembered` keeps them for the next run.
+
 Tools receive gestures, never raw devices, so a tool written once works with
 all three.
 

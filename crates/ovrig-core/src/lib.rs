@@ -16,6 +16,7 @@ use std::sync::Arc;
 pub mod onion;
 mod run;
 mod stamps;
+pub mod touch;
 pub use onion::{OnionSkin, PoseCache};
 use run::Shelves;
 pub use run::{Kept, LeftOut, Run, RunStroke, Untried};
@@ -1172,6 +1173,8 @@ pub struct Session {
     /// workspaces, where a tap on the skin else picks the mesh. In Animate
     /// it always does.
     pub touch_pose: bool,
+    /// What a finger and the pencil do.
+    pub touch: touch::TouchSettings,
     /// How many times a tool has put up the values of a drag that counts
     /// them. The pose on show says which of them it is of (the view's
     /// `pose_of`), so the tool can hold it against what it gave then.
@@ -1318,6 +1321,7 @@ impl Session {
             through_handle: false,
             over_wire: None,
             touch_pose: false,
+            touch: Default::default(),
             previews: 0,
             lendable: None,
             poses: PoseCache::default(),

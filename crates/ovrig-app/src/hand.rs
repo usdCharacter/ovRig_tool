@@ -12,11 +12,55 @@
 //! and off.
 
 use crate::script::Step;
+use ovrig_core::touch::{Setting, TouchSettings};
+use ovrig_input::{Action, GestureConfig, InputMap};
 use ovrig_overlay::{layers, theme::NONE, Spring};
 use ovrig_types::draw::DrawList;
 use ovrig_types::{PointerDevice, PointerPhase, PointerSample, Rgba, Vec2};
 use std::fs::File;
 use std::io::{BufWriter, Write};
+
+/// The settings for several fingers tapped together, and how many.
+const TAPS: [(u32, Setting); 3] = [
+    (2, Setting::TapTwo),
+    (3, Setting::TapThree),
+    (4, Setting::TapFour),
+];
+
+/// How contacts are told apart, by the user's settings.
+pub(crate) fn config(touch: &TouchSettings) -> GestureConfig {
+    let menus = TAPS.iter().filter(|(_, tap)| touch.get(*tap) == "menu");
+    let normal = GestureConfig::default();
+    GestureConfig {
+        finger_holds: touch.get(Setting::Hold) == "menu",
+        pen_holds: touch.get(Setting::PencilHold) == "menu",
+        menu_taps: menus.fold(0, |bits, (fingers, _)| bits | 1 << fingers),
+        long_press_time: match touch.get(Setting::HoldTime) {
+            "short" => 0.32,
+            "long" => 0.8,
+            _ => normal.long_press_time,
+        },
+        ..normal
+    }
+}
+
+/// Gives several fingers tapped together what they are set to do. The menu
+/// is the recognizer's to open.
+pub(crate) fn bind(map: &mut InputMap, touch: &TouchSettings) {
+    for (fingers, tap) in TAPS {
+        let tool = |id: &str| Some(Action::Tool(id.into()));
+        let action = match touch.get(tap) {
+            "undo" => Some(Action::Undo),
+            "redo" => Some(Action::Redo),
+            "frame" => Some(Action::FrameSelection),
+            "play" => Some(Action::TogglePlay),
+            "add" => tool("preferences.add"),
+            "touch_pose" => tool("touch_pose.toggle"),
+            _ => None,
+        };
+        map.bind_tap(fingers, action);
+    }
+}
 
 /// What the pointer steps after it are made by.
 #[derive(Clone, Copy, Debug, PartialEq)]

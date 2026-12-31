@@ -18,7 +18,7 @@ use ovrig_overlay::DrawList;
 use ovrig_render::{raster, Backend, Image, NativeWindow, PresentApi, PresentOptions};
 use ovrig_scene::{Away, Landed, Left, Memo, NullScene, Recording, Scene, ShapesCopy, TakenBack};
 use ovrig_timeline::Timeline;
-use ovrig_tools::{remembered::Remembered, Brushed};
+use ovrig_tools::{preferences, remembered::Remembered, Brushed};
 use ovrig_types::{
     BadRig, Change, Error, PointerPhase, PointerSample, PosePacket, Rect, Result, RigFault, Status,
 };
@@ -768,6 +768,8 @@ pub struct App {
     /// The workspaces and tools.
     pub host: Host,
     recognizer: GestureRecognizer,
+    /// The touch settings the recognizer and the input map go by.
+    touch_set: ovrig_core::touch::TouchSettings,
     /// Where the pointer last was, which is where the wheel scrolls.
     pointer_at: ovrig_types::Vec2,
     /// When the pointer, the wheel or a key was last heard from.
@@ -1029,6 +1031,7 @@ impl App {
             pointer_at: ovrig_types::Vec2::new(0.0, 0.0),
             touched_at: 0.0,
             input_map: InputMap::default(),
+            touch_set: Default::default(),
             renderer_note,
             ui_scale: 1.0,
             size: (width, height),
@@ -2335,6 +2338,7 @@ impl App {
         let mut host = Host::new(self.scene.as_ref())?;
         host.switch(&mut session, self.session.workspace)?;
         session.materials = self.session.materials;
+        session.touch = self.session.touch;
         session.materials_offered = self.session.materials_offered;
         session.ghosts_offered = self.session.ghosts_offered;
         // The File panel is one of the old host's until the tool moves.
@@ -2364,7 +2368,7 @@ impl App {
         self.key_lane = Default::default();
         self.key_preview = None;
         self.shapes_of = None;
-        self.recognizer = GestureRecognizer::default();
+        self.recognizer = GestureRecognizer::new(hand::config(&self.session.touch));
         self.going = None;
         self.claimed.clear();
         // The new session has every panel docked.
@@ -4030,7 +4034,16 @@ impl App {
 
     fn route(&mut self, gestures: Vec<Gesture>) -> Result<()> {
         let pane = self.viewport.view().rect;
-        for gesture in gestures {
+        for mut gesture in gestures {
+            // A finger set to add to the selection taps as with Shift, but
+            // for a brush, to which Shift means something else.
+            if let Gesture::Tap {
+                device, modifiers, ..
+            } = &mut gesture
+            {
+                let brush = !self.session.mesh_panel.is_empty();
+                modifiers.shift |= !brush && preferences::adds(&self.session, *device);
+            }
             if matches!(gesture, Gesture::DragBegin { .. }) {
                 // Its tool has not said yet that the scene may be lent.
                 self.session.lendable = None;
@@ -4392,6 +4405,11 @@ impl App {
     pub fn frame(&mut self, now: f64, dt: f64) -> Result<()> {
         let began = std::time::Instant::now();
         self.clock = now;
+        if self.touch_set != self.session.touch {
+            self.touch_set = self.session.touch;
+            self.recognizer.configure(hand::config(&self.touch_set));
+            hand::bind(&mut self.input_map, &self.touch_set);
+        }
         if let Some(remembered) = &mut self.remembered {
             remembered.follow(&self.session);
         }
@@ -7870,6 +7888,42 @@ mod tests {
         assert_eq!(copy("rig.rig", 1.0, 4), (ShapesCopy::Made, true));
         assert_eq!(copy("rig.rig", 0.01, 4), (ShapesCopy::Coming, false));
         assert_eq!(copy("animate", 1.0, 4), (ShapesCopy::Coming, false));
+    }
+
+    /// The settings are in force at once: a finger over nothing turns the
+    /// camera, two that tap open the menu, and a tap adds to the selection.
+    #[test]
+    fn a_finger_does_what_the_preferences_say() {
+        use PointerDevice::Touch;
+        let (mut app, _) = app_over_the_body("animate");
+        let mut time = 0.0;
+        let mut put = |app: &mut App, phase, contact, x: f32, y: f32| {
+            time += 0.01;
+            let sample = PointerSample::new(Touch, phase, contact, time, x, y);
+            app.pointer(&sample).unwrap();
+        };
+        let mut slide = |app: &mut App| {
+            let before = app.viewport.camera;
+            put(app, PointerPhase::Down, 1, 100.0, 300.0);
+            for i in 1..5 {
+                put(app, PointerPhase::Move, 1, 100.0 + 20.0 * i as f32, 300.0);
+            }
+            put(app, PointerPhase::Up, 1, 180.0, 300.0);
+            app.viewport.camera != before
+        };
+        assert!(!slide(&mut app), "a box to select with");
+        for set in ["drag.orbit", "tap_two.menu"] {
+            app.command(&format!("preferences.set.{set}")).unwrap();
+        }
+        app.frame(app.clock + 0.02, 0.02).unwrap();
+        assert!(slide(&mut app), "the camera turns");
+        assert!(!app.viewport.menu_open());
+        put(&mut app, PointerPhase::Down, 1, 300.0, 300.0);
+        put(&mut app, PointerPhase::Down, 2, 360.0, 300.0);
+        put(&mut app, PointerPhase::Up, 1, 300.0, 300.0);
+        put(&mut app, PointerPhase::Up, 2, 360.0, 300.0);
+        assert!(app.viewport.menu_open());
+        assert!(app.viewport.describe_menu().contains(" pinned=true "));
     }
 
     #[test]

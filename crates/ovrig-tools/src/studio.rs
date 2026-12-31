@@ -53,6 +53,7 @@ use handed::Handed;
 use listing::Listing;
 use look::Dot;
 use many::Gather;
+use ovrig_core::touch::Setting;
 use ovrig_core::{Command, Panel, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, StrokePoint, TextInput};
 use ovrig_overlay::icons::Icon;
@@ -1339,8 +1340,13 @@ impl Studio {
     // On the skin.
 
     /// Whether a hand with this device draws, or only turns the camera.
-    fn draws(&self, device: PointerDevice) -> bool {
-        device != PointerDevice::Touch || !self.pen_seen
+    fn draws(&self, session: &Session, device: PointerDevice) -> bool {
+        device != PointerDevice::Touch
+            || match session.touch.get(Setting::Brush) {
+                "paints" => true,
+                "camera" => false,
+                _ => !self.pen_seen,
+            }
     }
 
     /// Whether a place is the tool's to work in: no other panel is there.
@@ -1980,7 +1986,7 @@ impl Studio {
                 if self.picking() {
                     return Ok(self.pick(ctx, *position));
                 }
-                if !self.draws(*device) {
+                if !self.draws(ctx.session, *device) {
                     return Ok(true);
                 }
                 if self.pointing() {
@@ -2015,7 +2021,7 @@ impl Studio {
                     return Ok(true);
                 }
                 self.drop_drag(ctx);
-                if self.draws(*device) {
+                if self.draws(ctx.session, *device) {
                     if self.picking() {
                         self.begin_gather(ctx, *device, at);
                         return Ok(true);
@@ -2653,7 +2659,7 @@ impl Tool for Studio {
             && !self.picking()
             && !self.pointing()
             && !self.before()
-            && self.draws(device)
+            && self.draws(ctx.session, device)
             && self.free(ctx, at);
         // On a mesh still being made ready too: the stroke is held for it.
         let rests = !self.road.moving() && !ctx.session.unsettled();
@@ -2698,7 +2704,7 @@ impl Tool for Studio {
         if !ready {
             return false;
         }
-        if drag && !self.draws(device) {
+        if drag && !self.draws(ctx.session, device) {
             return true;
         }
         drag || (self.work.as_ref()).is_some_and(|w| w.pen().under(ctx, at).is_some())
@@ -2720,7 +2726,7 @@ impl Tool for Studio {
         let begins = ctx.session.workspace == WORKSPACE
             && ctx.session.mesh_panel == INFO.id
             && self.drag.is_none()
-            && self.draws(device)
+            && self.draws(ctx.session, device)
             && self.free(ctx, at)
             && !self.before();
         // A stroke does not wait for the rig to have gone all the way: it is

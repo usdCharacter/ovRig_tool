@@ -14,6 +14,7 @@ mod pictures;
 pub use live::draws;
 pub mod view_cube;
 
+use ovrig_core::touch::Setting;
 use ovrig_core::{SelectMode, Session};
 use ovrig_input::Gesture;
 use ovrig_overlay::{layers, theme, Closer, DrawList, Hud, MarkingMenu, MenuContent, MenuOutcome};
@@ -1061,6 +1062,15 @@ impl Viewport {
         {
             // Two fingers over a panel that has no use for them.
             self.fingers(*pan, *scale, *rotate);
+            return Ok(());
+        }
+        // One finger over nothing, for a user who turns the camera with it.
+        if let Gesture::DragBegin { device, point, .. } = gesture {
+            let turns = session.touch.get(Setting::Drag) == "orbit";
+            if *device == PointerDevice::Touch && turns && !self.claimed(gesture) {
+                self.navigating = Some((NavMode::Orbit, point.position));
+                self.cube.cancel_orbit();
+            }
             return Ok(());
         }
         if !self.tap_offered(gesture) {
