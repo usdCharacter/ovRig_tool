@@ -43,6 +43,8 @@ struct Ground {
     refuses: bool,
     /// How far two numbers that say the same are apart.
     within: f32,
+    /// How long it may take to come to rest.
+    patience: std::time::Duration,
 }
 
 /// Numbers that are the same for a seed on every machine.
@@ -211,7 +213,7 @@ impl<'a> Walk<'a> {
             if !still {
                 std::thread::yield_now();
             }
-            let long = began.elapsed().as_secs() >= 20;
+            let long = began.elapsed() >= self.ground.patience;
             assert!(!long, "never at rest: {said} {:?}", self.log);
         }
     }
@@ -659,6 +661,7 @@ fn plain() -> Ground {
         itself: false,
         refuses: true,
         within: 1e-3,
+        patience: std::time::Duration::from_secs(20),
     }
 }
 
@@ -695,12 +698,25 @@ fn rig() -> Ground {
         itself: false,
         refuses: false,
         within: 5e-3,
+        // How a shape stands is found again and again, up to 8 s apart, while
+        // other walks edit: they share one lock, as one app's scenes do.
+        patience: std::time::Duration::from_secs(90),
     }
+}
+
+/// One of the walks on a rig at a time. Every edit of one has the others' work
+/// aside begin again, and three at once on a small machine never came to rest.
+#[cfg(feature = "native-scene")]
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static RIGS: Mutex<()> = Mutex::new(());
+    // One that failed says so by itself.
+    RIGS.lock().unwrap_or_else(|failed| failed.into_inner())
 }
 
 #[cfg(feature = "native-scene")]
 #[test]
 fn strokes_kept_in_the_hand_end_on_a_rig_as_if_each_was_written_at_pen_up() {
+    let _alone = alone();
     let ground = rig();
     let failed = [
         ("one_place_for_both", one_place_for_both()),
@@ -723,6 +739,7 @@ fn strokes_on_the_mesh_itself_end_as_if_each_was_written_at_pen_up() {
 #[cfg(feature = "native-scene")]
 #[test]
 fn strokes_on_the_mesh_itself_end_on_a_rig_as_if_each_was_written_at_pen_up() {
+    let _alone = alone();
     let ground = Ground {
         name: "rig_itself",
         itself: true,
@@ -748,6 +765,7 @@ fn begun_on_what_was_drawn() -> Vec<Act> {
 #[cfg(feature = "native-scene")]
 #[test]
 fn strokes_on_a_mesh_at_rest_end_on_a_rig_as_if_each_was_written_at_pen_up() {
+    let _alone = alone();
     fn straight(layer: &str) -> Result<Box<dyn Scene + Send>> {
         let strip = include_str!("strip.usda");
         let bent = "double avars:rz = 90";

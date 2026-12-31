@@ -2480,7 +2480,7 @@ ovRig_tool/
 
 C++: ovRig is its own CMake project. With `OVRIG_WITH_USD=ON` (the default)
 it finds the RigExec SDK that usdRig installs, with
-`find_package(rigExec 0.2 CONFIG)`, and through it OpenUSD. `ovrigScene`
+`find_package(rigExec 0.3 CONFIG)`, and through it OpenUSD. `ovrigScene`
 links `rigExec::rigExec` and `rigExec::rigExecScene` and also compiles one
 usdRig source, `libs/rigExecImaging/touchPoseMesh.cpp`, from the usdRig
 checkout named by `USDRIG_SOURCE_DIR` (default `extern/usdRig`), so that it

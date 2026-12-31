@@ -51,7 +51,7 @@ if (OVRIG_WITH_USD)
         if (NOT CMAKE_CROSSCOMPILING)
             find_package(OpenGL REQUIRED)
         endif()
-        find_package(rigExec 0.2 CONFIG REQUIRED)
+        find_package(rigExec 0.3 CONFIG REQUIRED)
         if (NOT rigExec_WITH_USD)
             message(FATAL_ERROR
                 "OVRIG_WITH_USD needs a RigExec SDK built with OVRIG_WITH_USD "
