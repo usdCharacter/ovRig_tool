@@ -16,7 +16,7 @@ use ovrig_core::{
 use ovrig_input::{Action, Gesture, GestureRecognizer, InputMap, KeyChord, TextInput, QUIT};
 use ovrig_overlay::DrawList;
 use ovrig_render::{raster, Backend, Image, NativeWindow, PresentApi, PresentOptions};
-use ovrig_scene::{Away, Landed, Left, Memo, NullScene, Recording, Scene, TakenBack};
+use ovrig_scene::{Away, Landed, Left, Memo, NullScene, Recording, Scene, ShapesCopy, TakenBack};
 use ovrig_timeline::Timeline;
 use ovrig_tools::{remembered::Remembered, Brushed};
 use ovrig_types::{
@@ -539,6 +539,10 @@ fn ended(gesture: Gesture) -> Gesture {
 /// mesh no longer selected, in seconds: the rig they are on is as large as the
 /// scene's.
 const KEEP_SHAPES: f64 = 30.0;
+
+/// The most a frame spends copying the rig for a shape that is sculpted next,
+/// in milliseconds. Some steps of it take a few more.
+const COPY_BUDGET_MS: f64 = 3.0;
 
 /// The most a frame spends sampling inputs for the background workers that
 /// warm the frames around the playhead, in milliseconds.
@@ -1088,6 +1092,23 @@ impl App {
         let waits = |held: &Held| matches!(held, Held::Gesture(Gesture::DragBegin { .. }));
         self.recognizer.dragging() && !self.viewport.steering() && !self.held.iter().any(waits)
             || self.panels_in_hand()
+    }
+
+    /// Has the compiled rig copied, a little a frame, for the first shape that
+    /// is sculpted: while the hand is still in a rigging workspace, of the mesh
+    /// that is selected or whose shapes are, and in any frame once a shape is
+    /// in hand and waits for it. Compiling it instead takes seconds.
+    fn copy_for_shapes(&mut self) {
+        let rests = self.session.workspace.starts_with("rig.")
+            && self.is_still()
+            && !self.recognizer.pressed()
+            && !self.session.playing;
+        let lead = self.session.selection.lead().filter(|_| rests);
+        let copy = self.scene.shapes_copy(lead, COPY_BUDGET_MS);
+        // Kept as long as one a brush had made, not made again and again.
+        if lead.is_some() && copy != ShapesCopy::None {
+            (self.shapes_of, self.shapes_seen) = (lead, self.clock);
+        }
     }
 
     /// Lets go of the rig that sculpted shapes are measured on, some time
@@ -4458,6 +4479,7 @@ impl App {
         }
         if !leaves {
             self.let_go_of_shapes(now);
+            self.copy_for_shapes();
             return Ok(());
         }
         // One errand at a time: the commits, then what waited behind them.
@@ -7821,6 +7843,27 @@ mod tests {
         app.frame(app.clock + 2.0, 0.016).unwrap();
         app.freeing.take().unwrap().join().unwrap();
         assert!(app.scene.shapes_ahead(body).is_some(), "then it is freed");
+    }
+
+    /// The rig is copied for the shapes of what is selected, but not from under
+    /// a hand, nor where nobody sculpts.
+    #[test]
+    fn the_rig_is_copied_for_shapes_while_the_hand_is_still() {
+        let copy = |workspace: &str, apart: f64, frames: usize| {
+            let (mut app, body) = app_over_the_body(workspace);
+            app.session
+                .selection
+                .apply(ovrig_core::SelectMode::Replace, &[body]);
+            app.touched_at = app.clock;
+            for _ in 0..frames {
+                app.frame(app.clock + apart, 0.016).unwrap();
+            }
+            let kept = app.shapes_of == Some(body);
+            (app.scene.shapes_copy(Some(body), 1.0), kept)
+        };
+        assert_eq!(copy("rig.rig", 1.0, 4), (ShapesCopy::Made, true));
+        assert_eq!(copy("rig.rig", 0.01, 4), (ShapesCopy::Coming, false));
+        assert_eq!(copy("animate", 1.0, 4), (ShapesCopy::Coming, false));
     }
 
     #[test]

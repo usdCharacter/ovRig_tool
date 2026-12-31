@@ -151,6 +151,19 @@ fn guide_collapsed(scales: [Option<f64>; 3]) -> bool {
     scales.iter().all(|scale| *scale == Some(0.0))
 }
 
+/// How far a copy of a rig is, for `Scene::shapes_copy`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapesCopy {
+    /// Nothing given has shapes, nor waits for a copy.
+    None,
+    /// Ask again in the next frame.
+    Coming,
+    /// The rig changes too often, or cannot be copied.
+    Refused,
+    /// It is there, or a shape has the rig open.
+    Made,
+}
+
 /// The scene interface. All edits go through [`Scene::apply`], one
 /// transaction per undo step.
 pub trait Scene {
@@ -982,6 +995,15 @@ pub trait Scene {
     fn shapes_ahead(&mut self, mesh: PathId) -> Option<Box<dyn FnOnce() + Send>> {
         let _ = mesh;
         None
+    }
+
+    /// Copies the compiled rig of a mesh's shapes for so many milliseconds
+    /// (`ovrig_scene_shapes_copy`), of the mesh or what moves it by them. For
+    /// each frame the scene is there for: a shape taken in hand waits for it
+    /// and has its rig copied first, with nothing given too.
+    fn shapes_copy(&mut self, of: Option<PathId>, milliseconds: f64) -> ShapesCopy {
+        let _ = (of, milliseconds);
+        ShapesCopy::None
     }
 
     /// What there is to do for a mesh to be opened for a brush at once,
@@ -1980,6 +2002,7 @@ pub struct NullScene {
     sculpted: Option<SculptResult>,
     /// What [`Scene::shapes_ahead`] gives has been done.
     shapes_ready: Arc<AtomicBool>,
+    copied: u32,
     /// The shapes are being listed, as far as it says.
     listing: Arc<AtomicBool>,
     shaped: Option<ShapeResult>,
@@ -2472,6 +2495,7 @@ impl NullScene {
             shapes_follow: false,
             sculpted: None,
             shapes_ready: Arc::default(),
+            copied: 0,
             listing: Arc::default(),
             shaped: None,
             skinned: None,
@@ -5358,6 +5382,21 @@ impl Scene for NullScene {
             return None;
         }
         Some(Box::new(move || ready.store(true, Ordering::Relaxed)))
+    }
+
+    /// It takes three calls.
+    fn shapes_copy(&mut self, of: Option<PathId>, _milliseconds: f64) -> ShapesCopy {
+        let shaped = |d: &&Deformer| of == Some(d.mesh) || of == Some(d.mover);
+        let movers = self.deformers.iter().filter(shaped);
+        if !(movers.into_iter()).any(|d| d.type_name == "RigExecBlendShapeMover") {
+            return ShapesCopy::None;
+        }
+        self.copied += 1;
+        if self.copied < 3 {
+            ShapesCopy::Coming
+        } else {
+            ShapesCopy::Made
+        }
     }
 
     fn shapes_ready(&mut self) -> bool {

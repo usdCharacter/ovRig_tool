@@ -11,7 +11,7 @@
 //! The answers are from before the edit reached the stage, but with the
 //! hand's preview still up, so they are what the stage will say.
 
-use crate::{LiveJoin, PictureJob, Scene, Sculpt, TakenBack};
+use crate::{LiveJoin, PictureJob, Scene, Sculpt, ShapesCopy, TakenBack};
 use ovrig_core::Transaction;
 use ovrig_types::math;
 use ovrig_types::{
@@ -636,6 +636,9 @@ questions! {
     }
     fn shapes_ahead(&mut self, mesh: PathId) -> Option<Box<dyn FnOnce() + Send>> {
         self.scene.shapes_ahead(mesh)
+    }
+    fn shapes_copy(&mut self, of: Option<PathId>, milliseconds: f64) -> ShapesCopy {
+        self.scene.shapes_copy(of, milliseconds)
     }
     fn sculpt_ahead(&mut self, mesh: PathId) -> Option<Box<dyn FnOnce() + Send>> {
         self.scene.sculpt_ahead(mesh)

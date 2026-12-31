@@ -3129,6 +3129,116 @@ CheckDropped(const std::string &file)
     Check(saved, "a file is saved and closed while a brush's rig compiles");
 }
 
+// The rig of a shape in hand is a copy of the scene's, made by the thread that
+// has the scene, a little in each frame. The shape stands as on one that was
+// compiled, whatever is edited, undone or drawn while the copy is on its way.
+void
+CheckCopied(const std::string &file)
+{
+    using Clock = std::chrono::steady_clock;
+    ovrig_scene_t *scene = Open(file);
+    if (!scene) {
+        Check(false, "the strip opens to have its rig copied");
+        return;
+    }
+    const std::string untouched = LayerText(scene, file);
+    const ovrig_path_id_t mesh = Id(scene, "/Asset/Strip"),
+                          turned = Id(scene, "/Asset/Rig/Elbow.avars:rz"),
+                          full = Id(scene, "/Asset/Rig/Shapes/Bend/Full");
+    const ovrig_sculpt_desc_t of = Target(OVRIG_SCULPT_SHAPE, mesh, full);
+    const auto drawn = [&](ovrig_sculpt_t *sculpt, ovrig_stroke_t *stroke) {
+        *stroke =
+            Stroke(sculpt, Brush(OVRIG_BRUSH_INFLATE, 0.8f), {At(3, 1.1, 1)});
+        return Values(sculpt);
+    };
+    ovrig_stroke_t stroke;
+    ovrig_sculpt_t *sculpt = Ready(scene, of);
+    const std::vector<float> compiled = drawn(sculpt, &stroke);
+    Check(Land(scene, stroke) == OVRIG_OK, "a stroke lands on a compiled rig");
+    const std::string told = LayerText(scene, file);
+    Check(ovrig_scene_undo(scene) == OVRIG_OK, "and is undone");
+    ovrig_sculpt_close(sculpt);
+    DoneWithShapes(scene);
+
+    const auto stands = [&] {
+        ovrig_sculpt_pose_t pose;
+        return ovrig_sculpt_pose(sculpt, &pose) == OVRIG_OK;
+    };
+    const auto step = [&] {
+        ovrig_copy_state_t state = OVRIG_COPY_REFUSED;
+        Check(ovrig_scene_shapes_copy(scene, mesh, 1.0, &state) == OVRIG_OK,
+              "the rig is copied a little");
+        return state;
+    };
+    double angle = 0, slowest = 0;
+    bool waited = true, same = true, landed = true, found = true;
+    // 0: the copy is there before the shape is. 1: it is made for the hand. 2:
+    // an edit and its undo come while it is. 3: the stroke lands before it is.
+    // 4: the shape is put away again.
+    for (int round = 0; round < 25; ++round) {
+        const int how = round % 5;
+        ovrig_copy_state_t state = step();
+        for (int frame = 0; how == 0 && frame < 5000 &&
+                            state != OVRIG_COPY_MADE;
+             ++frame) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            state = step();
+        }
+        ovrig_scene_sculpt_open(scene, &of, &sculpt);
+        std::thread([&] { ovrig_sculpt_prepare(sculpt); }).join();
+        ovrig_standing_t *standing = nullptr;
+        ovrig_sculpt_standing(sculpt, &standing);
+        std::thread finding([standing] {
+            ovrig_standing_find(standing);
+            ovrig_standing_close(standing);
+        });
+        if (how == 4) {
+            ovrig_sculpt_close(sculpt);
+            finding.join();
+            DoneWithShapes(scene);
+            continue;
+        }
+        if (how == 1 && round < 10) {
+            // Nobody copies, so it waits and does not compile.
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            waited &= !stands();
+        }
+        for (int frame = 0; how != 3 && frame < 5000 && !stands(); ++frame) {
+            const auto t = Clock::now();
+            step();
+            slowest = std::max(slowest, Ms(t));
+            if (how == 2 && frame < 60 && frame % 20 == round % 20) {
+                angle += 0.5;
+                ovrig_edit_t *edit = nullptr;
+                landed &=
+                    ovrig_scene_begin_edit(scene, Str("Turn"), &edit) ==
+                        OVRIG_OK &&
+                    ovrig_edit_set_doubles(edit, turned, kNan, &angle, 1) ==
+                        OVRIG_OK &&
+                    ovrig_edit_commit(edit) == OVRIG_OK &&
+                    ovrig_scene_undo(scene) == OVRIG_OK;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const std::vector<float> made = drawn(sculpt, &stroke);
+        same &= made.size() == compiled.size() && Apart(made, compiled) < 1e-6;
+        landed &= Land(scene, stroke) == OVRIG_OK;
+        same &= LayerText(scene, file) == told;
+        landed &= ovrig_scene_undo(scene) == OVRIG_OK;
+        finding.join();
+        found &= stands();
+        ovrig_sculpt_close(sculpt);
+        DoneWithShapes(scene);
+    }
+    std::printf("the slowest step of a copy: %.1f ms\n", slowest);
+    Check(waited, "a shape in hand waits for the copy of its rig");
+    Check(found, "and is found to stand once that is there");
+    Check(landed, "strokes and edits land while a rig is copied");
+    Check(same, "and write what they do on one that was compiled");
+    Check(LayerText(scene, file) == untouched, "with nothing left behind");
+    ovrig_scene_close(scene);
+}
+
 // A shape is put down after a stroke that landed, and its rig let go of on a
 // thread while the scene is edited and undone. What it held is freed beside
 // that. Another is taken in hand at once and stands as the first one did.
@@ -3960,6 +4070,7 @@ main(int argc, char **argv)
     const std::string fine = (folder / "fine.usda").u8string();
     std::ofstream(fine, std::ios::binary) << ShapeRig(301, 201);
     CheckDropped(fine);
+    CheckCopied(fine);
     if (gFailures) {
         std::fprintf(stderr, "%d failure(s)\n", gFailures);
         return 1;

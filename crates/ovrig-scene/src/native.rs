@@ -3,7 +3,7 @@
 #![allow(unsafe_code)]
 
 use crate::recall::{asked, Answer, Memo};
-use crate::{PictureJob, PosePacket, Scene, Sculpt, TakenBack, Trial};
+use crate::{PictureJob, PosePacket, Scene, Sculpt, ShapesCopy, TakenBack, Trial};
 use ovrig_core::{Command, Transaction};
 use ovrig_sys as sys;
 use ovrig_types::math::{self, Avars, RotationOrder};
@@ -4074,6 +4074,21 @@ impl Scene for NativeScene {
         // SAFETY: a live scene; raw outlives the call.
         let given = unsafe { sys::ovrig_scene_shapes_ahead(self.raw, mesh.0, &mut raw) };
         (given == 0 && !raw.is_null()).then(|| NativeStanding(raw).finds())
+    }
+
+    fn shapes_copy(&mut self, of: Option<PathId>, milliseconds: f64) -> ShapesCopy {
+        let of = of.map_or(0, |of| of.0);
+        let mut state = 0;
+        // SAFETY: a live scene; state outlives the call.
+        let status =
+            unsafe { sys::ovrig_scene_shapes_copy(self.raw, of, milliseconds, &mut state) };
+        match state {
+            _ if status != 0 => ShapesCopy::None,
+            1 | 2 => ShapesCopy::Coming,
+            3 => ShapesCopy::Refused,
+            4 => ShapesCopy::Made,
+            _ => ShapesCopy::None,
+        }
     }
 
     fn sculpt_ahead(&mut self, mesh: PathId) -> Option<Box<dyn FnOnce() + Send>> {

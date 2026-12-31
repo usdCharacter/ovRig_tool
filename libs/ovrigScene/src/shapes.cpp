@@ -190,9 +190,32 @@ AwaitFreed()
 }
 
 RigSession::RigSession(UsdStageRefPtr stage, SdfPath rig,
-                       std::shared_ptr<const std::atomic<uint64_t>> edits)
-    : _stage(std::move(stage)), _rig(std::move(rig)), _edits(std::move(edits))
+                       std::shared_ptr<const std::atomic<uint64_t>> edits,
+                       std::shared_ptr<const std::atomic<bool>> copies)
+    : _stage(std::move(stage)), _rig(std::move(rig)), _edits(std::move(edits)),
+      _copies(std::move(copies))
 {
+}
+
+void
+RigSession::Give(std::shared_ptr<rigExec::RigExecRigCopy> copy)
+{
+    _uncopied = false;
+    const std::lock_guard<std::mutex> held(_copying);
+    _copy = std::move(copy);
+}
+
+std::shared_ptr<rigExec::RigExecRigCopy>
+RigSession::_Copy() const
+{
+    const std::lock_guard<std::mutex> held(_copying);
+    return _copy && _copy->Stands() ? _copy : nullptr;
+}
+
+bool
+RigSession::TakesCopy() const
+{
+    return !_open && !_Copy();
 }
 
 RigSession::~RigSession()
@@ -209,8 +232,17 @@ RigSession::Open(std::string *why)
     const uint64_t now = Edits();
     if (!_session && _seen != now) {
         try {
-            _session =
-                rigExec::RigExecSculptSession::Open(_stage, _rig, &_why);
+            if (const std::shared_ptr<rigExec::RigExecRigCopy> copy = _Copy()) {
+                _session = rigExec::RigExecSculptSession::Open(_stage, _rig,
+                                                               copy, &_why);
+            }
+            if (!_session) {
+                _session =
+                    rigExec::RigExecSculptSession::Open(_stage, _rig, &_why);
+            }
+            _open = bool(_session);
+            const std::lock_guard<std::mutex> held(_copying);
+            _copy.reset();
         } catch (const rigExec::RigExecStageReadingStopped &) {
             throw; // it says nothing of the rig
         } catch (const std::exception &error) {
@@ -234,7 +266,7 @@ RigSession::Warm()
     }
     const LayerLock lock;
     CloseShapes();
-    if (!Due()) {
+    if (!Due() || (!_session && _ForCopy())) {
         return;
     }
     // One that is stopped is good for nothing, so not a session that a shape
@@ -264,9 +296,26 @@ RigSession::WarmBetween(const std::function<bool()> &left)
     using Clock = std::chrono::steady_clock;
     // Someone who poses with a brush in hand has the machine compile once in
     // a while and not without end. A stroke that lands compiles by itself.
+    struct Awaiting {
+        std::atomic<int> &count;
+        ~Awaiting()
+        {
+            --count;
+        }
+    } const awaiting{_awaits};
+    ++_awaits;
     for (std::chrono::milliseconds rest = 250ms; Due() && !left();
          rest = std::min<std::chrono::milliseconds>(2 * rest, 8s)) {
+        while (!_open && _ForCopy() && Due() && !left()) {
+            std::this_thread::sleep_for(2ms);
+        }
+        const bool copied = bool(_Copy());
         Warm();
+        if (copied) {
+            rest = 125ms; // the copier says when to go on
+            std::this_thread::sleep_for(2ms);
+            continue;
+        }
         const Clock::time_point until = Clock::now() + rest;
         while (Due() && !left() && Clock::now() < until) {
             std::this_thread::sleep_for(20ms);
@@ -280,6 +329,7 @@ RigSession::_Drop()
     if (_session) {
         const std::lock_guard<std::mutex> held(ToClose().mutex);
         ToClose().left.sessions.push_back(std::move(_session));
+        _open = false;
     }
     CloseShapes();
 }
