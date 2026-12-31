@@ -110,7 +110,9 @@ pub fn builtin() -> Vec<Workspace> {
             tools: vec![
                 "outliner",
                 "munge",
+                "picker",
                 "control_wires",
+                "touch_pose",
                 "layer_stack",
                 "layer_opinions",
                 "composition_arcs",
@@ -130,7 +132,9 @@ pub fn builtin() -> Vec<Workspace> {
                 "studio",
                 "munge",
                 "gizmo",
+                "picker",
                 "control_wires",
+                "touch_pose",
                 "exec_stack",
                 "deformer_toggles",
                 "weights",
@@ -152,7 +156,9 @@ pub fn builtin() -> Vec<Workspace> {
             tools: vec![
                 "noodles",
                 "munge",
+                "picker",
                 "control_wires",
+                "touch_pose",
                 "outliner",
                 "layer_stack",
                 "layer_opinions",
@@ -374,14 +380,23 @@ impl Host {
             .flat_map(|t| t.menu_rows(session))
             .chain(closed)
             .collect();
+        // The view's own switches together, over the operators of a mesh,
+        // which can be a great many.
+        let mut switches: Vec<MenuRow> = Vec::new();
+        rows.retain(|row| {
+            let ours = SWITCHES.contains(&row.id.as_str());
+            if ours {
+                switches.push(row.clone());
+            }
+            !ours
+        });
         if session.materials_offered {
-            // Over the operators of a mesh, which can be a great many.
-            let at = rows.iter().position(|row| row.header);
-            let row = MenuRow::new(MATERIALS, "Materials")
-                .state(session.materials)
-                .staying();
-            rows.insert(at.unwrap_or(rows.len()), row);
+            let row = MenuRow::new(MATERIALS, "Materials");
+            switches.push(row.state(session.materials).staying());
         }
+        let at = rows.iter().position(|row| row.header);
+        let at = at.unwrap_or(rows.len());
+        rows.splice(at..at, switches);
         rows
     }
 
@@ -481,6 +496,8 @@ pub fn set_key(session: &mut Session, scene: &mut dyn Scene) -> Result<()> {
 /// The command that draws meshes in the colours of their materials, or in
 /// their own.
 pub const MATERIALS: &str = "view.materials";
+/// The rows that switch what the view offers, listed next to that one.
+const SWITCHES: [&str; 2] = ["picker.toggle", "touch_pose.toggle"];
 
 /// Playback items on the marking menu: play, loop, real time or every
 /// frame, and jumps to the playback range's ends.
@@ -1867,6 +1884,8 @@ mod tests {
             labels(&host, &session),
             [
                 "Properties",
+                "Picker",
+                "Touch Pose",
                 "Shapes here",
                 "ElbowBulge_L",
                 "New shape at this pose",
@@ -1881,7 +1900,7 @@ mod tests {
         // A tap on the blend shape operator opens it: its tools, and no
         // one else's.
         let view = ViewState::default();
-        let bulge = host.menu_rows(&session)[8].id.clone();
+        let bulge = host.menu_rows(&session)[10].id.clone();
         host.dispatch(
             vec![ViewportEvent::MenuChosen(bulge)],
             &mut session,
@@ -1895,6 +1914,8 @@ mod tests {
             labels(&host, &session),
             [
                 "Properties",
+                "Picker",
+                "Touch Pose",
                 "Shapes here",
                 "ElbowBulge_L",
                 "New shape at this pose",
@@ -1910,9 +1931,9 @@ mod tests {
             ]
         );
         let rows = host.menu_rows(&session);
-        assert!(rows[9].sub && rows[10].sub && rows[11].sub && !rows[12].sub);
-        assert_eq!(rows[8].open, Some(true));
-        assert_eq!(rows[7].open, Some(false));
+        assert!(rows[11].sub && rows[12].sub && rows[13].sub && !rows[14].sub);
+        assert_eq!(rows[10].open, Some(true));
+        assert_eq!(rows[9].open, Some(false));
     }
 
     #[test]

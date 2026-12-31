@@ -843,7 +843,8 @@ impl Viewport {
 
     /// Opens a tool's own menu in place of the workspace's. It is read again
     /// from the tool, not from the workspace, when a setting on it changes.
-    pub fn open_menu(&mut self, menu: MarkingMenu) {
+    pub fn open_menu(&mut self, mut menu: MarkingMenu) {
+        menu.settle();
         self.menu = Some(menu);
         self.menu_of_tool = true;
     }
@@ -871,6 +872,7 @@ impl Viewport {
             let content = content.into();
             menu.relabel(content.items);
             menu.set_rows(content.rows);
+            menu.settle();
         }
     }
 
@@ -1167,6 +1169,7 @@ impl Viewport {
                 let mut menu = MarkingMenu::open(content.items, *position);
                 menu.set_rows(content.rows);
                 menu.bounds = Some(self.rect);
+                menu.settle();
                 self.menu = Some(menu);
                 self.menu_of_tool = false;
             }

@@ -4264,17 +4264,9 @@ impl App {
         if wired.is_some() {
             return wired;
         }
-        let (origin, direction) = view.ray(position);
-        if let Some(hit) = self.scene.touch_cast(origin, direction) {
-            let regions = self.scene.touch_regions();
-            let touched = regions
-                .iter()
-                .find(|r| r.region == hit.region)
-                .map(|r| r.control)
-                .filter(|c| c.is_valid() && !self.session.hidden.contains(c));
-            if touched.is_some() {
-                return touched;
-            }
+        let touched = self.touched_control(position);
+        if touched.is_some() {
+            return touched;
         }
         let mut best: Option<(f32, ovrig_types::PathId)> = None;
         for rig in self.scene.rigs() {
@@ -4303,22 +4295,36 @@ impl App {
         best.map(|(_, prim)| prim)
     }
 
+    /// The control whose touch region on the character is under a window
+    /// position.
+    fn touched_control(&mut self, position: ovrig_types::Vec2) -> Option<ovrig_types::PathId> {
+        let (origin, direction) = self.viewport.view().ray(position);
+        let hit = self.scene.touch_cast(origin, direction)?;
+        let regions = self.scene.touch_regions();
+        (regions.iter())
+            .find(|r| r.region == hit.region)
+            .map(|r| r.control)
+            .filter(|c| c.is_valid() && !self.session.hidden.contains(c))
+    }
+
     /// Aims the menu about to open at what is under `position`. Over a
     /// control the menu is that control's: it becomes the selection unless
     /// it is already part of it, so the menu acts on what it was opened on.
     /// In a rigging workspace it is the same for the mesh under the pen,
-    /// and the mesh comes first: a click there selects the mesh, since
-    /// touch posing and the control wires are Animate's, and the menu is
-    /// about what a click at the same place selects. Over anything else
+    /// and the mesh comes first, but for a touch region while Touch Pose is
+    /// on there: the menu is about what a click at the same place selects. Over anything else
     /// the menu is the scene's, and the selection is set aside while the
     /// items are gathered; it is handed back to put in place again.
     /// Returns the menu's title too.
     fn aim_menu(&mut self, position: ovrig_types::Vec2) -> (String, Option<ovrig_core::Selection>) {
         self.session.menu_at = Some(position);
-        let under = match self.mesh_under(position) {
-            Some(mesh) => Some(mesh),
-            None => self.control_under(position),
-        };
+        // With Touch Pose on there, a click on a region is its control's.
+        let touching =
+            self.session.workspace != "animate" && ovrig_tools::touch_pose::active(&self.session);
+        let touched = touching.then(|| self.touched_control(position)).flatten();
+        let under = touched
+            .or_else(|| self.mesh_under(position))
+            .or_else(|| self.control_under(position));
         match under {
             Some(prim) => (self.aim_at(prim), None),
             None => {
@@ -7884,7 +7890,7 @@ mod tests {
         assert!(
             menu.contains(
                 " row=Properties row=New_shape_at_this_pose row=Sculpt_the_mesh_itself \
-                 row=Subsets:none row=Materials:on \
+                 row=Subsets:none row=Picker:off row=Touch_Pose:off row=Materials:on \
                  header=Operators_on_Body row=skin:Matrix:on:shut row=bulge:BlendShape:off:shut"
             ),
             "{menu}"
@@ -7892,16 +7898,17 @@ mod tests {
 
         // The wheel over the open menu moves its list, not the camera.
         let eye = app.viewport.camera;
-        assert!(menu.contains(" rows=9 lines=9 top=0 shown=9 "), "{menu}");
+        assert!(menu.contains(" rows=11 lines=10 top=0 shown=9 "), "{menu}");
         app.scroll(-1.0).unwrap();
         assert_eq!(app.viewport.camera, eye);
+        app.scroll(1.0).unwrap();
 
-        // The skin's row is the seventh line, under the mesh's own rows and
+        // The skin's row is the eighth line, under the mesh's own rows and
         // the operators' title: its label selects the
         // operator and opens it on its tools, its dot turns it off, and
         // the menu stays up for both.
         let skin = app.scene.path_id("/Rig/Deform/skin").unwrap();
-        let row = list_line(&app, 6, 0.5);
+        let row = list_line(&app, 7, 0.5);
         tap(&mut app, row).unwrap();
         assert_eq!(app.session.selection.items(), &[skin]);
         assert!(app.viewport.menu_open());
@@ -7910,7 +7917,7 @@ mod tests {
             menu.contains(" row=skin:Matrix:on:open sub=Weights row=bulge"),
             "{menu}"
         );
-        let dot = list_line(&app, 6, 0.06);
+        let dot = list_line(&app, 7, 0.06);
         tap(&mut app, dot).unwrap();
         let menu = app.viewport.describe_menu();
         assert!(menu.contains(" row=skin:Matrix:off:open "), "{menu}");
@@ -7958,7 +7965,7 @@ mod tests {
         assert!(menu.starts_with("open title=skin_on_Body "), "{menu}");
         // The menu is the mesh's all the same.
         assert!(
-            menu.contains(" row=Subsets:none row=Materials:on header=Operators_on_Body "),
+            menu.contains(" row=Subsets:none row=Picker:off row=Touch_Pose:off row=Materials:on header=Operators_on_Body "),
             "{menu}"
         );
         // Anything else selected gives way to the mesh, as before.

@@ -42,7 +42,7 @@
 use crate::{picker, Tool, ToolContext, ToolInfo};
 use ovrig_core::{SelectMode, Session};
 use ovrig_input::Gesture;
-use ovrig_overlay::layers;
+use ovrig_overlay::{layers, MenuRow};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{math, PathId, Rect, Result, Rgba, TouchRegion, Vec2};
@@ -53,7 +53,7 @@ use std::collections::HashMap;
 pub const INFO: ToolInfo = ToolInfo {
     id: "touch_pose",
     name: "Touch Pose",
-    workspaces: &["animate"],
+    workspaces: &["animate", "rig.prim_layer", "rig.rig", "rig.graph"],
     surface: "Tap or box the character's touch regions to select their controls; hover lights them",
     milestone: 3,
     replaces:
@@ -74,9 +74,19 @@ type Corner = (u32, u32);
 /// The fills sit under the gizmo and the control wires.
 const FILL_LAYER: u32 = layers::HANDLES - 1;
 
-/// Whether touch posing is on: it belongs to the animate workspace.
-fn active(session: &Session) -> bool {
+/// Whether touch posing is on: always in Animate, and in a rigging workspace
+/// once it is asked for ([`Session::touch_pose`]) and while no panel has the
+/// mesh, whose brush the skin is then for.
+pub fn active(session: &Session) -> bool {
     session.workspace == "animate"
+        || session.touch_pose
+            && INFO.workspaces.contains(&session.workspace)
+            && session.mesh_panel.is_empty()
+}
+
+/// Whether a tool's panel is over the character here.
+fn covered(session: &Session, position: Vec2) -> bool {
+    session.panels.iter().any(|p| p.contains(position))
 }
 
 /// The touch tool's state.
@@ -151,6 +161,11 @@ impl TouchPose {
             }
             None => {
                 // Through a handle there is nothing here to let go of.
+                // In a rigging workspace the skin off every region is the
+                // mesh's, for the viewport to pick.
+                if ctx.session.workspace != "animate" {
+                    return false;
+                }
                 if mode == SelectMode::Replace && !ctx.session.through_handle {
                     ctx.session.selection.apply(SelectMode::Replace, &[]);
                 }
@@ -283,8 +298,8 @@ impl TouchPose {
 
 /// The controls of every touch region a window rectangle covers: a region
 /// counts when one of its faces looks toward the camera and its centre is
-/// inside the rectangle. Empty outside the animate workspace and for
-/// hidden controls. The gizmo's marquee adds these to what it picks.
+/// inside the rectangle. Empty while touch posing is off and for hidden
+/// controls. The gizmo's marquee adds these to what it picks.
 pub fn controls_in_rect(
     scene: &mut dyn Scene,
     session: &Session,
@@ -341,6 +356,40 @@ impl Tool for TouchPose {
         &INFO
     }
 
+    fn menu_opening(&mut self, ctx: &mut ToolContext<'_>) {
+        self.refresh(ctx.scene, ctx.session);
+    }
+
+    fn menu_rows(&self, session: &Session) -> Vec<MenuRow> {
+        if session.workspace == "animate" || self.regions.is_empty() {
+            return Vec::new();
+        }
+        let row = MenuRow::new("touch_pose.toggle", "Touch Pose");
+        vec![row.state(session.touch_pose).staying().half()]
+    }
+
+    fn on_command(&mut self, ctx: &mut ToolContext<'_>, command: &str) -> Result<bool> {
+        if command != "touch_pose.toggle" || ctx.session.workspace == "animate" {
+            return Ok(false);
+        }
+        ctx.session.touch_pose = !ctx.session.touch_pose;
+        self.hover = None;
+        Ok(true)
+    }
+
+    /// A touch can switch a limb, which a rig that is being compiled holds up.
+    fn not_yet(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> bool {
+        let Gesture::Tap { position, .. } = gesture else {
+            return false;
+        };
+        ctx.session.workspace != "animate"
+            && ctx.scene.compiling()
+            && active(ctx.session)
+            && !ctx.session.playing
+            && !covered(ctx.session, *position)
+            && self.claims.iter().any(|c| c.contains(*position))
+    }
+
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
         if !active(ctx.session) {
             self.hover = None;
@@ -355,7 +404,8 @@ impl Tool for TouchPose {
                 // What is lit is what a press takes: a wire within reach of
                 // the pointer comes before the skin under it, so its
                 // control's region lights and not the one beneath.
-                self.hover = if self.busy || ctx.session.playing {
+                self.hover = if self.busy || ctx.session.playing || covered(ctx.session, *position)
+                {
                     None
                 } else if let Some(control) = ctx.session.over_wire {
                     let hidden = ctx.session.hidden.contains(&control);
@@ -372,7 +422,7 @@ impl Tool for TouchPose {
                 position,
                 modifiers,
             } => {
-                if ctx.session.playing {
+                if ctx.session.playing || covered(ctx.session, *position) {
                     return Ok(false);
                 }
                 let mode = picker::select_mode(*device, *modifiers);
@@ -616,6 +666,52 @@ mod tests {
         let mut viewport = new_viewport();
         tool.draw(&mut ctx(&mut r), &mut viewport).unwrap();
         assert!(viewport.tap_claims.is_empty());
+    }
+
+    #[test]
+    fn a_rigging_workspace_has_it_when_asked_and_leaves_bare_skin_to_the_mesh() {
+        let mut r = rig();
+        let mut tool = TouchPose::default();
+        let hand_at = region_pixel(&mut r, "Hand_touch");
+        let skin = skin_pixel(&mut r);
+        let plain = Modifiers::default();
+        // Animate has it always, with nothing to turn off.
+        assert!(!tool
+            .on_command(&mut ctx(&mut r), "touch_pose.toggle")
+            .unwrap());
+        for workspace in ["rig.prim_layer", "rig.rig", "rig.graph"] {
+            r.session.workspace = workspace;
+            r.session.touch_pose = false;
+            r.session.selection.apply(SelectMode::Replace, &[]);
+            tool.menu_opening(&mut ctx(&mut r));
+            assert_eq!(tool.menu_rows(&r.session)[0].state, Some(false));
+            assert!(!tool
+                .on_gesture(&mut ctx(&mut r), &tap(hand_at, plain))
+                .unwrap());
+            assert!(tool
+                .on_command(&mut ctx(&mut r), "touch_pose.toggle")
+                .unwrap());
+            assert_eq!(tool.menu_rows(&r.session)[0].state, Some(true));
+            assert!(tool
+                .on_gesture(&mut ctx(&mut r), &tap(hand_at, plain))
+                .unwrap());
+            assert_eq!(r.session.selection.items(), [r.hand]);
+            assert!(!tool
+                .on_gesture(&mut ctx(&mut r), &tap(skin, plain))
+                .unwrap());
+            assert_eq!(r.session.selection.items(), [r.hand]);
+            // A brush's panel has the skin, and any panel what is under it.
+            r.session.mesh_panel = "studio";
+            assert!(!tool
+                .on_gesture(&mut ctx(&mut r), &tap(hand_at, plain))
+                .unwrap());
+            r.session.mesh_panel = "";
+            r.session.panels = vec![r.view.rect];
+            assert!(!tool
+                .on_gesture(&mut ctx(&mut r), &tap(hand_at, plain))
+                .unwrap());
+            r.session.panels.clear();
+        }
     }
 
     #[test]

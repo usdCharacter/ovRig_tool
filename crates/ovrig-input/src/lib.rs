@@ -1084,6 +1084,14 @@ impl Default for InputMap {
             },
             Action::Tool("gizmo.pivot".into()),
         );
+        // Shift+T turns Touch Pose on or off in the rigging workspaces.
+        keys.insert(
+            KeyChord {
+                shift: true,
+                ..KeyChord::plain("t")
+            },
+            Action::Tool("touch_pose.toggle".into()),
+        );
         // Shift+V shows or hides the view cube.
         keys.insert(
             KeyChord {

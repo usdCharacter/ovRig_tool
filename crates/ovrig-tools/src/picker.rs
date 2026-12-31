@@ -30,7 +30,7 @@ use crate::{ikfk, Tool, ToolContext, ToolInfo};
 use hover::{Layout, TabLayout, HANDLE_RADIUS, KNOB_RADIUS};
 use ovrig_core::{Command, SelectMode, Session, Switch, Transaction};
 use ovrig_input::Gesture;
-use ovrig_overlay::{layers, theme, Closer, MenuItem};
+use ovrig_overlay::{layers, theme, Closer, MenuItem, MenuRow};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
@@ -44,7 +44,7 @@ use std::collections::{BTreeSet, HashMap};
 pub const INFO: ToolInfo = ToolInfo {
     id: "picker",
     name: "Picker",
-    workspaces: &["animate"],
+    workspaces: &["animate", "rig.prim_layer", "rig.rig", "rig.graph"],
     surface: "Tabs of buttons drawn in the viewport, each hanging off a handle; P shows them",
     milestone: 2,
     replaces: "pickerModel, pickerScene, pickerUI, pickerHoverModel, pickerHoverUI",
@@ -1060,7 +1060,23 @@ impl Tool for PickerTool {
         &INFO
     }
 
-    fn menu_items(&self, _session: &Session) -> Vec<MenuItem> {
+    fn menu_opening(&mut self, ctx: &mut ToolContext<'_>) {
+        self.refresh(ctx.scene, ctx.session);
+    }
+
+    /// In the rigging workspaces, whose wheels have no wedge to spare.
+    fn menu_rows(&self, session: &Session) -> Vec<MenuRow> {
+        if session.workspace == "animate" || self.pickers.is_empty() {
+            return Vec::new();
+        }
+        let row = MenuRow::new("picker.toggle", "Picker");
+        vec![row.state(self.showing()).staying().half()]
+    }
+
+    fn menu_items(&self, session: &Session) -> Vec<MenuItem> {
+        if session.workspace != "animate" {
+            return Vec::new();
+        }
         let show = if self.showing() {
             "Hide picker"
         } else {

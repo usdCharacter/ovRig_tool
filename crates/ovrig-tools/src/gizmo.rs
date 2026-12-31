@@ -80,6 +80,8 @@ pub enum Orientation {
 }
 
 impl Orientation {
+    const ALL: [Orientation; 3] = [Orientation::World, Orientation::Object, Orientation::Parent];
+
     fn next(self) -> Orientation {
         match self {
             Orientation::World => Orientation::Object,
@@ -110,6 +112,8 @@ pub enum GroupPivot {
 }
 
 impl GroupPivot {
+    const ALL: [GroupPivot; 3] = [GroupPivot::Center, GroupPivot::Lead, GroupPivot::Individual];
+
     fn next(self) -> GroupPivot {
         match self {
             GroupPivot::Center => GroupPivot::Lead,
@@ -1435,26 +1439,40 @@ impl Tool for Gizmo {
     }
 
     fn menu_items(&self, _session: &Session) -> Vec<MenuItem> {
-        let orient = format!("Orientation: {}", self.settings.orientation.label());
-        let pivot = format!("Pivot: {}", self.settings.pivot.label());
-        let snap = if self.settings.snap {
-            "Step snap: on"
-        } else {
-            "Step snap: off"
+        let Settings {
+            orientation, pivot, ..
+        } = self.settings;
+        let mode = |id: &str, label: &str, mode: Mode| {
+            MenuItem::new(&format!("gizmo.{id}"), label).chosen(self.mode == mode)
         };
+        let orients = Orientation::ALL.map(|o| {
+            let id = format!("gizmo.orient.{}", o.label().to_lowercase());
+            MenuItem::new(&id, o.label()).chosen(o == orientation)
+        });
+        let pivots = GroupPivot::ALL.map(|p| {
+            let id = format!("gizmo.pivot.{}", p.label().to_lowercase());
+            MenuItem::new(&id, p.label()).chosen(p == pivot)
+        });
+        let snaps = [("On", true), ("Off", false)].map(|(label, on)| {
+            let id = format!("gizmo.snap.{}", label.to_lowercase());
+            MenuItem::new(&id, label).chosen(on == self.settings.snap)
+        });
+        let sizes = vec![
+            MenuItem::new("gizmo.bigger", "Bigger").staying(),
+            MenuItem::new("gizmo.smaller", "Smaller").staying(),
+        ];
         vec![MenuItem::submenu(
             "gizmo",
             "Gizmo",
             vec![
-                MenuItem::new("gizmo.translate", "Move"),
-                MenuItem::new("gizmo.rotate", "Rotate"),
-                MenuItem::new("gizmo.scale", "Scale"),
-                MenuItem::new("gizmo.select", "Select only"),
-                MenuItem::new("gizmo.orient", &orient),
-                MenuItem::new("gizmo.pivot", &pivot),
-                MenuItem::new("gizmo.snap", snap),
-                MenuItem::new("gizmo.bigger", "Bigger handles"),
-                MenuItem::new("gizmo.smaller", "Smaller handles"),
+                mode("translate", "Move", Mode::Translate),
+                mode("rotate", "Rotate", Mode::Rotate),
+                mode("scale", "Scale", Mode::Scale),
+                mode("select", "Select only", Mode::Select),
+                MenuItem::submenu("gizmo.orient", "Orientation", orients.into()),
+                MenuItem::submenu("gizmo.pivot", "Pivot", pivots.into()),
+                MenuItem::submenu("gizmo.snap", "Step snap", snaps.into()),
+                MenuItem::submenu("gizmo.size", "Handle size", sizes),
             ],
         )]
     }
@@ -1463,6 +1481,27 @@ impl Tool for Gizmo {
         let Some(name) = command.strip_prefix("gizmo.") else {
             return Ok(false);
         };
+        // What was chosen on one of the menu's rings.
+        if let Some((setting, choice)) = name.split_once('.') {
+            let is = |label: &str| label.to_lowercase() == choice;
+            match setting {
+                "orient" => {
+                    let Some(o) = Orientation::ALL.into_iter().find(|o| is(o.label())) else {
+                        return Ok(false);
+                    };
+                    self.settings.orientation = o;
+                }
+                "pivot" => {
+                    let Some(p) = GroupPivot::ALL.into_iter().find(|p| is(p.label())) else {
+                        return Ok(false);
+                    };
+                    self.settings.pivot = p;
+                }
+                "snap" if is("on") || is("off") => self.settings.snap = is("on"),
+                _ => return Ok(false),
+            }
+            return Ok(true);
+        }
         match name {
             "select" => self.mode = Mode::Select,
             "translate" => self.mode = Mode::Translate,
@@ -2009,6 +2048,32 @@ mod tests {
         assert_eq!(gizmo.settings.orientation, Orientation::Parent);
         gizmo.on_command(&mut ctx, "gizmo.space").unwrap();
         assert_eq!(gizmo.settings.orientation, Orientation::World);
+    }
+
+    #[test]
+    fn each_setting_has_a_ring_whose_wedges_choose_it() {
+        let mut r = rig();
+        let mut gizmo = Gizmo::default();
+        let ring = |gizmo: &Gizmo, session: &Session, id: &str| {
+            let wheel = gizmo.menu_items(session).remove(0).children;
+            assert!(wheel.len() <= ovrig_overlay::MAX_WEDGES);
+            let ring = wheel.into_iter().find(|i| i.id == id).unwrap();
+            ring.children
+        };
+        for id in ["gizmo.orient", "gizmo.pivot", "gizmo.snap"] {
+            for wedge in ring(&gizmo, &r.session, id) {
+                assert!(gizmo.on_command(&mut ctx(&mut r), &wedge.id).unwrap());
+                let after = ring(&gizmo, &r.session, id);
+                let chosen: Vec<_> = after.iter().filter(|i| i.chosen).collect();
+                assert_eq!(chosen.len(), 1);
+                assert_eq!(chosen[0].id, wedge.id);
+            }
+        }
+        assert_eq!(gizmo.settings.pivot, GroupPivot::Individual);
+        assert_eq!(gizmo.settings.orientation, Orientation::Parent);
+        assert!(!gizmo
+            .on_command(&mut ctx(&mut r), "gizmo.pivot.nowhere")
+            .unwrap());
     }
 
     #[test]

@@ -1058,7 +1058,8 @@ The picker (`ovrig-tools::picker`) reads the asset's `RigPicker` prims through
 `Scene::attribute_value` for the dials its switches and modes read. Each panel
 is a tab in the viewport with a round handle along the top edge: tap the handle
 to collapse it, drag it to move, Shift-drag to scale and middle-drag to fade it;
-the knob in the bottom-right corner fades every tab. P shows or hides the tabs.
+the knob in the bottom-right corner fades every tab. P shows or hides the tabs,
+in every workspace; the rigging ones have a row for it in the marking menu.
 Tapping a select button sets the selection (Shift toggles, Ctrl or the eraser
 removes, Alt adds the mirror side), a drag from a button marquees, and a switch
 button writes its next value through one transaction, keyed in Animate. The
@@ -1638,7 +1639,11 @@ camera, the wires or the published pose change.
 
 ## Touch Pose
 
-In Animate, `ovrig-tools::touch_pose` makes the character itself a picker.
+`ovrig-tools::touch_pose` makes the character itself a picker: always in
+Animate, and in the rigging workspaces once it is turned on with Shift+T or
+its row in the marking menu (`touch_pose.toggle`). There a tap on the skin
+off every region picks the mesh, and while a panel has the mesh for its brush
+the skin is left to that.
 It claims taps over each touch mesh's screen bounds ahead of the viewport: a
 tap on a region selects the region's control by the picker's rules (Shift
 toggles, Ctrl or the eraser removes), a tap on the skin off every region
@@ -2332,9 +2337,9 @@ default value.
 | Move | Axis arrows, plane squares and a screen-plane centre box; Ctrl on an axis moves in the plane across it |
 | Rotate | Axis rings and a view ring; the angle accumulates, so a drag can wind past half a turn. The inside of the rings is a ball: a drag there turns the controls about the axis across the pointer's move, half a turn for a drag as long as the ball is wide, composed in world space from the pose at the press; step snap rounds the whole turn's angle |
 | Scale | Axis boxes and a uniform centre box, by the cursor's distance ratio from the pivot; negative scale is prevented by default |
-| Orientation | World, Object (the lead control) or Parent (its channel space): L goes between World and Object, as the usdview plugin's L went between Global and Local, and the menu cycles all three |
+| Orientation | World, Object (the lead control) or Parent (its channel space): L goes between World and Object, as the usdview plugin's L went between Global and Local, and the menu has a ring to choose from all three |
 | Group pivot | Centre, Lead or Individual origins: Shift+P cycles |
-| Step snap | In force while J is held, or switched on in the menu; a pen pressed firmly (pressure 0.9 and up) snaps for that drag. Steps are 1 unit, 15 degrees and a factor of 1, the plugin's |
+| Step snap | In force while J is held, or turned on from its ring in the menu; a pen pressed firmly (pressure 0.9 and up) snaps for that drag. Steps are 1 unit, 15 degrees and a factor of 1, the plugin's |
 | Grid snap | While X is held a move lands the pivot on the world grid (1 unit): an arrow along a world axis rounds that coordinate, a plane facing one rounds the other two, halves away from zero, and handles that are not the world's step the travel instead. It comes before step snap; rotating and scaling have no grid |
 | Handle size | + and - step it a tenth, between 20 and 400 px from 90 |
 | Cancel | Escape, or the platform cancelling the stroke, drops the preview |

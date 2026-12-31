@@ -1,0 +1,67 @@
+# The hover picker and Touch Pose in the rigging workspaces, and the marking
+# menu by the window's edges.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --workspace rig.rig \
+#         --size 1600x900 --script checks/rig_pick.script
+#
+# The places are those of touch_pose_look.script. Work on a copy.
+
+ARM = 0.455 0.40
+AWAY = 0.2 0.2
+
+scratch $TMP/ovrig_rig_pick
+wait 10
+# As it opens a click on the skin is the mesh's.
+click $ARM
+wait 4
+expect tool touch_pose !lead:
+# With Touch Pose on it is the control's.
+key shift+t
+hover $ARM
+wait 4
+expect tool touch_pose hover:R_ArmBend2_touch
+click $ARM
+wait 4
+expect selected R_ArmBend2
+key ctrl+z
+# The menu there is that control's, with both switches in its list.
+menu $ARM
+wait 2
+expect tool menu row=Touch_Pose:on
+tap menu row:Touch_Pose
+expect tool menu row=Touch_Pose:off
+tap menu row:Picker
+expect tool menu row=Picker:on
+save $TMP/ovrig_rig_pick/rig_pick_1.png
+key escape
+wait 2
+save $TMP/ovrig_rig_pick/rig_pick_2.png
+key p
+wait 2
+
+# By each corner all of the menu is on the window, and so is a ring opened.
+menu 0.002 0.003
+wait 2
+save $TMP/ovrig_rig_pick/rig_pick_3.png
+tap menu wedge:file
+wait 2
+save $TMP/ovrig_rig_pick/rig_pick_4.png
+key escape
+menu 0.998 0.997
+wait 2
+save $TMP/ovrig_rig_pick/rig_pick_5.png
+tap menu wedge:workspace
+wait 2
+save $TMP/ovrig_rig_pick/rig_pick_6.png
+key escape
+wait 2
+
+# The gizmo's rings: each choice is a wedge of its own.
+menu 0.45 0.5
+tap menu wedge:gizmo
+tap menu wedge:gizmo.orient
+wait 2
+save $TMP/ovrig_rig_pick/rig_pick_7.png
+tap menu wedge:gizmo.orient.parent
+expect tool menu closed
+expect tool gizmo orient=Parent

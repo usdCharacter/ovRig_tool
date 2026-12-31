@@ -1168,6 +1168,10 @@ pub struct Session {
     /// hover: a press there takes it before whatever is under the wire, so
     /// that is what lights up there, and not the skin beneath.
     pub over_wire: Option<PathId>,
+    /// Whether touching the character picks its controls in the rigging
+    /// workspaces, where a tap on the skin else picks the mesh. In Animate
+    /// it always does.
+    pub touch_pose: bool,
     /// How many times a tool has put up the values of a drag that counts
     /// them. The pose on show says which of them it is of (the view's
     /// `pose_of`), so the tool can hold it against what it gave then.
@@ -1313,6 +1317,7 @@ impl Session {
             over_handle: false,
             through_handle: false,
             over_wire: None,
+            touch_pose: false,
             previews: 0,
             lendable: None,
             poses: PoseCache::default(),
