@@ -2350,6 +2350,8 @@ impl App {
         self.panels.clear();
         self.warmed = 0;
         self.notice = None;
+        // What was held for it is done next, so it no longer waits.
+        self.waits_since = None;
         self.bad_rig = None;
         eprintln!(
             "ovrig: opened {layer}: the stage in {:.0} ms on a thread of its own, the swap in {:.0} ms on the window's",
