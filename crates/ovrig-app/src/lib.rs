@@ -5969,6 +5969,7 @@ mod tests {
             }
             let lent = app.flight.as_ref().is_some_and(|f| f.poses);
             assert_eq!(lent, pose_worker, "{act:?}: lent once values are up");
+            let loans = app.commit_log().lent;
             match act {
                 Act::CloseTwice => {
                     // The question, then asked again with the button down.
@@ -5982,13 +5983,17 @@ mod tests {
                 Act::Tool => app.command("gizmo.rotate").unwrap(),
                 Act::Ghosts => app.session.onion.enabled = true,
             }
-            // It is home within frames, with nobody waiting for it.
+            // It is home within frames, with nobody waiting for it. Another
+            // mode of the gizmo leaves its drag in hand, which may have the
+            // scene lent again in the frame it is back in.
+            let again = |app: &App| act == Act::Tool && app.commit_log().lent > loans;
             let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            while app.flight.as_ref().is_some_and(|f| f.poses) {
+            while app.flight.as_ref().is_some_and(|f| f.poses) && !again(&app) {
                 assert!(std::time::Instant::now() < until, "{act:?}: never home");
                 std::thread::yield_now();
                 app.frame(app.clock + 0.016, 0.016).unwrap();
             }
+            assert!(app.held.is_empty(), "{act:?}: what waited for it is done");
             put(&mut app, PointerPhase::Up, 40.0);
             for _ in 0..4 {
                 app.frame(app.clock + 0.016, 0.016).unwrap();
