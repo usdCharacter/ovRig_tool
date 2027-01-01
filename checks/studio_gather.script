@@ -1,0 +1,121 @@
+# Several joints in the hand at once: gathered by a slide over the skin, taps
+# and a lasso, with a pen and a mouse, on a whole character.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/studio_gather.script
+#
+# Nothing is saved.
+
+D = $TMP/ovrig_studio_gather_shots
+scratch $D
+wait 20
+workspace rig.rig
+wait 10
+scroll 0.52 0.34 9
+wait 10
+menu 0.55 0.36
+wait 4
+tap menu wedge:studio.weights
+wait 4
+tap menu wedge:studio.weight.add
+until tool studio task=weights state=ready
+wait 10
+expect tool studio many=1
+
+# Pick stays on until it is tapped again. The first touch chooses, a slide
+# takes all it goes over.
+hand finger
+tap studio pick
+wait 4
+expect tool studio mode=pick
+hand pen 0.5
+press 0.504 0.18
+wait 2
+lap
+move 0.504 0.19
+move 0.504 0.21
+move 0.504 0.25
+move 0.504 0.29
+move 0.504 0.33
+move 0.504 0.37
+move 0.504 0.41
+move 0.504 0.45
+lap slide_pen
+wait 4
+expect tool studio !many=1 !many=2
+save $D/slide_pen.ppm
+release 0.504 0.45
+wait 4
+expect tool studio mode=pick
+
+# A tap takes off one that is in, and puts it back; with Pick on again the
+# first chooses anew.
+hand finger
+tap studio pick
+tap studio pick
+hand pen 0.5
+click 0.504 0.297
+wait 4
+expect tool studio many=1
+click 0.504 0.244
+wait 4
+expect tool studio many=2
+click 0.504 0.244
+wait 4
+expect tool studio many=1
+
+# From off the skin it is a lasso round the dots.
+press 0.36 0.10
+move 0.40 0.08
+move 0.50 0.08
+move 0.60 0.08
+move 0.66 0.10
+move 0.66 0.30
+move 0.62 0.44
+move 0.50 0.46
+wait 4
+save $D/lasso.ppm
+move 0.38 0.44
+release 0.36 0.30
+wait 6
+save $D/lassoed.ppm
+expect tool studio !many=1
+
+# The mouse does it too.
+hand mouse
+tap studio pick
+tap studio pick
+press 0.504 0.18
+wait 2
+lap
+move 0.504 0.19
+move 0.504 0.21
+move 0.504 0.25
+move 0.504 0.29
+move 0.504 0.33
+move 0.504 0.37
+move 0.504 0.41
+move 0.504 0.45
+lap slide_mouse
+wait 4
+expect tool studio !many=1 !many=2
+save $D/slide_mouse.ppm
+release 0.504 0.45
+wait 4
+expect tool studio mode=pick
+
+# Off, the strip has them all; the lock is on all of them.
+hand finger
+tap studio pick
+wait 6
+expect tool studio mode=none
+save $D/several.ppm
+tap studio lock
+wait 4
+expect tool studio locked=yes
+tap studio lock
+wait 4
+expect tool studio locked=no
+command studio.gather_none
+wait 4
+expect tool studio many=1

@@ -13,9 +13,9 @@
 //! Replaces: layerStackModel, layerStackUI.
 
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Session, TextOpen};
+use ovrig_core::{Session, Switch, TextOpen};
 use ovrig_input::Gesture;
-use ovrig_overlay::{layers, theme, Anchor, Hud, MenuItem};
+use ovrig_overlay::{layers, theme, Anchor, Closer, Hud, MenuItem};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, LayerInfo, Rect, Result, Rgba, Vec2};
@@ -34,6 +34,8 @@ pub const INFO: ToolInfo = ToolInfo {
 /// The workspace that shows the tree.
 const TREE_WORKSPACE: &str = "rig.prim_layer";
 const ROW: f32 = 26.0;
+/// The title's line, over the tree.
+const HEAD: f32 = 30.0;
 const WIDTH: f32 = 300.0;
 const INDENT: f32 = 16.0;
 const DOT: f32 = 6.0;
@@ -65,14 +67,14 @@ pub fn panel_rect(pane: Rect, rows: usize) -> Rect {
         pane.min.x + 16.0,
         pane.min.y + 48.0,
         WIDTH,
-        ROW * rows as f32 + 12.0,
+        HEAD + ROW * rows as f32 + 6.0,
     )
 }
 
 fn row_rect(panel: Rect, row: usize) -> Rect {
     Rect::from_xywh(
         panel.min.x + 4.0,
-        panel.min.y + 6.0 + ROW * row as f32,
+        panel.min.y + HEAD + ROW * row as f32,
         WIDTH - 8.0,
         ROW,
     )
@@ -124,15 +126,18 @@ pub fn unsaved(layers: &[LayerInfo]) -> Option<String> {
     }
 }
 
-/// Mutes the layer if it is on, unmutes it if muted. The root stays on.
-pub fn toggle_mute(scene: &mut dyn Scene, layers: &[LayerInfo], index: usize) -> Result<()> {
-    let Some(layer) = layers.get(index) else {
-        return Ok(());
+/// Asks for the layer to be muted if it is on, or not to be if it is muted.
+/// The root stays on. The stage is composed again without it away from the
+/// thread that draws; its dot turns at once.
+pub fn toggle_mute(session: &mut Session, layers: &[LayerInfo], index: usize) {
+    let Some(layer) = layers.get(index).filter(|l| l.can_mute()) else {
+        return;
     };
-    if !layer.can_mute() {
-        return Ok(());
-    }
-    scene.set_layer_muted(index as u32, !layer.muted)
+    let label = if layer.muted { "Unmute" } else { "Mute" };
+    session.switch(
+        &format!("{label} {}", layer.name),
+        Switch::Mute(index as u32, !layer.muted),
+    );
 }
 
 /// Makes a layer the edit target when the stage composes it.
@@ -151,6 +156,8 @@ struct LayerStack {
     /// Where the Edits notch was last drawn, and the last tap on it, for a
     /// double tap.
     notch: Option<Rect>,
+    /// The tree was closed: its workspace has the notch as the others do.
+    hidden: bool,
     tapped: Option<std::time::Instant>,
     /// What the layers were read at: the structure, the edits and the
     /// saves, each of which moves a layer's unsaved mark.
@@ -198,11 +205,20 @@ impl LayerStack {
         if always || self.epoch != Some(epoch) {
             self.epoch = Some(epoch);
             self.layers = scene.layer_tree();
+            for switch in session.switches() {
+                if let Switch::Mute(index, muted) = switch {
+                    if let Some(layer) = self.layers.get_mut(*index as usize) {
+                        layer.muted = *muted;
+                    }
+                }
+            }
         }
     }
 
     fn draw_tree(&self, list: &mut DrawList, panel: Rect) {
         list.rect(panel, 8.0, theme::PANEL, theme::NONE, LAYER);
+        let title = Vec2::new(panel.min.x + 12.0, panel.min.y + 8.0);
+        list.text(title, 13.0, DIM, "Layers", LAYER + 1);
         for (i, layer) in self.layers.iter().enumerate() {
             let row = row_rect(panel, i);
             if layer.edit_target {
@@ -293,6 +309,10 @@ impl Tool for LayerStack {
         let Some(rest) = command.strip_prefix("layer_stack.") else {
             return Ok(false);
         };
+        if rest == "toggle" {
+            self.hidden = !self.hidden;
+            return Ok(true);
+        }
         let (act, index) = match rest.split_once('.') {
             Some((act, index)) => match index.parse::<usize>() {
                 Ok(index) => (act, index),
@@ -303,7 +323,7 @@ impl Tool for LayerStack {
         self.refresh(ctx.scene, ctx.session, true);
         match act {
             "target" => target(ctx.scene, ctx.session, index)?,
-            "mute" => toggle_mute(ctx.scene, &self.layers, index)?,
+            "mute" => toggle_mute(ctx.session, &self.layers, index),
             _ => return Ok(false),
         }
         self.refresh(ctx.scene, ctx.session, true);
@@ -311,7 +331,7 @@ impl Tool for LayerStack {
     }
 
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
-        if ctx.session.workspace != TREE_WORKSPACE {
+        if ctx.session.workspace != TREE_WORKSPACE || self.hidden {
             return self.notch_gesture(ctx, gesture);
         }
         let Gesture::Tap { position, .. } = gesture else {
@@ -321,7 +341,7 @@ impl Tool for LayerStack {
         match hit(ctx.view.rect, &self.layers, *position) {
             None => return Ok(false),
             Some(Hit::Panel) => {}
-            Some(Hit::Mute(i)) => toggle_mute(ctx.scene, &self.layers, i)?,
+            Some(Hit::Mute(i)) => toggle_mute(ctx.session, &self.layers, i),
             Some(Hit::Row(i)) => {
                 if self.layers[i].active() {
                     target(ctx.scene, ctx.session, i)?;
@@ -333,7 +353,7 @@ impl Tool for LayerStack {
     }
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
-        let tree = ctx.session.workspace == TREE_WORKSPACE;
+        let tree = ctx.session.workspace == TREE_WORKSPACE && !self.hidden;
         self.refresh(ctx.scene, ctx.session, tree);
         if tree && !self.layers.is_empty() {
             let panel = panel_rect(viewport.rect, self.layers.len());
@@ -341,6 +361,8 @@ impl Tool for LayerStack {
             self.draw_tree(&mut list, panel);
             viewport.editor_overlay = list;
             viewport.claims.push(panel);
+            let x = Closer::new(panel, HEAD, "layer_stack.toggle", LAYER + 3);
+            viewport.closers.push(x.shown_by("layers"));
             return Ok(());
         }
         // In a live session the edit target is the session's layer, which
@@ -411,19 +433,31 @@ mod tests {
             rect: pane,
             ..Default::default()
         };
-        tool.on_gesture(
-            &mut ToolContext {
-                session,
-                scene,
-                view: &view,
-            },
-            &Gesture::Tap {
-                device: PointerDevice::Pen,
-                position: at,
-                modifiers: Modifiers::default(),
-            },
-        )
-        .unwrap()
+        let taken = tool
+            .on_gesture(
+                &mut ToolContext {
+                    session,
+                    scene,
+                    view: &view,
+                },
+                &Gesture::Tap {
+                    device: PointerDevice::Pen,
+                    position: at,
+                    modifiers: Modifiers::default(),
+                },
+            )
+            .unwrap();
+        // A switch shows at once and waits for the scene.
+        let muted: Vec<bool> = scene.layer_tree().iter().map(|l| l.muted).collect();
+        for switch in session.switches() {
+            let Switch::Mute(layer, on) = switch else {
+                panic!("{switch:?}");
+            };
+            assert_ne!(muted[*layer as usize], *on);
+        }
+        ovrig_scene::land_here(scene, session).unwrap();
+        assert!(session.switches().is_empty());
+        taken
     }
 
     fn in_tree(scene: &NullScene) -> Session {
@@ -662,6 +696,8 @@ mod tests {
         assert!(tool.on_command(&mut ctx, "layer_stack.target.1").unwrap());
         assert!(tool.on_command(&mut ctx, "layer_stack.mute.4").unwrap());
         assert!(!tool.on_command(&mut ctx, "space_switch.1").unwrap());
+        assert!(!scene.layer_tree()[4].muted, "the scene has yet to take it");
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         let layers = scene.layer_tree();
         assert!(layers[1].edit_target && layers[4].muted);
 

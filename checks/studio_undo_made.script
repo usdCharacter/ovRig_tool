@@ -1,0 +1,112 @@
+# A shape copied, made at the pose and combined with the brush out, each undone
+# and done again: what was in hand before is in hand again, with the list as it
+# was, and then what was made. A copy, which nothing drives, is held on in
+# place of its original, and takes a stroke at once.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/studio_undo_made.script
+#
+# Nothing is saved.
+
+D = $TMP/ovrig_studio_undo_made_shots
+scratch $D
+wait 20
+workspace rig.rig
+wait 20
+select L_UpArm
+wait 10
+command gizmo.rotate
+wait 10
+press 0.5997 0.3855
+move 0.6017 0.3720
+wait 2
+move 0.6031 0.3582
+wait 2
+move 0.6037 0.3442
+wait 2
+move 0.6036 0.3302
+wait 2
+move 0.6027 0.3162
+wait 2
+move 0.6011 0.3025
+wait 2
+move 0.5988 0.2892
+wait 2
+move 0.5958 0.2765
+wait 2
+move 0.5922 0.2644
+wait 2
+move 0.5880 0.2532
+release 0.5880 0.2532
+wait 30
+scroll 0.535 0.38 8
+wait 30
+menu 0.548 0.26
+wait 30
+tap menu wedge:studio.sculpt
+wait 20
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt state=ready
+until tool studio pose=known
+wait 30
+
+hand finger
+command studio.shape.select shoulder_l_up_0
+until tool studio shape=shoulder_l_up_0
+tap studio list
+until tool studio list=here
+until scene settled
+wait 30
+save $D/before.ppm
+
+command studio.shape.duplicate
+until tool studio shape=shoulder_l_up_0_copy
+until scene settled
+until tool studio state=ready
+expect tool studio held=yes hidden=1 list=here
+expect tool studio listed=[*shoulder_l_up_0_copy
+save $D/copy.ppm
+key ctrl+z
+until tool studio shape=shoulder_l_up_0
+until scene settled
+expect tool studio held=no hidden=0 list=here task=sculpt
+wait 20
+expect tool studio listed=[*shoulder_l_up_0
+save $D/undone.ppm
+key ctrl+shift+z
+until tool studio shape=shoulder_l_up_0_copy
+until scene settled
+until tool studio state=ready
+expect tool studio held=yes hidden=1 list=here
+
+# The copy takes a stroke.
+hand pen
+press 0.548 0.26
+move 0.556 0.25
+move 0.564 0.24
+release 0.564 0.24
+until scene settled
+expect tool studio shape=shoulder_l_up_0_copy stroke=no
+key ctrl+z
+until scene settled
+key ctrl+z
+until tool studio shape=shoulder_l_up_0
+until scene settled
+expect tool studio held=no hidden=0 list=here
+
+command studio.shape.new Made
+until tool studio shape=Made
+until scene settled
+key ctrl+z
+until tool studio shape=shoulder_l_up_0
+until scene settled
+expect tool studio list=here task=sculpt
+command studio.shape.select shoulder_l_up_0 shoulder_l_down_90
+until tool studio many=2
+command studio.shape.combine
+until tool studio many=1
+until scene settled
+key ctrl+z
+until tool studio many=2 lead=shoulder_l_up_0
+until scene settled
+expect tool studio list=here task=sculpt

@@ -9,19 +9,25 @@
 
 mod ghosts;
 mod heat;
+mod live;
+mod pictures;
+pub use live::draws;
 pub mod view_cube;
 
+use ovrig_core::touch::Setting;
 use ovrig_core::{SelectMode, Session};
 use ovrig_input::Gesture;
-use ovrig_overlay::{layers, theme, DrawList, Hud, MarkingMenu, MenuContent, MenuOutcome};
+use ovrig_overlay::{layers, theme, Closer, DrawList, Hud, MarkingMenu, MenuContent, MenuOutcome};
 use ovrig_render::raster::Projector;
 use ovrig_render::{PickTicket, Renderer};
 use ovrig_scene::Scene;
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
-    Buttons, Camera, Matrix4, Modifiers, PathId, PointerDevice, Rect, Result, Rgba, Status, Vec2,
+    Buttons, Camera, Matrix4, Modifiers, PathId, PointerDevice, PosePacket, Rect, Result, Rgba,
+    Status, Vec2,
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use view_cube::ViewCube;
 
 /// An orbit camera around a target point.
@@ -151,6 +157,16 @@ impl OrbitCamera {
     }
 }
 
+/// The corners of a box.
+fn corners((lo, hi): (Vec3, Vec3)) -> Vec<Vec3> {
+    (0..8)
+        .map(|corner| {
+            let pick = |k: usize| if corner >> k & 1 == 0 { lo[k] } else { hi[k] };
+            [pick(0), pick(1), pick(2)]
+        })
+        .collect()
+}
+
 /// What the viewport hands back to the workspace.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewportEvent {
@@ -212,6 +228,9 @@ pub const UNDO: &str = "edit.undo";
 /// The command a tap on the redo puck sends.
 pub const REDO: &str = "edit.redo";
 
+/// Meshes and their points as a pose has them.
+pub type Posed = HashMap<PathId, Arc<Vec<f32>>>;
+
 /// What tools see of the view: the camera, the pane and the newest pose,
 /// as of the last frame drawn (what is on screen).
 #[derive(Clone, Debug, Default)]
@@ -222,6 +241,15 @@ pub struct ViewState {
     pub rect: Rect,
     /// World matrices from the newest published pose.
     pub world: HashMap<PathId, Matrix4>,
+    /// Each posed mesh's points in that pose, xyz triples in its own space.
+    pub points: Posed,
+    /// Another once the scene is back from being away while the camera
+    /// moved: what was asked of it about this view meanwhile, what a mesh
+    /// hides from the eye say, it answered for the view before.
+    pub looks: u64,
+    /// Which of a drag's values the pose in `world` is of: the session's
+    /// count of them (`Session::previews`) when the scene made it.
+    pub pose_of: u64,
 }
 
 impl ViewState {
@@ -270,13 +298,13 @@ pub type MenuSource<'a> = &'a dyn Fn(&Session) -> MenuContent;
 /// The viewport pane.
 pub struct Viewport {
     renderer: Box<dyn Renderer>,
-    /// Each mesh's points as last published to the renderer.
-    shown_points: HashMap<PathId, Vec<f32>>,
     /// The camera.
     pub camera: OrbitCamera,
     /// Pane rectangle in window pixels.
     pub rect: Rect,
     menu: Option<MarkingMenu>,
+    /// The open menu is a tool's own.
+    menu_of_tool: bool,
     /// A setting was chosen from the open menu: its labels are out of date.
     menu_stale: bool,
     /// HUDs drawn this frame; tools and workspaces push them.
@@ -289,6 +317,9 @@ pub struct Viewport {
     /// tap or drag that starts inside one goes to the tools instead of
     /// picking or navigating. The host clears them before tools draw.
     pub claims: Vec<Rect>,
+    /// The X of each panel a tool drew this frame. The host clears them
+    /// with `claims`, draws them and takes the presses on them.
+    pub closers: Vec<Closer>,
     /// Screen areas a tool offers to read taps in this frame (a touch
     /// mesh's bounds). A tap inside one goes to the tools first, and picks
     /// as usual when none takes it (see [`Viewport::decline`]); drags and
@@ -301,7 +332,24 @@ pub struct Viewport {
     bound: HashSet<PathId>,
     ghosts: ghosts::Ghosts,
     heat: heat::HeatMesh,
-    picks: Vec<(PickTicket, SelectMode)>,
+    live: live::LiveScene,
+    /// Changes polled away from here, for the next frame.
+    arrived: Vec<ovrig_types::Change>,
+    /// The stage flattened, for the next frame to hand the renderer.
+    restaged: Option<Result<String>>,
+    wants_stage: bool,
+    /// The camera moved while the scene was away.
+    looked_away: bool,
+    /// The pose the scene made while it was away, for what else follows it,
+    /// and whether the renderer has it.
+    early: Option<(PosePacket, bool)>,
+    /// Whether a pose came since the last frame, and the ghosts with it.
+    fresh: bool,
+    /// Whether the app flattens the stage when asked
+    /// ([`Viewport::wants_stage`]) and this thread never does.
+    pub stage_comes: bool,
+    /// Picks on their way, and whether each came through a handle.
+    picks: Vec<(PickTicket, SelectMode, bool)>,
     navigating: Option<(NavMode, Vec2)>,
     view: ViewState,
     /// Shows the navigation pucks for pen and touch.
@@ -309,6 +357,8 @@ pub struct Viewport {
     /// Frame every posed transform once the first pose is in, before that
     /// frame renders; cleared once done.
     pub frame_first_pose: bool,
+    /// The camera [`Viewport::frame_ahead`] set.
+    framed_ahead: Option<OrbitCamera>,
     /// The view cube in the pane's top right corner.
     pub cube: ViewCube,
     /// The host's clock in seconds, which times the cube's orbits.
@@ -330,20 +380,29 @@ impl Viewport {
     pub fn new(renderer: Box<dyn Renderer>, width: u32, height: u32) -> Viewport {
         Viewport {
             renderer,
-            shown_points: HashMap::new(),
             camera: OrbitCamera::default(),
             rect: Rect::from_xywh(0.0, 0.0, width as f32, height as f32),
             menu: None,
+            menu_of_tool: false,
             menu_stale: false,
             huds: Vec::new(),
             dim_scene: 0.0,
             editor_overlay: DrawList::default(),
             claims: Vec::new(),
+            closers: Vec::new(),
             tap_claims: Vec::new(),
             middle_claim: false,
             bound: HashSet::new(),
             ghosts: ghosts::Ghosts::default(),
             heat: heat::HeatMesh::default(),
+            live: live::LiveScene::default(),
+            arrived: Vec::new(),
+            restaged: None,
+            wants_stage: false,
+            looked_away: false,
+            early: None,
+            fresh: false,
+            stage_comes: false,
             picks: Vec::new(),
             navigating: None,
             view: ViewState {
@@ -352,6 +411,7 @@ impl Viewport {
             },
             show_pucks: true,
             frame_first_pose: false,
+            framed_ahead: None,
             cube: ViewCube::default(),
             clock: 0.0,
         }
@@ -401,6 +461,16 @@ impl Viewport {
             .map(|(_, centre)| centre)
     }
 
+    /// Which of the corner's Undo and Redo a tap is on.
+    pub fn history_puck(&self, gesture: &Gesture) -> Option<&'static str> {
+        match gesture {
+            Gesture::Tap { position, .. } if self.menu.is_none() && !self.claimed(gesture) => {
+                self.history_puck_at(*position)
+            }
+            _ => None,
+        }
+    }
+
     fn history_puck_at(&self, p: Vec2) -> Option<&'static str> {
         if !self.show_pucks {
             return None;
@@ -435,46 +505,91 @@ impl Viewport {
     /// the picture is stale.
     ///
     /// A renderer with a USD of its own (ovrtx's ovstage) reads the stage's
-    /// files from disk and so never sees an edit held here: when prims come
-    /// or go or the layers change it is handed the whole stage flattened,
-    /// and then the pose shown so far, which the reload put back to rest.
-    /// Values alone it does not get: a drag's commit would cost a reload.
+    /// files from disk and so never sees an edit held here. An edit of a
+    /// property goes to it as a value; when prims come or go or the layers
+    /// change, or it cannot take a value that way, it is handed the whole
+    /// stage flattened, and then the pose shown so far, which the reload put
+    /// back to rest.
     fn notify_renderer(&mut self, scene: &mut dyn Scene, changes: &[ovrig_types::Change]) {
-        let structural = changes
-            .iter()
-            .any(|change| change.kind != ovrig_types::ChangeKind::Values);
-        if self.renderer.reads_own_stage() {
-            // A rig recompiled alone changes no prim the renderer draws: its
-            // outputs come with the poses.
-            let reshaped = changes.iter().any(|change| {
-                matches!(
-                    change.kind,
-                    ovrig_types::ChangeKind::Structure | ovrig_types::ChangeKind::Layers
-                )
-            });
-            if reshaped {
-                self.reload_renderer_stage(scene);
-            }
+        if self.renderer.takes_solids() {
+            self.live.rebind(scene, changes);
             return;
         }
-        let mut paths: Vec<String> = changes
-            .iter()
-            .filter(|change| change.prim.is_valid())
-            .filter_map(|change| scene.path_text(change.prim).ok())
-            .collect();
-        paths.sort();
-        paths.dedup();
-        if let Err(error) = self.renderer.notify_edits(&paths, structural) {
-            eprintln!("ovrig: the renderer did not take the stage's edits: {error}");
+        // A property's first opinion in a layer makes no prim.
+        let structural = changes.iter().any(|change| {
+            change.kind == ovrig_types::ChangeKind::Rig || live::reshapes(scene, change)
+        });
+        if !self.renderer.reads_own_stage() {
+            let mut paths: Vec<String> = changes
+                .iter()
+                .filter(|change| change.prim.is_valid())
+                .filter_map(|change| scene.path_text(change.prim).ok())
+                .collect();
+            paths.sort();
+            paths.dedup();
+            if let Err(error) = self.renderer.notify_edits(&paths, structural) {
+                eprintln!("ovrig: the renderer did not take the stage's edits: {error}");
+            }
+        } else if changes.iter().any(|change| live::reshapes(scene, change)) {
+            self.ask_for_stage(scene);
+            return;
         }
+        let left = self.live.follow(
+            scene,
+            self.renderer.as_mut(),
+            &mut self.bound,
+            changes,
+            &self.view.points,
+        );
+        if left {
+            self.ask_for_stage(scene);
+        }
+    }
+
+    /// Has the renderer handed the stage as it is now: when the app next
+    /// has it flattened ([`Viewport::wants_stage`]), or here and now for
+    /// whoever draws without one.
+    fn ask_for_stage(&mut self, scene: &mut dyn Scene) {
+        if self.stage_comes {
+            self.wants_stage = self.restaged.is_none();
+            return;
+        }
+        let flattened = scene.flattened_text();
+        self.reload_renderer_stage(scene, flattened);
+    }
+
+    /// Whether the renderer waits for the stage flattened
+    /// ([`Viewport::restage`]), which takes a while and is for the app to do
+    /// away from the thread that draws.
+    pub fn wants_stage(&self) -> bool {
+        self.wants_stage
+    }
+
+    /// Whether the renderer is to be handed the stage for changes like
+    /// these: what the thread a commit lands on flattens it by.
+    pub fn restages(&self) -> Option<fn(&dyn Scene, &ovrig_types::Change) -> bool> {
+        self.renderer
+            .reads_own_stage()
+            .then_some(live::reshapes as fn(&dyn Scene, &ovrig_types::Change) -> bool)
+    }
+
+    /// Takes the stage as it now is, flattened, for the renderer. It is
+    /// handed over by the next frame.
+    pub fn restage(&mut self, usda: Result<String>) {
+        self.wants_stage = false;
+        self.restaged = Some(usda);
+    }
+
+    /// Takes changes polled where a commit landed; the next frame passes
+    /// them on with its own.
+    pub fn arrived(&mut self, changes: Vec<ovrig_types::Change>) {
+        self.arrived.extend(changes);
     }
 
     /// Hands a renderer with a USD of its own the stage as it is now, and
     /// writes the shown pose back over it.
-    fn reload_renderer_stage(&mut self, scene: &mut dyn Scene) {
-        let reloaded = scene
-            .flattened_text()
-            .and_then(|usda| self.renderer.reload_stage(&usda));
+    fn reload_renderer_stage(&mut self, scene: &mut dyn Scene, usda: Result<String>) {
+        let reloaded = usda.and_then(|usda| self.renderer.reload_stage(&usda));
         if let Err(error) = reloaded {
             eprintln!("ovrig: the renderer did not take the stage's edits: {error}");
             return;
@@ -483,12 +598,14 @@ impl Viewport {
         self.view
             .world
             .retain(|id, _| scene.prim_info(*id).is_some());
-        self.shown_points
+        self.view
+            .points
             .retain(|id, _| scene.prim_info(*id).is_some());
         let xforms: Vec<(PathId, Matrix4)> =
             self.view.world.iter().map(|(id, m)| (*id, *m)).collect();
         let points: Vec<(PathId, &[f32])> = self
-            .shown_points
+            .view
+            .points
             .iter()
             .map(|(id, p)| (*id, p.as_slice()))
             .collect();
@@ -586,14 +703,16 @@ impl Viewport {
     /// their origins stand in only for a scene that draws nothing.
     fn extent(&self, scene: &mut dyn Scene) -> Vec<Vec3> {
         match scene.bounds() {
-            Some((lo, hi)) => (0..8)
-                .map(|corner| {
-                    let pick = |k: usize| if corner >> k & 1 == 0 { lo[k] } else { hi[k] };
-                    [pick(0), pick(1), pick(2)]
-                })
-                .collect(),
+            Some(bounds) => corners(bounds),
             None => self.view.world.values().map(math::translation).collect(),
         }
+    }
+
+    /// Frames the box a stage at rest is in, before there is a pose of it.
+    /// The first pose is framed too, unless a hand has moved the camera.
+    pub fn frame_ahead(&mut self, bounds: (Vec3, Vec3)) {
+        self.camera.frame_points(&corners(bounds));
+        self.framed_ahead = Some(self.camera);
     }
 
     /// Frames everything drawn. Returns whether there was anything.
@@ -653,8 +772,18 @@ impl Viewport {
     }
 
     /// Each mesh's points as last published to the renderer, xyz triples.
-    pub fn shown_points(&self) -> &HashMap<PathId, Vec<f32>> {
-        &self.shown_points
+    pub fn shown_points(&self) -> &Posed {
+        &self.view.points
+    }
+
+    /// The same with a pose shown before the scene was back.
+    pub fn drawn_points(&self) -> Posed {
+        let mut points = self.view.points.clone();
+        if let Some((pose, true)) = &self.early {
+            let early = pose.points.iter();
+            points.extend(early.map(|(id, points)| (*id, Arc::new(points.clone()))));
+        }
+        points
     }
 
     /// The renderer, for the status HUD.
@@ -672,6 +801,18 @@ impl Viewport {
         self.renderer.read_color(image)
     }
 
+    /// Reads the last frame's pixels into the rows of a window's image from
+    /// `top` down, and returns how many rows they are
+    /// ([`Renderer::read_color_at`]).
+    pub fn read_color_at(
+        &mut self,
+        window: &mut ovrig_render::Image,
+        top: u32,
+        scratch: &mut ovrig_render::Image,
+    ) -> Result<u32> {
+        self.renderer.read_color_at(window, top, scratch)
+    }
+
     /// True while a marking menu is open.
     pub fn menu_open(&self) -> bool {
         self.menu.is_some()
@@ -687,11 +828,31 @@ impl Viewport {
             && !self.claims.iter().any(|claim| claim.contains(position))
     }
 
+    /// Whether a panel has a position, for a menu of its own there.
+    pub fn on_panel(&self, position: Vec2) -> bool {
+        !self.menu.as_ref().is_some_and(|menu| !menu.pinned())
+            && self.navigating.is_none()
+            && self.claims.iter().any(|claim| claim.contains(position))
+    }
+
     /// Draws the open menu, if there is one.
     pub fn draw_menu(&self, overlay: &mut DrawList) {
         if let Some(menu) = &self.menu {
             menu.draw(overlay, layers::MENU);
         }
+    }
+
+    /// Opens a tool's own menu in place of the workspace's. It is read again
+    /// from the tool, not from the workspace, when a setting on it changes.
+    pub fn open_menu(&mut self, mut menu: MarkingMenu) {
+        menu.settle();
+        self.menu = Some(menu);
+        self.menu_of_tool = true;
+    }
+
+    /// Whether the menu that is open is a tool's own.
+    pub fn menu_of_tool(&self) -> bool {
+        self.menu.is_some() && self.menu_of_tool
     }
 
     /// Closes the menu without a choice. Returns whether one was open.
@@ -712,6 +873,7 @@ impl Viewport {
             let content = content.into();
             menu.relabel(content.items);
             menu.set_rows(content.rows);
+            menu.settle();
         }
     }
 
@@ -863,13 +1025,20 @@ impl Viewport {
         Ok(())
     }
 
-    /// True when a tap or the start of a drag lands in a tool's claim.
+    /// True when a tap or the start of a drag lands in a tool's claim, or
+    /// two fingers move over one: a pinch on a panel is the panel's.
     fn claimed(&self, gesture: &Gesture) -> bool {
         let at = match gesture {
             Gesture::Tap { position, .. } => *position,
             Gesture::DragBegin { point, .. } => point.position,
+            Gesture::Navigate { center, .. } => *center,
             _ => return false,
         };
+        self.claimed_at(at)
+    }
+
+    /// True where a tool drew a panel.
+    pub fn claimed_at(&self, at: Vec2) -> bool {
         self.claims.iter().any(|claim| claim.contains(at))
     }
 
@@ -886,7 +1055,24 @@ impl Viewport {
     /// A gesture the tools turned down. A tap the viewport offered them
     /// through a tap claim picks as if it had never been offered; anything
     /// else is dropped.
-    pub fn decline(&mut self, gesture: &Gesture) -> Result<()> {
+    pub fn decline(&mut self, gesture: &Gesture, session: &Session) -> Result<()> {
+        if let Gesture::Navigate {
+            pan, scale, rotate, ..
+        } = gesture
+        {
+            // Two fingers over a panel that has no use for them.
+            self.fingers(*pan, *scale, *rotate);
+            return Ok(());
+        }
+        // One finger over nothing, for a user who turns the camera with it.
+        if let Gesture::DragBegin { device, point, .. } = gesture {
+            let turns = session.touch.get(Setting::Drag) == "orbit";
+            if *device == PointerDevice::Touch && turns && !self.claimed(gesture) {
+                self.navigating = Some((NavMode::Orbit, point.position));
+                self.cube.cancel_orbit();
+            }
+            return Ok(());
+        }
         if !self.tap_offered(gesture) {
             return Ok(());
         }
@@ -896,19 +1082,35 @@ impl Viewport {
             modifiers,
         } = gesture
         {
-            self.pick(*device, *position, *modifiers)?;
+            self.pick(*device, *position, *modifiers, session.through_handle)?;
         }
         Ok(())
     }
 
+    /// Moves the camera as two fingers do.
+    fn fingers(&mut self, pan: Vec2, scale: f32, rotate: f32) {
+        self.cube.cancel_orbit();
+        self.camera.dolly(scale);
+        self.camera.pan(pan, self.rect.height());
+        self.camera
+            .orbit(Vec2::new(-rotate.to_degrees() * 3.0, 0.0));
+    }
+
     /// Queues a pick under a pixel; it resolves on a later frame.
-    fn pick(&mut self, device: PointerDevice, position: Vec2, modifiers: Modifiers) -> Result<()> {
+    fn pick(
+        &mut self,
+        device: PointerDevice,
+        position: Vec2,
+        modifiers: Modifiers,
+        through: bool,
+    ) -> Result<()> {
         let half = Vec2::new(2.0, 2.0);
         let ticket = self.renderer.enqueue_pick(
             position - half,
             Vec2::new(position.x + 2.0, position.y + 2.0),
         )?;
-        self.picks.push((ticket, select_mode(device, modifiers)));
+        let mode = select_mode(device, modifiers);
+        self.picks.push((ticket, mode, through));
         Ok(())
     }
 
@@ -977,17 +1179,13 @@ impl Viewport {
                 let mut menu = MarkingMenu::open(content.items, *position);
                 menu.set_rows(content.rows);
                 menu.bounds = Some(self.rect);
+                menu.settle();
                 self.menu = Some(menu);
+                self.menu_of_tool = false;
             }
             Gesture::Navigate {
                 pan, scale, rotate, ..
-            } => {
-                self.cube.cancel_orbit();
-                self.camera.dolly(*scale);
-                self.camera.pan(*pan, self.rect.height());
-                self.camera
-                    .orbit(Vec2::new(-rotate.to_degrees() * 3.0, 0.0));
-            }
+            } => self.fingers(*pan, *scale, *rotate),
             Gesture::DragBegin {
                 point,
                 modifiers,
@@ -1026,7 +1224,7 @@ impl Viewport {
                 device,
                 position,
                 modifiers,
-            } => self.pick(*device, *position, *modifiers)?,
+            } => self.pick(*device, *position, *modifiers, session.through_handle)?,
             other => events.push(ViewportEvent::Gesture(other.clone())),
         }
         Ok(events)
@@ -1051,80 +1249,65 @@ impl Viewport {
     }
 
     /// Draws the last frame again: the same pose, camera and overlay, with
-    /// nothing asked of the scene. What the app shows while a commit has
-    /// the scene.
+    /// nothing asked of the scene.
     pub fn hold(&mut self) -> Result<()> {
         self.huds.clear();
         self.editor_overlay = DrawList::default();
         self.renderer.frame()
     }
 
-    /// Renders one frame and resolves picks from earlier frames.
-    pub fn frame(
-        &mut self,
-        scene: &mut dyn Scene,
-        session: &mut Session,
-    ) -> Result<Vec<ViewportEvent>> {
-        scene.set_time(session.time())?;
-        let pose = scene.take_pose();
-        if let Some(pose) = &pose {
-            let ids: Vec<PathId> = pose
-                .xforms
-                .iter()
-                .map(|(id, _)| *id)
-                .chain(pose.points.iter().map(|(id, _)| *id))
-                .collect();
-            self.bind_new_paths(scene, ids.into_iter())?;
-            self.renderer.publish_pose(pose)?;
-            self.view.world.extend(pose.xforms.iter().copied());
-            if self.frame_first_pose && self.frame_all(scene) {
-                self.frame_first_pose = false;
-            }
-        }
-        self.ghosts.update(
-            scene,
-            session,
-            self.renderer.as_mut(),
-            &mut self.bound,
-            pose.as_ref(),
-            math::translation(&self.camera.world_from_camera()),
-        );
-        let fresh = pose.is_some();
-        if let Some(pose) = pose {
-            self.shown_points.extend(pose.points);
-        }
-        self.heat.update(
-            scene,
-            session,
-            self.renderer.as_mut(),
-            &mut self.bound,
-            heat::Shown {
-                points: &self.shown_points,
-                fresh,
-                eye: math::translation(&self.camera.world_from_camera()),
-            },
-        );
-        let changes = scene.poll_changes();
-        if !changes.is_empty() {
-            self.notify_renderer(scene, &changes);
-            session.changes.push(changes);
-        }
+    /// Draws a frame while the scene is away with a commit: the picture the
+    /// renderer has, from where the camera now is, under what the tools have
+    /// drawn of what the scene last said. Nothing is asked of the scene, and
+    /// what needs it (a pick, a change to pass on) waits for the next
+    /// [`Viewport::frame`]. A stroke that goes on without the scene is seen
+    /// to: its points and colours are the session's.
+    pub fn still(&mut self, session: &mut Session) -> Result<()> {
+        self.turn(session);
+        self.heat.still(session, self.renderer.as_mut())?;
+        self.live.still(session, self.renderer.as_mut())?;
+        let before = self.view.camera;
+        self.compose(session)?;
+        self.looked_away |= self.view.camera != before;
+        Ok(())
+    }
 
-        let selected: Vec<String> = session
-            .selection
-            .items()
-            .iter()
-            .filter_map(|id| scene.path_text(*id).ok())
-            .collect();
-        self.renderer.set_selection(1, &selected)?;
-        if let Some((points, least)) = session.frame_points.take() {
-            self.camera.frame_points_close(&points, least);
+    /// Shows a pose the scene made while it is still away. One with something
+    /// new in it, which only the scene can name, waits until it is back.
+    /// `of` is which of a drag's values it is of, when it is known.
+    pub fn posed(&mut self, pose: PosePacket, of: Option<u64>, session: &Session) -> Result<()> {
+        let mut ids =
+            (pose.xforms.iter().map(|(id, _)| id)).chain(pose.points.iter().map(|(id, _)| id));
+        let shown = ids.all(|id| self.bound.contains(id));
+        if shown {
+            self.renderer.publish_pose(&pose)?;
+            self.live.posed(&pose, session, self.renderer.as_mut())?;
+            self.view.world.extend(pose.xforms.iter().copied());
+            self.view.pose_of = of.unwrap_or(self.view.pose_of);
         }
-        if std::mem::take(&mut self.cube.home) {
-            self.frame_selection(scene, session);
-            self.cube
-                .orbit_to(view_cube::Region::HOME, &self.camera, self.clock);
+        self.early = Some((pose, shown));
+        Ok(())
+    }
+
+    /// The scene is back: what the tools asked of it about a view it never
+    /// saw is asked again ([`ViewState::looks`]).
+    pub fn scene_back(&mut self) {
+        if std::mem::take(&mut self.looked_away) {
+            self.view.looks += 1;
         }
+    }
+
+    /// Turns the camera by what a tool asked on the session.
+    fn turn(&mut self, session: &mut Session) {
+        let turn = std::mem::take(&mut session.turn);
+        if turn != Vec2::default() {
+            self.cube.cancel_orbit();
+            self.camera.orbit(turn);
+        }
+    }
+
+    /// The camera, the overlay and the renderer's frame.
+    fn compose(&mut self, session: &Session) -> Result<()> {
         self.cube.advance(&mut self.camera, self.clock);
         let camera = self.camera.camera();
         self.renderer.set_camera(&camera)?;
@@ -1145,20 +1328,195 @@ impl Viewport {
         self.renderer.set_overlay(&overlay)?;
         self.huds.clear();
         self.renderer.frame()?;
+        Ok(())
+    }
+
+    /// Whether the pointer is moving the camera.
+    pub fn steering(&self) -> bool {
+        self.navigating.is_some() || self.cube.dragging()
+    }
+
+    /// Whether a tap or the beginning of a drag is none of the viewport's:
+    /// on no panel, puck or cube, with no menu open and no camera moving.
+    /// Changes nothing, for a gesture made while a commit has the scene.
+    pub fn leaves(&self, gesture: &Gesture) -> bool {
+        let at = match gesture {
+            Gesture::Tap { position, .. } if self.tap_offered(gesture) => *position,
+            Gesture::DragBegin { point, .. } => point.position,
+            _ => return false,
+        };
+        self.menu.is_none()
+            && !self.steering()
+            && self.rect.contains(at)
+            && !self.claimed(gesture)
+            && !self.steers(gesture)
+            && self.puck_at(at).is_none()
+            && self.history_puck_at(at).is_none()
+    }
+
+    /// Whether a gesture only moves the camera, so that it asks nothing of
+    /// the scene and is not held while a commit has it.
+    pub fn steers(&self, gesture: &Gesture) -> bool {
+        if self.menu.is_some() {
+            return false;
+        }
+        if self.steering() {
+            return matches!(
+                gesture,
+                Gesture::Drag { .. } | Gesture::DragEnd { .. } | Gesture::DragLost { .. }
+            );
+        }
+        let on_cube = |at: Vec2| self.cube.hit(&self.camera, self.rect, at).is_some();
+        match gesture {
+            _ if self.claimed(gesture) => false,
+            Gesture::Navigate { .. } => true,
+            Gesture::Tap { position, .. } => on_cube(*position),
+            Gesture::DragBegin {
+                device,
+                point,
+                modifiers,
+                buttons,
+            } => {
+                let tools = self.middle_claim && buttons.tertiary && !modifiers.alt;
+                on_cube(point.position)
+                    || self.puck_at(point.position).is_some()
+                    || !tools && mouse_navigation(*device, *modifiers, *buttons).is_some()
+            }
+            _ => false,
+        }
+    }
+
+    /// Shows the pose of the session's time, before the tools draw: what they
+    /// draw on it, a control's wire or a handle, is then in the same frame as
+    /// the body. [`Viewport::frame`] shows one the tools brought about.
+    pub fn follow(&mut self, scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
+        scene.set_time(session.time())?;
+        let early = self.early.take();
+        let (pose, shown) = match scene.take_pose() {
+            Some(pose) => {
+                // Made here, of what the tools last gave.
+                self.view.pose_of = session.previews;
+                (pose, false)
+            }
+            None => match early {
+                Some(early) => early,
+                None => return Ok(()),
+            },
+        };
+        let ids: Vec<PathId> = pose
+            .xforms
+            .iter()
+            .map(|(id, _)| *id)
+            .chain(pose.points.iter().map(|(id, _)| *id))
+            .collect();
+        self.bind_new_paths(scene, ids.into_iter())?;
+        if !shown {
+            self.renderer.publish_pose(&pose)?;
+        }
+        self.live.gaze(&pose.primvars);
+        self.view.world.extend(pose.xforms.iter().copied());
+        let steered = (self.framed_ahead.as_ref()).is_some_and(|ahead| *ahead != self.camera);
+        if self.frame_first_pose && (steered || self.frame_all(scene)) {
+            self.framed_ahead = None;
+            self.frame_first_pose = false;
+        }
+        self.haunt(scene, session, Some(&pose));
+        let points = pose.points.into_iter();
+        let points = points.map(|(id, points)| (id, Arc::new(points)));
+        self.view.points.extend(points);
+        self.fresh = true;
+        Ok(())
+    }
+
+    /// The onion skin's ghosts, about the pose that came if one did.
+    fn haunt(&mut self, scene: &mut dyn Scene, session: &mut Session, pose: Option<&PosePacket>) {
+        self.ghosts.update(
+            scene,
+            session,
+            self.renderer.as_mut(),
+            &mut self.bound,
+            pose,
+            math::translation(&self.camera.world_from_camera()),
+        );
+    }
+
+    /// Renders one frame and resolves picks from earlier frames.
+    pub fn frame(
+        &mut self,
+        scene: &mut dyn Scene,
+        session: &mut Session,
+    ) -> Result<Vec<ViewportEvent>> {
+        self.turn(session);
+        self.follow(scene, session)?;
+        let fresh = std::mem::take(&mut self.fresh);
+        if !fresh {
+            self.haunt(scene, session, None);
+        }
+        self.heat.update(
+            scene,
+            session,
+            self.renderer.as_mut(),
+            &mut self.bound,
+            heat::Shown {
+                points: &self.view.points,
+                fresh,
+                eye: math::translation(&self.camera.world_from_camera()),
+            },
+        );
+        let mut changes = std::mem::take(&mut self.arrived);
+        changes.extend(scene.poll_changes());
+        if !changes.is_empty() {
+            self.notify_renderer(scene, &changes);
+            session.changes.push(changes);
+        }
+        if let Some(usda) = self.restaged.take() {
+            self.wants_stage = false;
+            self.reload_renderer_stage(scene, usda);
+        }
+        self.live.update(
+            scene,
+            session,
+            self.renderer.as_mut(),
+            &mut self.bound,
+            &self.view.points,
+            fresh,
+        );
+
+        let selected: Vec<String> = session
+            .selection
+            .items()
+            .iter()
+            .filter_map(|id| scene.path_text(*id).ok())
+            .collect();
+        self.renderer.set_selection(1, &selected)?;
+        if let Some((points, least)) = session.frame_points.take() {
+            self.camera.frame_points_close(&points, least);
+        }
+        if std::mem::take(&mut self.cube.home) {
+            self.frame_selection(scene, session);
+            self.cube
+                .orbit_to(view_cube::Region::HOME, &self.camera, self.clock);
+        }
+        self.compose(session)?;
 
         let mut events = Vec::new();
         let mut waiting = Vec::new();
-        for (ticket, mode) in std::mem::take(&mut self.picks) {
+        for (ticket, mode, through) in std::mem::take(&mut self.picks) {
             match self.renderer.fetch_pick(ticket) {
                 Ok(hits) => {
                     let mut prims = Vec::new();
                     for hit in hits {
                         prims.push(scene.path_id(&hit.prim_path)?);
                     }
+                    if through && prims.is_empty() {
+                        continue;
+                    }
                     session.selection.apply(mode, &prims);
                     events.push(ViewportEvent::Picked { prims, mode });
                 }
-                Err(error) if error.status == Status::Pending => waiting.push((ticket, mode)),
+                Err(error) if error.status == Status::Pending => {
+                    waiting.push((ticket, mode, through));
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -1259,7 +1617,7 @@ mod tests {
             )
             .unwrap();
         // No tool took the tap, so it picks.
-        viewport.decline(&tap).unwrap();
+        viewport.decline(&tap, &session).unwrap();
         viewport.frame(&mut scene, &mut session).unwrap();
         let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
         assert_eq!(session.selection.lead(), Some(hand));
@@ -1269,7 +1627,7 @@ mod tests {
         viewport
             .claims
             .push(Rect::from_xywh(90.0, 90.0, 20.0, 20.0));
-        viewport.decline(&tap).unwrap();
+        viewport.decline(&tap, &session).unwrap();
         viewport.frame(&mut scene, &mut session).unwrap();
         assert!(session.selection.is_empty());
     }
@@ -1866,6 +2224,20 @@ mod tests {
         scene.draw_box(lo, hi);
         fresh.frame(&mut scene, &mut session).unwrap();
         assert_eq!(fresh.camera.target, [200.0, 440.0, -200.0]);
+        // Where it is at rest is framed before that, and a hand on the
+        // camera meanwhile keeps what it did.
+        for steered in [false, true] {
+            let mut fresh = Viewport::new(Box::new(NullRenderer::new(640, 360)), 640, 360);
+            fresh.frame_first_pose = true;
+            fresh.frame_ahead(([0.0; 3], [2.0; 3]));
+            assert_eq!(fresh.camera.target, [1.0; 3]);
+            fresh.camera.yaw += if steered { 30.0 } else { 0.0 };
+            let mut scene = NullScene::new();
+            scene.draw_box(lo, hi);
+            fresh.frame(&mut scene, &mut session).unwrap();
+            let kept = fresh.camera.target == [1.0; 3];
+            assert_eq!(kept, steered);
+        }
     }
 
     #[test]

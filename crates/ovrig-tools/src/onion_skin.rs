@@ -100,6 +100,9 @@ struct Dot {
     world: Vec3,
 }
 
+/// What turning the onion skin on says where the renderer has no ghosts.
+const NOT_DRAWN: &str = "Onion skin isn't drawn on this renderer yet";
+
 /// How far the pointer goes from a Shift press on a tangent handle's end
 /// before the axis it keeps to is chosen, in pixels.
 const AXIS_PICK: f32 = 4.0;
@@ -604,6 +607,8 @@ pub struct OnionSkinTool {
     handles: Vec<Shown>,
     drag: Option<Drag>,
     tangent: Option<TangentDrag>,
+    // The contact whose drag that is: no other moves or ends it.
+    device: Option<ovrig_types::PointerDevice>,
     // The selection the knot in `Session::edit_frame` was picked on.
     picked_on: Vec<PathId>,
     // The picked knot's frame as last drawn, for `describe`.
@@ -637,6 +642,13 @@ impl OnionSkinTool {
             .filter(|(distance, _)| *distance <= REACH)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, d)| *d)
+    }
+
+    /// Whether a drag is in hand and `device` is not the contact that
+    /// began it.
+    fn others(&self, device: ovrig_types::PointerDevice) -> bool {
+        let in_hand = self.drag.is_some() || self.tangent.is_some();
+        in_hand && self.device.is_some_and(|held| held != device)
     }
 
     fn nearest_handle(&self, position: Vec2) -> Option<Shown> {
@@ -1171,7 +1183,10 @@ impl Tool for OnionSkinTool {
             vec![
                 MenuItem::new(
                     "onion_skin.toggle",
-                    &format!("Onion skin: {}", on_off(onion.enabled)),
+                    &match session.ghosts_offered {
+                        true => format!("Onion skin: {}", on_off(onion.enabled)),
+                        false => format!("Onion skin: {}, not drawn here", on_off(onion.enabled)),
+                    },
                 ),
                 MenuItem::new(
                     "onion_skin.trails",
@@ -1223,7 +1238,12 @@ impl Tool for OnionSkinTool {
         }
         let onion = &mut ctx.session.onion;
         match command {
-            "toggle" => onion.enabled = !onion.enabled,
+            "toggle" => {
+                onion.enabled = !onion.enabled;
+                if onion.enabled && !ctx.session.ghosts_offered {
+                    ctx.session.said = Some(NOT_DRAWN.into());
+                }
+            }
             "trails" => onion.trails = !onion.trails,
             "trails.whole" => onion.trails_whole_timeline = !onion.trails_whole_timeline,
             "hide_playback" => onion.hide_during_playback = !onion.hide_during_playback,
@@ -1238,6 +1258,13 @@ impl Tool for OnionSkinTool {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// `dot:44` is the trail's dot at frame 44.
+    fn target(&mut self, _pane: ovrig_types::Rect, what: &str) -> Option<Vec2> {
+        let frame: f64 = what.strip_prefix("dot:")?.parse().ok()?;
+        let dot = self.dots.iter().find(|d| (d.frame - frame).abs() < 1e-6)?;
+        Some(dot.at)
     }
 
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
@@ -1263,11 +1290,29 @@ impl Tool for OnionSkinTool {
             // The gizmo's handle over a dot or a tangent's end is what the
             // drag is for.
             Gesture::DragBegin { .. } if ctx.session.over_handle => Ok(false),
+            // A drag in hand is its contact's. Another one, a finger or the
+            // palm beside the pen, neither moves nor ends it, and a drag it
+            // begins on a dot or a handle begins nothing: it would take the
+            // place of the one in hand, whose edit would be lost.
             Gesture::DragBegin {
+                device,
+                point,
+                buttons,
+                ..
+            } if buttons.primary && self.others(*device) => {
+                Ok(self.nearest_handle(point.position).is_some()
+                    || self.nearest(point.position).is_some())
+            }
+            Gesture::Drag { device, .. } | Gesture::DragEnd { device, .. }
+                if self.others(*device) =>
+            {
+                Ok(false)
+            }
+            Gesture::DragBegin {
+                device,
                 point,
                 buttons,
                 modifiers,
-                ..
             } if buttons.primary => {
                 if let Some(shown) = self.nearest_handle(point.position) {
                     self.begin_tangent(
@@ -1277,12 +1322,14 @@ impl Tool for OnionSkinTool {
                         modifiers.shift,
                         !modifiers.ctrl,
                     );
+                    self.device = Some(*device);
                     return Ok(true);
                 }
                 let Some(dot) = self.nearest(point.position) else {
                     return Ok(false);
                 };
                 self.begin(ctx, dot, point.position)?;
+                self.device = Some(*device);
                 Ok(true)
             }
             Gesture::Drag { point, .. } if self.tangent.is_some() => {
@@ -1546,7 +1593,7 @@ fn side_name(side: KeySide) -> &'static str {
 pub fn summary(session: &Session) -> String {
     let onion = &session.onion;
     format!(
-        "onion={} before={} after={} step={} opacity={:.2} ghosts={} drawn={} trails={} whole={} hide={} previewed={}",
+        "onion={} before={} after={} step={} opacity={:.2} ghosts={} drawn={} trails={} whole={} hide={} previewed={} offered={}",
         on_off(onion.enabled),
         onion.frames_before,
         onion.frames_after,
@@ -1558,6 +1605,7 @@ pub fn summary(session: &Session) -> String {
         on_off(onion.trails_whole_timeline),
         on_off(onion.hide_during_playback),
         session.poses.previews(),
+        if session.ghosts_offered { "yes" } else { "no" },
     )
 }
 
@@ -2216,6 +2264,122 @@ mod tests {
             tilt: Vec2::default(),
             contact_size: 0.0,
             time: 0.0,
+        }
+    }
+
+    /// A tangent handle of the hand's trail at the playhead, as drawn.
+    fn handle_shown(r: &mut Rig) -> Shown {
+        let anchor = math::translation(&r.view.world[&r.hand]);
+        let ids = AvarIds::of(&mut r.scene, r.hand).unwrap();
+        let channel_space = r.scene.control_frame(r.hand).unwrap().channel_space;
+        let handle = trail_handles(
+            &curves(),
+            &Beside {
+                passing: [0.0; 3],
+                bare: [false; 3],
+                under: [[0.0; 3]; 2],
+            },
+            10.0,
+            (10.0, 10.0),
+            &channel_space,
+            anchor,
+        )[1];
+        Shown {
+            control: r.hand,
+            frame: r.session.time(),
+            avars: ids.translate,
+            through_avar: [false; 3],
+            around: [None, None],
+            attributes: ids.translate,
+            handle,
+            anchor,
+            channel_space,
+            at: r.view.project(handle.end).unwrap(),
+            dot: r.view.project(anchor).unwrap(),
+            hermite: false,
+        }
+    }
+
+    /// A second contact, a finger or the palm, while the pen drags a dot of
+    /// the trail or a tangent handle's end: the drag stays the pen's, and
+    /// what is left for the scene is what the pen alone leaves. Both what
+    /// the other contact may do: only lift, or begin a drag of its own on
+    /// the same dot or handle first.
+    #[test]
+    fn a_second_contact_does_not_take_a_dot_or_a_tangent_drag_in_hand() {
+        use PointerDevice::{Pen, Touch};
+        // `second`: no other contact, one that only lifts, one that begins.
+        let run = |tangent: bool, second: Option<bool>| {
+            let mut r = rig();
+            let mut tool = OnionSkinTool::default();
+            let at = if tangent {
+                let shown = handle_shown(&mut r);
+                tool.handles.push(shown);
+                shown.at
+            } else {
+                let world = math::translation(&r.view.world[&r.hand]);
+                let at = r.view.project(world).unwrap();
+                tool.dots.push(Dot {
+                    control: r.hand,
+                    frame: r.session.time(),
+                    at,
+                    world,
+                });
+                at
+            };
+            let to = Vec2::new(at.x + 15.0, at.y - 40.0);
+            let palm = Vec2::new(at.x - 60.0, at.y + 45.0);
+            let begin = |device, at| Gesture::DragBegin {
+                device,
+                point: point(at),
+                modifiers: Modifiers::default(),
+                buttons: Buttons {
+                    primary: true,
+                    ..Buttons::default()
+                },
+            };
+            let moved = |device, at| Gesture::Drag {
+                device,
+                point: point(at),
+            };
+            let end = |device, at| Gesture::DragEnd {
+                device,
+                point: point(at),
+            };
+            assert!(tool.on_gesture(&mut ctx(&mut r), &begin(Pen, at)).unwrap());
+            assert!(tool.on_gesture(&mut ctx(&mut r), &moved(Pen, to)).unwrap());
+            let mut taken = false;
+            if let Some(begins) = second {
+                if begins {
+                    // On what the pen has it is the trail's, and begins
+                    // nothing.
+                    assert!(tool
+                        .on_gesture(&mut ctx(&mut r), &begin(Touch, at))
+                        .unwrap());
+                    let _ = tool
+                        .on_gesture(&mut ctx(&mut r), &moved(Touch, palm))
+                        .unwrap();
+                }
+                taken = tool
+                    .on_gesture(&mut ctx(&mut r), &end(Touch, palm))
+                    .unwrap();
+            }
+            let left = r.session.outbox.len();
+            let _ = tool.on_gesture(&mut ctx(&mut r), &end(Pen, to)).unwrap();
+            let steps: Vec<String> = (r.session.outbox.iter())
+                .map(|commit| format!("{:?}", commit.transaction))
+                .collect();
+            (taken, left, steps)
+        };
+        for tangent in [false, true] {
+            let alone = run(tangent, None);
+            assert_eq!(alone.2.len(), 1, "tangent {tangent}: the pen's step");
+            let with = (run(tangent, Some(false)), run(tangent, Some(true)));
+            assert_eq!(
+                with,
+                (alone.clone(), alone),
+                "tangent {tangent}: lifting only, and beginning first"
+            );
         }
     }
 

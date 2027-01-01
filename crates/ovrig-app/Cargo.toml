@@ -18,7 +18,7 @@ window = ["dep:winit", "dep:softbuffer"]
 # Draw with ovrigRender (ovrtx or Metal) instead of the null renderer.
 native = ["ovrig-render/native", "ovrig-graph/native", "ovrig-deform/native", "ovrig-tools/native-storage", "ovrig-tools/native-live"]
 # Open stages through ovrigScene (needs the OpenUSD build of the C++ tree).
-native-scene = ["native", "ovrig-scene/native"]
+native-scene = ["native", "ovrig-scene/native", "ovrig-viewport/native-scene"]
 
 [dependencies]
 ovrig-types = { path = "../ovrig-types" }

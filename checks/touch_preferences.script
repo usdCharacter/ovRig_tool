@@ -1,0 +1,22 @@
+# The touch and pencil preferences: a row opens a wheel, a wedge sets it.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --workspace rig.rig \
+#         --size 1600x900 --script checks/touch_preferences.script
+
+scratch $TMP/ovrig_touch_prefs
+wait 10
+menu 0.15 0.5
+tap menu wedge:file
+tap menu wedge:preferences.toggle
+wait 2
+save $TMP/ovrig_touch_prefs/1.png
+tap preferences row:tap_two
+wait 2
+save $TMP/ovrig_touch_prefs/2.png
+tap menu wedge:preferences.set.tap_two.menu
+expect tool menu closed
+wait 2
+save $TMP/ovrig_touch_prefs/3.png
+tap preferences close
+wait 2
+save $TMP/ovrig_touch_prefs/4.png

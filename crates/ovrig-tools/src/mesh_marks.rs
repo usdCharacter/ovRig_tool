@@ -23,6 +23,8 @@ pub(crate) struct MeshMarks {
     key: Option<(PathId, [u64; 4])>,
     /// The mesh's points in world space.
     pub(crate) points: Vec<Vec3>,
+    /// How many times they have been read.
+    reads: usize,
     /// What the hidden marks were worked out for, and the answer.
     hidden: Option<(u64, Vec<bool>)>,
     /// The same for every point of the mesh, and when it was worked out.
@@ -32,8 +34,9 @@ pub(crate) struct MeshMarks {
 }
 
 impl MeshMarks {
-    /// Reads the mesh's points again if anything has moved them.
-    pub(crate) fn refresh(&mut self, ctx: &mut ToolContext<'_>, mesh: PathId) {
+    /// Reads the mesh's points again if anything has moved them. Returns how
+    /// many times it has.
+    pub(crate) fn refresh(&mut self, ctx: &mut ToolContext<'_>, mesh: PathId) -> usize {
         let key = (
             mesh,
             [
@@ -51,7 +54,9 @@ impl MeshMarks {
                 .into_iter()
                 .map(|p| [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])])
                 .collect();
+            self.reads += 1;
         }
+        self.reads
     }
 
     /// Forgets the mesh.

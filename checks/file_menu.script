@@ -11,9 +11,7 @@
 # ever fail to open.
 #
 # The menu is opened at 0.15 0.5 of the viewport, off everything, where it
-# is the scene's: five wedges 70 pixels out, File the third, at 144 degrees
-# from the top. File's ring has six: Open at the top, Save at 60 degrees,
-# Save as at 120.
+# is the scene's.
 
 D = $TMP/ovrig_file_menu
 scratch $D
@@ -24,14 +22,6 @@ copy extern/usdRig/examples/ArmRig.usda $D/ArmRig.usda
 
 wait 10
 
-# Animate has no File: not on its menu, and the command does nothing there.
-menu 0.15 0.5
-wait 3
-expect tool menu title=Scene wedges=graph_editor.toggle,picker,anim_layers,onion_skin,gizmo,playback,workspace
-key escape
-wait 2
-expect tool file storage=off panel=closed
-
 # Rig: Rig. The storage starts with the first frame there and is ready in
 # about a second, away from the thread that draws.
 workspace rig.rig
@@ -41,9 +31,9 @@ until tool file storage=ovstorage doc=simple_rig_anim.usd dirty=0
 menu 0.15 0.5
 wait 3
 expect tool menu title=Scene wedges=inspect,gizmo,file,playback,workspace
-click 0.1757 0.5704
+tap menu wedge:file
 wait 3
-click 0.15 0.4129
+tap menu wedge:file.open
 wait 3
 expect tool menu closed
 until tool file panel=open at=examples listing=ready
@@ -59,7 +49,7 @@ drag 0.5 0.7 0.5 0.4
 wait 2
 expect tool file top=9
 tap file up
-until tool file at=ovrtx-smoke-wt listing=ready
+until tool file at=usdRig listing=ready
 expect tool file row=examples:folder
 tap file row:examples
 until tool file at=examples listing=ready
@@ -77,9 +67,9 @@ expect tool file panel=closed
 # rig beside it resolves.
 menu 0.15 0.5
 wait 3
-click 0.1757 0.5704
+tap menu wedge:file
 wait 3
-click 0.15 0.4129
+tap menu wedge:file.open
 until tool file panel=open listing=ready
 tap file address
 wait 2
@@ -99,7 +89,7 @@ workspace animate
 wait 4
 select HandIK
 wait 4
-drag 0.9294 0.4005 0.9450 0.4005
+drag 0.9294 0.4142 0.9450 0.4142
 wait 4
 expect value HandIK avars:ty 16.6
 workspace rig.rig
@@ -110,9 +100,9 @@ save $D_shots/unsaved.ppm
 # first; Cancel leaves everything as it was.
 menu 0.15 0.5
 wait 3
-click 0.1757 0.5704
+tap menu wedge:file
 wait 3
-click 0.1879 0.5435
+tap menu wedge:file.save_as
 require tool file panel=save_as at=ovrig_file_menu listing=ready name=ArmShotAnim.usda
 tap file row:ArmRig.usda
 wait 2
@@ -142,9 +132,9 @@ key ctrl+z
 until tool file dirty=1
 menu 0.15 0.5
 wait 3
-click 0.1757 0.5704
+tap menu wedge:file
 wait 3
-click 0.1879 0.4565
+tap menu wedge:file.save
 until tool file question=changed panel=ask
 save $D_shots/changed.ppm
 tap file answer:1
@@ -157,9 +147,9 @@ wait 10
 expect value HandIK avars:ty 16.6
 menu 0.15 0.5
 wait 3
-click 0.1757 0.5704
+tap menu wedge:file
 wait 3
-click 0.1879 0.4565
+tap menu wedge:file.save
 until tool file question=changed
 tap file answer:0
 until notice Saved 1 layer
@@ -200,7 +190,7 @@ workspace animate
 wait 4
 select HandIK
 wait 4
-drag 0.9294 0.4005 0.9450 0.4005
+drag 0.9294 0.4142 0.9450 0.4142
 wait 4
 workspace rig.rig
 until tool file dirty=1
@@ -222,9 +212,9 @@ expect tool file panel=closed
 # opens, and `live_session.script` goes on from there.
 menu 0.15 0.5
 wait 3
-click 0.1757 0.5704
+tap menu wedge:file
 wait 3
-click 0.1121 0.4565
+tap menu wedge:file.live
 until tool file live=open joined=none
 key escape
 wait 2

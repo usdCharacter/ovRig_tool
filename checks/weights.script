@@ -64,6 +64,7 @@ expect tool weights node=0:Combine:MidCombined node=1:Sphere:MidBall node=1:Plan
 expect tool weights showing=all display=tint points=12 paint=off
 expect heat on
 save $D_shots/weights_open.ppm
+sample strip 0.52 0.5
 
 # The display is a choice of three, kept here and not authored.
 keep heat
@@ -71,7 +72,10 @@ tap weights display:heatmap
 wait 3
 expect tool weights display=heatmap
 expect heat changed 0.2
+# ... in the picture too.
+expect colour strip 0.52 0.5 differs 40
 save $D_shots/weights_heatmap.ppm
+sample strip 0.52 0.5
 
 # A painted layer joins the combine where it changes nothing, is selected,
 # and arms the brush.
@@ -177,4 +181,5 @@ tap weights close
 wait 5
 expect tool weights open=none
 expect heat off
+expect colour strip 0.52 0.5 differs 40
 save $D_shots/weights_closed.ppm

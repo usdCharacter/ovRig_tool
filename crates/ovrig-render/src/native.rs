@@ -3,13 +3,15 @@
 
 use crate::raster::{self, Image, LayerScratch};
 use crate::{
-    Backend, Mode, NativeWindow, PickHit, PickTicket, PresentApi, PresentOptions, Renderer,
+    Backend, Mode, NativeWindow, PickHit, PickTicket, PresentApi, PresentOptions, Renderer, Shown,
+    ValueWrite,
 };
 use ovrig_sys as sys;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
     Camera, Error, Generation, Matrix4, PathId, PosePacket, Result, Status, Vec2, ABI_VERSION,
 };
+use std::time::Instant;
 
 fn check(raw: i32, context: &str) -> Result<()> {
     match Status::from_raw(raw) {
@@ -84,6 +86,8 @@ pub struct NativeRenderer {
     overlay: DrawList,
     rgba: Vec<u8>,
     window: Option<Window>,
+    camera: Option<Camera>,
+    shown: Shown,
 }
 
 impl NativeRenderer {
@@ -118,6 +122,8 @@ impl NativeRenderer {
             overlay: DrawList::default(),
             rgba: Vec::new(),
             window: None,
+            camera: None,
+            shown: Shown::default(),
         })
     }
 }
@@ -197,6 +203,10 @@ impl Renderer for NativeRenderer {
     }
 
     fn set_camera(&mut self, camera: &Camera) -> Result<()> {
+        if self.camera != Some(*camera) {
+            self.camera = Some(*camera);
+            self.shown.changes += 1;
+        }
         // SAFETY: Camera is repr(C) and matches ovrig_camera_t.
         check(
             unsafe { sys::ovrig_render_set_camera(self.raw, camera) },
@@ -225,6 +235,7 @@ impl Renderer for NativeRenderer {
     }
 
     fn publish_pose(&mut self, packet: &PosePacket) -> Result<()> {
+        self.shown.changes += 1;
         let prims: Vec<u64> = packet.xforms.iter().map(|(id, _)| id.0).collect();
         let matrices: Vec<f64> = packet
             .xforms
@@ -272,7 +283,12 @@ impl Renderer for NativeRenderer {
         )
     }
 
+    fn draws_ghosts(&self) -> bool {
+        matches!(self.backend, Backend::Ovrtx | Backend::Metal)
+    }
+
     fn set_ghosts(&mut self, layer: Option<&str>) -> Result<()> {
+        self.shown.changes += 1;
         let text = layer.unwrap_or("");
         let usda = sys::ovrig_str_t {
             data: text.as_ptr().cast(),
@@ -286,6 +302,7 @@ impl Renderer for NativeRenderer {
     }
 
     fn write_points(&mut self, points: &[(PathId, &[f32])]) -> Result<()> {
+        self.shown.changes += 1;
         let spans: Vec<sys::ovrig_points_span_t> = points
             .iter()
             .map(|(id, p)| sys::ovrig_points_span_t {
@@ -302,6 +319,7 @@ impl Renderer for NativeRenderer {
     }
 
     fn set_heat(&mut self, layer: Option<&str>) -> Result<()> {
+        self.shown.changes += 1;
         // SAFETY: the text outlives the call, which copies it.
         check(
             unsafe {
@@ -315,6 +333,7 @@ impl Renderer for NativeRenderer {
     }
 
     fn write_colors(&mut self, colors: &[(PathId, &[f32])]) -> Result<()> {
+        self.shown.changes += 1;
         let spans: Vec<sys::ovrig_points_span_t> = colors
             .iter()
             .map(|(id, c)| sys::ovrig_points_span_t {
@@ -331,6 +350,7 @@ impl Renderer for NativeRenderer {
     }
 
     fn write_xforms(&mut self, xforms: &[(PathId, Matrix4)]) -> Result<()> {
+        self.shown.changes += 1;
         let prims: Vec<u64> = xforms.iter().map(|(id, _)| id.0).collect();
         let matrices: Vec<f64> = xforms.iter().flat_map(|(_, m)| m.iter().copied()).collect();
         // SAFETY: both arrays hold `prims.len()` entries, 16 doubles a
@@ -345,6 +365,69 @@ impl Renderer for NativeRenderer {
                 )
             },
             "write_xforms",
+        )
+    }
+
+    fn write_values(&mut self, values: &[ValueWrite<'_>]) -> Result<Vec<bool>> {
+        self.shown.changes += 1;
+        let texts: Vec<Vec<sys::ovrig_str_t>> = values
+            .iter()
+            .map(|v| {
+                v.texts
+                    .iter()
+                    .map(|t| sys::ovrig_str_t::borrowed(t))
+                    .collect()
+            })
+            .collect();
+        let raw: Vec<sys::ovrig_value_write_t> = values
+            .iter()
+            .zip(&texts)
+            .map(|(v, texts)| sys::ovrig_value_write_t {
+                prim: v.prim.0,
+                name: sys::ovrig_str_t::borrowed(v.name),
+                type_name: sys::ovrig_str_t::borrowed(v.type_name),
+                numbers: v.numbers.as_ptr(),
+                number_count: v.numbers.len() as u64,
+                texts: texts.as_ptr(),
+                text_count: texts.len() as u32,
+            })
+            .collect();
+        let mut shown = vec![false; values.len()];
+        // SAFETY: every array and text outlives the call, which copies what
+        // it keeps, and `shown` has a place for each value.
+        check(
+            unsafe {
+                sys::ovrig_render_write_values(
+                    self.raw,
+                    raw.as_ptr(),
+                    raw.len() as u32,
+                    shown.as_mut_ptr(),
+                )
+            },
+            "write_values",
+        )?;
+        Ok(shown)
+    }
+
+    fn release_values(&mut self, values: &[(PathId, &str)]) -> Result<()> {
+        self.shown.changes += 1;
+        let raw: Vec<sys::ovrig_value_write_t> = values
+            .iter()
+            .map(|(prim, name)| sys::ovrig_value_write_t {
+                prim: prim.0,
+                name: sys::ovrig_str_t::borrowed(name),
+                type_name: sys::ovrig_str_t::borrowed(""),
+                numbers: std::ptr::null(),
+                number_count: 0,
+                texts: std::ptr::null(),
+                text_count: 0,
+            })
+            .collect();
+        // SAFETY: the array and its texts outlive the call; the empty arrays
+        // have no elements to read.
+        check(
+            unsafe { sys::ovrig_render_release_values(self.raw, raw.as_ptr(), raw.len() as u32) },
+            "release_values",
         )
     }
 
@@ -380,6 +463,7 @@ impl Renderer for NativeRenderer {
     }
 
     fn reload_stage(&mut self, usda: &str) -> Result<()> {
+        self.shown.changes += 1;
         // SAFETY: the view borrows `usda` for the call; the library copies it.
         check(
             unsafe { sys::ovrig_render_reload_stage(self.raw, sys::ovrig_str_t::borrowed(usda)) },
@@ -504,8 +588,11 @@ impl Renderer for NativeRenderer {
     }
 
     fn frame(&mut self) -> Result<()> {
+        let since = Instant::now();
         // SAFETY: value call on a live renderer.
-        check(unsafe { sys::ovrig_render_frame(self.raw) }, "frame")
+        let framed = check(unsafe { sys::ovrig_render_frame(self.raw) }, "frame");
+        self.shown.waited += since.elapsed();
+        framed
     }
 
     fn read_color(&mut self, image: &mut Image) -> Result<()> {
@@ -637,6 +724,7 @@ impl Renderer for NativeRenderer {
             .as_ref()
             .is_some_and(|built| &built.chrome == chrome);
         if !(same_base && same_chrome) {
+            self.shown.changes += 1;
             let patched =
                 same_base && raster::relayer_chrome(chrome, &mut window.scratch, &mut window.layer);
             if !patched {
@@ -703,11 +791,18 @@ impl Renderer for NativeRenderer {
             dim: self.overlay.dim_scene,
             read_back,
         };
+        let since = Instant::now();
         // SAFETY: params outlives the call.
-        check(
+        let presented = check(
             unsafe { sys::ovrig_presenter_present(window.raw, &params) },
             "present",
-        )
+        );
+        self.shown.waited += since.elapsed();
+        presented
+    }
+
+    fn shown(&self) -> Shown {
+        self.shown
     }
 
     fn read_presented(&mut self, image: &mut Image) -> Result<()> {

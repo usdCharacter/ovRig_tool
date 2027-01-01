@@ -1,0 +1,44 @@
+# A pick and a stroke in an exact front view, through the pane's middle.
+#
+#   ovrig --layer checks/munge.usda --size 1600x900 --script checks/front_view.script
+#
+# There a ray runs along an axis, in the plane of faces' edges and of the
+# boxes a search goes through, with nothing but zeros in two directions.
+# Edits are left unsaved: the stage on disk is as it was.
+
+wait 10
+workspace rig.rig
+wait 10
+# The cube's front face, then the round mesh framed: its middle is on the
+# camera's axis.
+click 0.823 0.098
+wait 60
+expect tool view_cube view=front yaw=0.0 pitch=0.0
+menu 0.573 0.45
+wait 4
+expect selected Clay
+key escape
+wait 4
+key f
+wait 60
+expect tool view_cube view=front yaw=0.0 pitch=0.0
+
+# The pick: the menu is about the mesh under the pen.
+menu 0.5 0.4544444
+wait 4
+expect tool menu title=Clay
+tap menu row:Properties
+wait 40
+tap munge name:points
+wait 40
+expect tool munge brush=pull points=366
+
+# The stroke: one that missed the mesh would turn the camera.
+hand pen 0.6
+drag 0.5 0.4544444 0.53 0.4544444 12
+wait 20
+expect commit away
+expect tool view_cube view=front yaw=0.0 pitch=0.0
+command edit.undo
+wait 10
+expect notice

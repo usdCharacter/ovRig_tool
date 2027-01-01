@@ -51,7 +51,7 @@ if (OVRIG_WITH_USD)
         if (NOT CMAKE_CROSSCOMPILING)
             find_package(OpenGL REQUIRED)
         endif()
-        find_package(rigExec 0.2 CONFIG REQUIRED)
+        find_package(rigExec 0.3 CONFIG REQUIRED)
         if (NOT rigExec_WITH_USD)
             message(FATAL_ERROR
                 "OVRIG_WITH_USD needs a RigExec SDK built with OVRIG_WITH_USD "
@@ -99,7 +99,8 @@ function(ovrig_library name)
     add_library(${name} SHARED ${ARGN})
     target_include_directories(${name}
         PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/libs/${name}/include>
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libs/${name}/src)
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libs/${name}/src
+                ${CMAKE_CURRENT_SOURCE_DIR}/libs/ovrigAbi/guard)
     target_link_libraries(${name} PUBLIC ovrigAbi)
     target_compile_definitions(${name} PRIVATE OVRIG_BUILDING_LIBRARY)
     set_target_properties(${name} PROPERTIES
@@ -113,6 +114,7 @@ endfunction()
 # ---- ovrigRender ----------------------------------------------------------
 set(_ovrig_render_sources
     libs/ovrigRender/src/render.cpp
+    libs/ovrigRender/src/valueBytes.cpp
     libs/ovrigRender/src/cudaDriver.cpp
     libs/ovrigRender/src/cudaBridge.cpp
     libs/ovrigRender/src/presenterD3D12.cpp
@@ -130,6 +132,7 @@ if (APPLE AND OVRIG_WITH_USD)
     list(APPEND _ovrig_render_sources
         libs/ovrigRender/backends/metal/metalBackend.mm
         libs/ovrigRender/backends/metal/sceneData.cpp
+        libs/ovrigRender/backends/metal/heldValues.cpp
         libs/ovrigRender/src/presenterMetal.mm)
     set(_ovrig_with_metal ON)
 else()
@@ -220,7 +223,7 @@ if (_ovrig_with_metal)
         OBJCXX_VISIBILITY_PRESET default
         VISIBILITY_INLINES_HIDDEN OFF)
     target_link_libraries(ovrigRender PRIVATE
-        tf gf vt sdf usd usdGeom usdShade usdLux geomUtil pxOsd
+        arch tf gf vt sdf usd usdGeom usdShade usdLux geomUtil pxOsd
         "-framework Metal" "-framework MetalFX" "-framework QuartzCore" "-framework AppKit"
         "-framework Foundation" "-framework ImageIO" "-framework CoreGraphics")
     target_compile_definitions(ovrigRender PRIVATE OVRIG_HAVE_METAL)
@@ -364,19 +367,29 @@ if (OVRIG_WITH_USD)
         libs/ovrigScene/src/curves.cpp
         libs/ovrigScene/src/files.cpp
         libs/ovrigScene/src/guides.cpp
+        libs/ovrigScene/src/stageIndex.cpp
         libs/ovrigScene/src/layerText.cpp
         libs/ovrigScene/src/live.cpp
+        libs/ovrigScene/src/materials.cpp
         libs/ovrigScene/src/opinionStack.cpp
+        libs/ovrigScene/src/process.cpp
+        libs/ovrigScene/src/sculpt.cpp
         libs/ovrigScene/src/select.cpp
+        libs/ovrigScene/src/shapes.cpp
+        libs/ovrigScene/src/pictures.cpp
         libs/ovrigScene/src/subsets.cpp
         libs/ovrigScene/src/surface.cpp
         libs/ovrigScene/src/touch.cpp
+        libs/ovrigScene/src/values.cpp
         libs/ovrigScene/src/warm.cpp
         libs/ovrigScene/src/weights.cpp
         ${_ovrig_touch_mesh})
     # rigExecScene's interface source registers the USD scene translation in
     # this library, so RigExec evaluates stage rigs here.
-    target_link_libraries(ovrigScene PRIVATE rigExec::rigExec rigExec::rigExecScene work)
+    # rigExecMathKernels is the brushes: surfaces and strokes with no USD.
+    # rigExecAuthoring edits blend shapes.
+    target_link_libraries(ovrigScene PRIVATE rigExec::rigExec rigExec::rigExecScene
+        rigExec::rigExecAuthoring rigExec::rigExecMathKernels work usdShade hio)
     # VtValue tells held types apart by their type_info. With hidden
     # visibility, macOS gives this library its own type_info for OpenUSD's
     # templates and enums (SdfListOp<SdfReference>, SdfSpecifier), so the
@@ -425,9 +438,24 @@ if (OVRIG_BUILD_TESTS)
     target_link_libraries(testOvrigRenderNull PRIVATE ovrigRender)
     add_test(NAME testOvrigRenderNull COMMAND testOvrigRenderNull)
 
+    # The bytes a live value goes to a scene store as; private to the library,
+    # so its source is built in.
+    add_executable(testOvrigValueBytes libs/tests/testOvrigValueBytes.cpp
+        libs/ovrigRender/src/valueBytes.cpp)
+    target_include_directories(testOvrigValueBytes PRIVATE libs/ovrigRender/include)
+    target_link_libraries(testOvrigValueBytes PRIVATE ovrigAbi)
+    add_test(NAME testOvrigValueBytes COMMAND testOvrigValueBytes)
+
+    # What keeps an exception inside an export or a thread.
+    add_executable(testOvrigGuard libs/tests/testOvrigGuard.cpp)
+    target_include_directories(testOvrigGuard PRIVATE libs/ovrigAbi/guard)
+    target_link_libraries(testOvrigGuard PRIVATE ovrigAbi)
+    add_test(NAME testOvrigGuard COMMAND testOvrigGuard)
+
     # Windows finds a DLL beside the executable, so the tests sit with the
     # libraries.
-    set_target_properties(testOvrigHeaders testOvrigGraph testOvrigRenderNull PROPERTIES
+    set_target_properties(testOvrigHeaders testOvrigGraph testOvrigRenderNull
+        testOvrigValueBytes PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
 
     if (_ovrig_with_metal)
@@ -472,6 +500,14 @@ if (OVRIG_BUILD_TESTS)
             "${USDRIG_SOURCE_DIR}/docs/examples/pose_interpolator.usda"
             "${USDRIG_SOURCE_DIR}/examples/ArmShotAnim.usda"
             "${CMAKE_CURRENT_BINARY_DIR}/testOvrigSceneFiles")
+        # What an edit leaves unread, against reading everything again. By
+        # itself, as it has the biped compiled some twenty times.
+        add_test(NAME testOvrigReadAgain COMMAND testOvrigScene again
+            "${USDRIG_SOURCE_DIR}/examples/biped/Biped_stack.usda"
+            "${CMAKE_CURRENT_BINARY_DIR}/testOvrigReadAgainFiles")
+        # The control wires of every frame, against reading them all again.
+        add_test(NAME testOvrigWires COMMAND testOvrigScene wires
+            "${CMAKE_CURRENT_BINARY_DIR}/testOvrigWiresFiles")
         # The one test that reads what the scene library authored back
         # through OpenUSD's own UsdGeomSubset, and the other way about.
         add_executable(testOvrigSubsets libs/tests/testOvrigSubsets.cpp)
@@ -480,6 +516,61 @@ if (OVRIG_BUILD_TESTS)
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
         add_test(NAME testOvrigSubsets COMMAND testOvrigSubsets
             "${CMAKE_CURRENT_BINARY_DIR}/testOvrigSubsetsFiles")
+        # The materials a mesh and its subsets are bound to, through the C
+        # header only.
+        add_executable(testOvrigMaterials libs/tests/testOvrigMaterials.cpp)
+        target_link_libraries(testOvrigMaterials PRIVATE ovrigScene)
+        set_target_properties(testOvrigMaterials PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
+        add_test(NAME testOvrigMaterials COMMAND testOvrigMaterials
+            "${CMAKE_CURRENT_BINARY_DIR}/testOvrigMaterialsFiles")
+        # Strokes on points, painted weights and a skin influence, through
+        # the C header only; run by hand with a sheet's side after the folder
+        # it says what each part of one costs.
+        add_executable(testOvrigSculpt libs/tests/testOvrigSculpt.cpp)
+        target_link_libraries(testOvrigSculpt PRIVATE ovrigScene)
+        set_target_properties(testOvrigSculpt PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
+        add_test(NAME testOvrigSculpt COMMAND testOvrigSculpt
+            "${CMAKE_CURRENT_BINARY_DIR}/testOvrigSculptFiles")
+        # Every kind of step taken back and put back, against what it wrote.
+        add_test(NAME testOvrigRedo COMMAND testOvrigSculpt redo
+            "${CMAKE_CURRENT_BINARY_DIR}/testOvrigRedoFiles")
+        # Every value type Sdf has, both ways; it asks Sdf for the list, so
+        # a type a newer OpenUSD brings is missed by no editor.
+        add_executable(testOvrigValues libs/tests/testOvrigValues.cpp)
+        target_link_libraries(testOvrigValues PRIVATE ovrigScene tf vt sdf)
+        set_target_properties(testOvrigValues PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
+        add_test(NAME testOvrigValues COMMAND testOvrigValues
+            "${CMAKE_CURRENT_BINARY_DIR}/testOvrigValuesFiles")
+        # The Metal backend's scene store reads USD in plain C++, so what it
+        # does with a value under a hand is tested on any platform whose
+        # OpenUSD came with OpenSubdiv's headers.
+        get_target_property(_ovrig_osd_near pxOsd LOCATION)
+        get_filename_component(_ovrig_osd_near "${_ovrig_osd_near}" DIRECTORY)
+        find_library(OVRIG_OSD_LIBRARY NAMES osdCPU HINTS "${_ovrig_osd_near}")
+        get_target_property(_ovrig_osd_includes pxOsd INTERFACE_INCLUDE_DIRECTORIES)
+        find_path(OVRIG_OSD_INCLUDE opensubdiv/far/primvarRefiner.h
+            HINTS ${_ovrig_osd_includes} "${_ovrig_osd_near}/../include")
+        if (OVRIG_OSD_LIBRARY AND OVRIG_OSD_INCLUDE)
+            add_executable(testOvrigHeldValues libs/tests/testOvrigHeldValues.cpp
+                libs/ovrigRender/backends/metal/sceneData.cpp
+                libs/ovrigRender/backends/metal/heldValues.cpp)
+            target_include_directories(testOvrigHeldValues PRIVATE
+                libs/ovrigRender/src libs/ovrigRender/include ${OVRIG_OSD_INCLUDE})
+            target_link_libraries(testOvrigHeldValues PRIVATE ovrigAbi
+                arch tf gf vt sdf usd usdGeom usdShade usdLux geomUtil pxOsd
+                ${OVRIG_OSD_LIBRARY})
+            # OpenSubdiv's headers use M_PI, which MSVC hides by default.
+            target_compile_definitions(testOvrigHeldValues PRIVATE _USE_MATH_DEFINES)
+            set_target_properties(testOvrigHeldValues PROPERTIES
+                RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
+            add_test(NAME testOvrigHeldValues COMMAND testOvrigHeldValues
+                "${CMAKE_CURRENT_BINARY_DIR}/testOvrigHeldValuesFiles")
+        else()
+            message(STATUS "ovRig: no OpenSubdiv beside OpenUSD, so testOvrigHeldValues is not built")
+        endif()
         if (OVRIG_WITH_OVLIVE)
             # One participant of a real session, for a run by hand against
             # a Live Edit service (docs/architecture.md). Not registered

@@ -13,7 +13,7 @@ L = /Shot/HeroArm/Rig/AnimLayers
 expect tool anim_layers layers=0 []
 
 # + makes the stack and its first layer, which replaces and is active.
-click 0.14125 0.9652
+click 0.1275 0.9652
 wait 4
 expect tool anim_layers layers=1 [*Layer1:R:0]
 
@@ -22,7 +22,7 @@ expect tool anim_layers layers=1 [*Layer1:R:0]
 # curve is not flattened.
 select HandIK
 wait 4
-drag 0.9294 0.4005 0.9450 0.4005
+drag 0.9294 0.4142 0.9450 0.4142
 wait 4
 expect value HandIK avars:ty 16.6
 expect value $L/Layer1/Controls_HandIK__ty inputs:value 16.6

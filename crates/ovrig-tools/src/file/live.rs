@@ -23,7 +23,7 @@ use super::browser::{
     WRONG,
 };
 use crate::ToolContext;
-use ovrig_core::StageRequest;
+use ovrig_core::{StageAsk, StageRequest};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_live::{Connection, Endpoint, Live, Outcome, Phase, State, Ticket};
 use ovrig_overlay::text::{TextField, TextFieldLayout, TextOutcome};
@@ -66,8 +66,8 @@ enum Wait {
     List(Ticket),
     Create(Ticket),
     Join(Ticket, String),
-    SceneJoin(String),
-    SceneLeave(String),
+    SceneJoin(StageAsk, String),
+    SceneLeave(StageAsk, String),
     Leave(Ticket),
 }
 
@@ -80,8 +80,8 @@ impl Wait {
             Wait::List(_) => "list",
             Wait::Create(_) => "create",
             Wait::Join(..) => "join",
-            Wait::SceneJoin(_) => "scene_join",
-            Wait::SceneLeave(_) => "scene_leave",
+            Wait::SceneJoin(..) => "scene_join",
+            Wait::SceneLeave(..) => "scene_leave",
             Wait::Leave(_) => "leave",
         }
     }
@@ -93,8 +93,8 @@ impl Wait {
             Wait::Disconnect(_) => "Disconnecting\u{2026}",
             Wait::List(_) => "Reading the sessions\u{2026}",
             Wait::Create(_) => "Creating\u{2026}",
-            Wait::Join(..) | Wait::SceneJoin(_) => "Joining\u{2026}",
-            Wait::SceneLeave(_) | Wait::Leave(_) => "Leaving\u{2026}",
+            Wait::Join(..) | Wait::SceneJoin(..) => "Joining\u{2026}",
+            Wait::SceneLeave(..) | Wait::Leave(_) => "Leaving\u{2026}",
         })
     }
 }
@@ -116,7 +116,6 @@ pub struct Stage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Nothing,
-    Close,
     Endpoint,
     Token,
     Name,
@@ -129,7 +128,6 @@ enum Act {
 
 struct Layout {
     panel: Rect,
-    close: Rect,
     endpoint: TextFieldLayout,
     connect: Rect,
     token: TextFieldLayout,
@@ -151,7 +149,6 @@ pub struct LivePanel {
     token: TextField,
     name: TextField,
     focus: Focus,
-    replace: bool,
     wait: Wait,
     error: Option<String>,
     top: usize,
@@ -182,10 +179,9 @@ impl LivePanel {
             desk: Desk::Off,
             state_dir: state_dir.to_path_buf(),
             endpoint: TextField::new("Service  (host:port)", &remembered(state_dir)),
-            token: TextField::new("Access token  (if the service asks for one)", ""),
+            token: TextField::new("Access token  (if the service asks for one)", "").kept_secret(),
             name: TextField::new("New session's name", ""),
             focus: Focus::None,
-            replace: false,
             wait: Wait::None,
             error: None,
             top: 0,
@@ -218,13 +214,13 @@ impl LivePanel {
         self.joined.is_some()
             || matches!(
                 self.wait,
-                Wait::Join(..) | Wait::SceneJoin(_) | Wait::SceneLeave(_)
+                Wait::Join(..) | Wait::SceneJoin(..) | Wait::SceneLeave(..)
             )
     }
 
     /// Whether the app is asked for the stage right now.
     pub fn asking_stage(&self) -> bool {
-        matches!(self.wait, Wait::SceneJoin(_) | Wait::SceneLeave(_))
+        matches!(self.wait, Wait::SceneJoin(..) | Wait::SceneLeave(..))
     }
 
     /// The session joined, by name.
@@ -246,6 +242,11 @@ impl LivePanel {
                 Err(error) => Desk::Missing(format!("no thread for the client: {error}")),
             };
         }
+    }
+
+    /// The panel's place.
+    pub fn panel(&self, pane: Rect) -> Rect {
+        self.layout(pane).panel
     }
 
     /// Puts the panel away. A session joined stays joined.
@@ -281,7 +282,6 @@ impl LivePanel {
         let joined = self.joined.is_some();
         match act {
             Act::Nothing => false,
-            Act::Close => true,
             Act::Endpoint | Act::Token => self.free() && !joined && !self.connected(),
             Act::Connect => self.free() && !joined && (self.stage.known || self.connected()),
             Act::Name | Act::Refresh | Act::Create | Act::Join(_) => {
@@ -344,7 +344,6 @@ impl LivePanel {
         let key = self.stage.address.clone();
         match act {
             Act::Nothing => {}
-            Act::Close => self.close(),
             Act::Endpoint => self.open_field(Focus::Endpoint),
             Act::Token => self.open_field(Focus::Token),
             Act::Name => self.open_field(Focus::Name),
@@ -368,7 +367,7 @@ impl LivePanel {
                 }
             }
             Act::Join(index) => {
-                if file_busy || ctx.session.stage_request.is_some() {
+                if file_busy || ctx.session.stage.next().is_some() {
                     self.error = Some(BUSY.into());
                     return;
                 }
@@ -385,22 +384,52 @@ impl LivePanel {
                 }
             }
             Act::Leave => {
-                if file_busy || ctx.session.stage_request.is_some() {
+                if file_busy || ctx.session.stage.next().is_some() {
                     self.error = Some(BUSY.into());
                     return;
                 }
                 let name = self.joined.clone().unwrap_or_default();
-                ctx.session.stage_reply = None;
-                ctx.session.stage_request = Some(StageRequest::LeaveLive);
-                self.wait = Wait::SceneLeave(name);
+                let ask = ctx.session.stage.ask(StageRequest::LeaveLive);
+                self.wait = Wait::SceneLeave(ask, name);
                 self.error = None;
             }
         }
     }
 
     fn open_field(&mut self, focus: Focus) {
-        self.replace = focus != Focus::None && focus != self.focus;
-        self.focus = focus;
+        if focus != self.focus {
+            self.focus = focus;
+            if let Some(field) = self.typed() {
+                field.apply(&TextInput::SelectAll);
+            }
+        }
+    }
+
+    /// The field that has the keyboard.
+    fn typed(&mut self) -> Option<&mut TextField> {
+        match self.focus {
+            Focus::None => None,
+            Focus::Endpoint => Some(&mut self.endpoint),
+            Focus::Token => Some(&mut self.token),
+            Focus::Name => Some(&mut self.name),
+        }
+    }
+
+    /// The fields on show, and which has the keyboard.
+    pub fn text_fields(&self) -> Vec<(&TextField, bool)> {
+        let mut fields = vec![
+            (&self.endpoint, self.focus == Focus::Endpoint),
+            (&self.token, self.focus == Focus::Token),
+        ];
+        if self.joined.is_none() {
+            fields.push((&self.name, self.focus == Focus::Name));
+        }
+        fields
+    }
+
+    /// Opens one of them.
+    pub fn focus_field(&mut self, field: usize) {
+        self.open_field([Focus::Endpoint, Focus::Token, Focus::Name][field.min(2)]);
     }
 
     /// The client's part of a leave, once the stage has let the layer go.
@@ -447,7 +476,7 @@ impl LivePanel {
             | Wait::List(ticket)
             | Wait::Create(ticket)
             | Wait::Leave(ticket) => self.client().map(|c| c.ticket(*ticket)),
-            Wait::None | Wait::SceneJoin(_) | Wait::SceneLeave(_) => None,
+            Wait::None | Wait::SceneJoin(..) | Wait::SceneLeave(..) => None,
         };
         if outcome == Some(Outcome::Pending) {
             self.wait = wait;
@@ -464,18 +493,17 @@ impl LivePanel {
                     .live_state()
                     .map(|s| (s.layer_uri.clone(), s.layer_exists))
                     .unwrap_or_default();
-                ctx.session.stage_reply = None;
-                ctx.session.stage_request = Some(StageRequest::JoinLive {
+                let ask = ctx.session.stage.ask(StageRequest::JoinLive {
                     layer_uri,
                     create: !exists,
                 });
-                self.wait = Wait::SceneJoin(name);
+                self.wait = Wait::SceneJoin(ask, name);
             }
             // A leave that fails leaves nothing to do about it.
             (Wait::Leave(_), _) => {}
             (_, Some(Outcome::Failed(failure))) => self.error = Some(failure.message),
-            (Wait::SceneJoin(name), _) => match ctx.session.stage_reply.take() {
-                None => self.wait = Wait::SceneJoin(name),
+            (Wait::SceneJoin(ask, name), _) => match ctx.session.stage.reply(ask) {
+                None => self.wait = Wait::SceneJoin(ask, name),
                 Some(Ok(())) => {
                     self.curves = ctx.scene.live_carries_curves();
                     ctx.session.said = Some(if self.curves {
@@ -492,8 +520,8 @@ impl LivePanel {
                     self.error = Some(why);
                 }
             },
-            (Wait::SceneLeave(name), _) => match ctx.session.stage_reply.take() {
-                None => self.wait = Wait::SceneLeave(name),
+            (Wait::SceneLeave(ask, name), _) => match ctx.session.stage.reply(ask) {
+                None => self.wait = Wait::SceneLeave(ask, name),
                 Some(reply) => {
                     self.leave_session();
                     ctx.session.live_session = None;
@@ -524,9 +552,6 @@ impl LivePanel {
             Focus::Token => &mut self.token,
             Focus::Name => &mut self.name,
         };
-        if std::mem::take(&mut self.replace) && matches!(input, TextInput::Insert(_)) {
-            field.set_text("");
-        }
         match field.apply(input) {
             TextOutcome::Editing => {}
             TextOutcome::Cancelled => self.focus = Focus::None,
@@ -591,7 +616,6 @@ impl LivePanel {
         );
         let inner = width - 2.0 * PAD;
         let left = panel.min.x + PAD;
-        let close = Rect::from_xywh(panel.max.x - PAD - 76.0, panel.min.y + 5.0, 76.0, BUTTON);
         let fields = inner - SIDE - PAD;
         let side = |y: f32| Rect::from_xywh(panel.max.x - PAD - SIDE, y + 19.0, SIDE, BUTTON);
         let mut y = panel.min.y + TITLE;
@@ -624,7 +648,6 @@ impl LivePanel {
         let status = Rect::from_xywh(left, y, inner, STATUS);
         Layout {
             panel,
-            close,
             endpoint,
             connect,
             token,
@@ -644,9 +667,7 @@ impl LivePanel {
             return None;
         }
         let joined = self.joined.is_some();
-        let act = if layout.close.contains(point) {
-            Act::Close
-        } else if layout.connect.contains(point) {
+        let act = if layout.connect.contains(point) {
             Act::Connect
         } else if layout.endpoint.field.contains(point) {
             Act::Endpoint
@@ -703,7 +724,6 @@ impl LivePanel {
         let layout = self.layout(pane);
         let joined = self.joined.is_some();
         Some(center(match what {
-            "close" => layout.close,
             "endpoint" => layout.endpoint.field,
             "token" => layout.token.field,
             "connect" => layout.connect,
@@ -776,16 +796,6 @@ impl LivePanel {
         out
     }
 
-    /// A token as it is shown: a mark for each character.
-    fn masked(&self) -> TextField {
-        let count = self.token.text().chars().count();
-        let mut field = TextField::new(&self.token.label, &"*".repeat(count));
-        for _ in self.token.cursor()..count {
-            field.apply(&TextInput::Left);
-        }
-        field
-    }
-
     fn lines(&self) -> Vec<(String, bool)> {
         let mut lines: Vec<(String, bool)> = Vec::new();
         let mut say = |text: &str, bright: bool| lines.push((text.to_string(), bright));
@@ -841,7 +851,6 @@ impl LivePanel {
         list.rect(panel, 10.0, BACK, theme::LINE, LAYER);
         let at = Vec2::new(panel.min.x + PAD + 6.0, panel.min.y + 13.0);
         list.text(at, 16.0, theme::TEXT, "Live session", LAYER + 2);
-        Browser::draw_button(list, layout.close, "Close", false, true);
 
         let joined = self.joined.is_some();
         let connected = self.connected();
@@ -851,12 +860,7 @@ impl LivePanel {
             &layout.endpoint,
             self.focus == Focus::Endpoint,
         );
-        Browser::draw_field(
-            list,
-            &self.masked(),
-            &layout.token,
-            self.focus == Focus::Token,
-        );
+        Browser::draw_field(list, &self.token, &layout.token, self.focus == Focus::Token);
         let label = if connected { "Disconnect" } else { "Connect" };
         Browser::draw_button(
             list,
@@ -1047,7 +1051,7 @@ mod tests {
             let layout = panel.layout(pane);
             assert!(layout.panel.min.y >= pane.min.y && layout.panel.max.y <= pane.max.y);
             assert!(layout.panel.width() <= WIDTH);
-            for rect in [layout.close, layout.connect, layout.action] {
+            for rect in [layout.connect, layout.action] {
                 assert!(rect.height() >= 34.0 && rect.width() >= 76.0, "{rect:?}");
                 assert!(layout.panel.contains(center(rect)));
             }

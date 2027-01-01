@@ -10,9 +10,12 @@
 
 use ovrig_types::draw::DrawList;
 use ovrig_types::{Camera, Error, Generation, Matrix4, PathId, PosePacket, Result, Status, Vec2};
+pub use raster::solid::{Eye, Map, Paint, Skin, Solid};
 pub use raster::Image;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
+mod crew;
 mod font_data;
 pub mod raster;
 
@@ -24,15 +27,46 @@ pub use native::NativeRenderer;
 /// The system clipboard's text, for a tool's text editor. Tools reach the
 /// window system through this crate.
 pub mod clipboard {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static AWAY: AtomicBool = AtomicBool::new(false);
+
+    /// From here on nothing of this program reads the clipboard or writes to
+    /// it: a script leaves what the user has copied alone.
+    pub fn keep_away() {
+        AWAY.store(true, Ordering::Relaxed);
+    }
+
     /// The text on the clipboard, when it holds some.
     pub fn read() -> Option<String> {
+        if AWAY.load(Ordering::Relaxed) {
+            return None;
+        }
         ovrig_sys::clipboard::read()
     }
 
     /// Puts text on the clipboard. Returns whether it is there.
     pub fn write(text: &str) -> bool {
+        if AWAY.load(Ordering::Relaxed) {
+            return false;
+        }
         ovrig_sys::clipboard::write(text)
     }
+}
+
+/// One attribute's value on its way to a renderer.
+#[derive(Clone, Copy, Debug)]
+pub struct ValueWrite<'a> {
+    /// The prim, bound.
+    pub prim: PathId,
+    /// The attribute's name (`inputs:intensity`).
+    pub name: &'a str,
+    /// Its Sdf value type (`color3f`, `float[]`).
+    pub type_name: &'a str,
+    /// Its numbers, element after element; a quaternion's real part first.
+    pub numbers: &'a [f64],
+    /// Its text, for a token, a string or an asset path.
+    pub texts: &'a [String],
 }
 
 /// Which backend draws.
@@ -188,9 +222,14 @@ pub trait Renderer {
     fn publish_pose(&mut self, packet: &PosePacket) -> Result<()>;
     /// The newest published generation.
     fn published_generation(&self) -> Option<Generation>;
+    /// Whether [`Renderer::set_ghosts`] draws them.
+    fn draws_ghosts(&self) -> bool {
+        false
+    }
     /// Replaces the onion skin's ghosts with a layer the scene wrote
     /// (`Scene::ghost_layer`), added at [`GHOSTS_ROOT`]; `None` removes
-    /// them. A renderer that cannot draw ghosts accepts and ignores it.
+    /// them. A renderer that cannot draw ghosts accepts and ignores it, and
+    /// [says so](Renderer::draws_ghosts).
     fn set_ghosts(&mut self, _layer: Option<&str>) -> Result<()> {
         Ok(())
     }
@@ -209,9 +248,66 @@ pub trait Renderer {
     fn write_points(&mut self, _points: &[(PathId, &[f32])]) -> Result<()> {
         Ok(())
     }
+    /// As [`Renderer::write_colors`] for one prim of which only the colours
+    /// `changed` names are others than when it was last written. A renderer
+    /// that cannot take a part of an array is given the whole.
+    fn write_colors_at(&mut self, prim: PathId, colors: &[f32], changed: &[u32]) -> Result<()> {
+        let _ = changed;
+        self.write_colors(&[(prim, colors)])
+    }
+    /// As [`Renderer::write_points`] for one prim of which only the points
+    /// `changed` names have moved since it was last written.
+    fn write_points_at(&mut self, prim: PathId, points: &[f32], changed: &[u32]) -> Result<()> {
+        let _ = changed;
+        self.write_points(&[(prim, points)])
+    }
     /// Places bound prims in the world outside a pose.
     fn write_xforms(&mut self, _xforms: &[(PathId, Matrix4)]) -> Result<()> {
         Ok(())
+    }
+    /// Shows attributes of bound prims at values the stage does not have: one
+    /// under a hand, or an edit of a stage the renderer reads with a USD of
+    /// its own. Authors nothing. Says of each whether it shows. Not to be
+    /// called while another thread has the scene.
+    fn write_values(&mut self, values: &[ValueWrite<'_>]) -> Result<Vec<bool>> {
+        Ok(vec![false; values.len()])
+    }
+    /// A hand touches something. What the renderer does that nobody waits
+    /// for stops at once, and may begin again when all is still.
+    fn give_way(&mut self) {}
+    /// Lets go of values [`Renderer::write_values`] holds over a stage the
+    /// renderer shares with the app, which shows again.
+    fn release_values(&mut self, _values: &[(PathId, &str)]) -> Result<()> {
+        Ok(())
+    }
+    /// Whether the renderer draws only the meshes it is handed
+    /// ([`Renderer::set_solids`]), having no stage to read them from.
+    fn takes_solids(&self) -> bool {
+        false
+    }
+    /// The meshes to draw from now on, for a renderer that
+    /// [takes them](Renderer::takes_solids).
+    fn set_solids(&mut self, _solids: &[Solid]) -> Result<()> {
+        Ok(())
+    }
+
+    /// The world points of each mesh it was handed that way and draws, for
+    /// a script to compare. Whoever keeps them has the next bend copy.
+    fn solid_points(&self) -> Vec<Arc<Vec<f32>>> {
+        Vec::new()
+    }
+    /// Moves some points of the `index`th mesh of [`Renderer::set_solids`]'
+    /// last: `to` holds each one's place in the world. False when it has to
+    /// be handed the meshes for that.
+    fn bend_solid(&mut self, index: usize, points: &[u32], to: &[[f32; 3]]) -> Result<bool> {
+        let _ = (index, points, to);
+        Ok(false)
+    }
+    /// Colours some points of a mesh of [`Renderer::set_solids`]' last that
+    /// has a colour a point, as [`Renderer::bend_solid`] moves them.
+    fn tint_solid(&mut self, index: usize, points: &[u32], to: &[[f32; 3]]) -> Result<bool> {
+        let _ = (index, points, to);
+        Ok(false)
     }
     /// Authored prims changed; reload them.
     fn notify_edits(&mut self, prim_paths: &[String], structural: bool) -> Result<()>;
@@ -251,6 +347,15 @@ pub trait Renderer {
             "this backend presents to its own surface",
         ))
     }
+    /// [`Renderer::read_color`] into the rows of a window's image from `top`
+    /// down, the frame's left edge at the window's; returns how many rows
+    /// the frame has. `scratch` is an image to read into on the way, for a
+    /// renderer that cannot draw straight into the window's.
+    fn read_color_at(&mut self, window: &mut Image, top: u32, scratch: &mut Image) -> Result<u32> {
+        self.read_color(scratch)?;
+        raster::blit(window, scratch, 0, top);
+        Ok(scratch.height)
+    }
     /// Presents into `window` from now on, keeping each frame on the GPU.
     /// `Unavailable` when this renderer cannot; the host then presents
     /// [`Renderer::read_color`]'s pixels itself.
@@ -289,11 +394,26 @@ pub trait Renderer {
         let _ = (origin, chrome, read_back);
         Err(Error::new(Status::Unavailable, "no window is attached"))
     }
+    /// What it has shown so far, for a host that times its frames.
+    fn shown(&self) -> Shown {
+        Shown::default()
+    }
     /// What the last [`Renderer::present_window`] with `read_back` showed.
     fn read_presented(&mut self, image: &mut Image) -> Result<()> {
         let _ = image;
         Err(Error::new(Status::Unavailable, "no window is attached"))
     }
+}
+
+/// What a renderer has shown since it was made ([`Renderer::shown`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Shown {
+    /// The time the host waited for its frames and presents, which is the
+    /// renderer's own and none of the host's work.
+    pub waited: std::time::Duration,
+    /// How often what it was given to show was not what it showed: a pose,
+    /// colours, a view, or the lists drawn over them.
+    pub changes: u64,
 }
 
 /// A renderer with no GPU. It enforces the same contract as the native one
@@ -303,7 +423,6 @@ pub trait Renderer {
 pub struct NullRenderer {
     size: (u32, u32),
     camera: Camera,
-    image: Image,
     paths: HashMap<PathId, String>,
     generation: Option<Generation>,
     /// The last pose published.
@@ -326,6 +445,22 @@ pub struct NullRenderer {
     pub colors: Vec<f32>,
     /// Writes outside a pose: colours, points, placements.
     pub writes: (u64, u64, u64),
+    /// How many writes, and moves of a mesh's points, were of a part of it.
+    pub partial: u64,
+    /// The numbers of each value held over the stage, by prim and name.
+    pub values: BTreeMap<(PathId, String), Vec<f64>>,
+    /// The meshes it draws.
+    pub solids: raster::solid::Solids,
+    /// The meshes on their grid, and what they were drawn from: the camera
+    /// and [`raster::solid::Solids::changes`].
+    stood: Image,
+    stood_for: Option<(Camera, u64)>,
+    /// The backdrop and the grid alone, for that camera: what a part of the
+    /// picture is drawn over again when a mesh changes there.
+    ground: std::sync::Arc<Image>,
+    /// That picture being drawn well, when it was drawn quickly.
+    rest: raster::rest::Rest,
+    shown: Shown,
 }
 
 impl NullRenderer {
@@ -395,8 +530,36 @@ impl Renderer for NullRenderer {
         Ok(())
     }
 
+    fn write_colors_at(&mut self, prim: PathId, colors: &[f32], changed: &[u32]) -> Result<()> {
+        if self.colors.len() != colors.len() {
+            return self.write_colors(&[(prim, colors)]);
+        }
+        for i in changed {
+            let at = *i as usize * 3;
+            self.colors[at..at + 3].copy_from_slice(&colors[at..at + 3]);
+        }
+        self.writes.0 += 1;
+        self.partial += 1;
+        Ok(())
+    }
+
     fn write_xforms(&mut self, _xforms: &[(PathId, Matrix4)]) -> Result<()> {
         self.writes.2 += 1;
+        Ok(())
+    }
+
+    fn write_values(&mut self, values: &[ValueWrite<'_>]) -> Result<Vec<bool>> {
+        for value in values {
+            let at = (value.prim, value.name.to_string());
+            self.values.insert(at, value.numbers.to_vec());
+        }
+        Ok(vec![true; values.len()])
+    }
+
+    fn release_values(&mut self, values: &[(PathId, &str)]) -> Result<()> {
+        for (prim, name) in values {
+            self.values.remove(&(*prim, name.to_string()));
+        }
         Ok(())
     }
 
@@ -428,12 +591,40 @@ impl Renderer for NullRenderer {
         self.generation
     }
 
+    fn takes_solids(&self) -> bool {
+        true
+    }
+
+    fn set_solids(&mut self, solids: &[Solid]) -> Result<()> {
+        self.solids.set(solids);
+        Ok(())
+    }
+
+    fn solid_points(&self) -> Vec<Arc<Vec<f32>>> {
+        self.solids.points()
+    }
+
+    fn bend_solid(&mut self, index: usize, points: &[u32], to: &[[f32; 3]]) -> Result<bool> {
+        let bent = self.solids.bend(index, points, to);
+        self.partial += u64::from(bent);
+        Ok(bent)
+    }
+
+    fn tint_solid(&mut self, index: usize, points: &[u32], to: &[[f32; 3]]) -> Result<bool> {
+        let tinted = self.solids.tint(index, points, to);
+        self.partial += u64::from(tinted);
+        Ok(tinted)
+    }
+
     fn notify_edits(&mut self, _prim_paths: &[String], _structural: bool) -> Result<()> {
         Ok(())
     }
 
     fn set_overlay(&mut self, overlay: &DrawList) -> Result<()> {
-        self.last_overlay = overlay.clone();
+        if self.last_overlay != *overlay {
+            self.last_overlay.clone_from(overlay);
+            self.shown.changes += 1;
+        }
         Ok(())
     }
 
@@ -476,13 +667,67 @@ impl Renderer for NullRenderer {
     }
 
     fn read_color(&mut self, image: &mut Image) -> Result<()> {
-        let (width, height) = self.size;
-        if self.image.width != width || self.image.height != height {
-            self.image.resize(width, height);
-        }
-        raster::composite(&mut self.image, &self.camera, &self.last_overlay);
-        image.clone_from(&self.image);
+        self.stand();
+        raster::scene_under(image, &mut self.stood, &self.last_overlay);
         Ok(())
+    }
+
+    fn read_color_at(&mut self, window: &mut Image, top: u32, scratch: &mut Image) -> Result<u32> {
+        self.stand();
+        if !raster::scene_under_at(window, top, &mut self.stood, &self.last_overlay) {
+            raster::scene_under(scratch, &mut self.stood, &self.last_overlay);
+            raster::blit(window, scratch, 0, top);
+        }
+        Ok(self.size.1)
+    }
+
+    fn shown(&self) -> Shown {
+        self.shown
+    }
+
+    fn give_way(&mut self) {
+        self.rest.give_way();
+    }
+}
+
+impl NullRenderer {
+    /// Brings the kept picture of the meshes on their grid up to the camera
+    /// and the meshes.
+    fn stand(&mut self) {
+        let (width, height) = self.size;
+        if self.stood.width != width || self.stood.height != height {
+            self.stood.resize(width, height);
+            self.stood_for = None;
+            self.rest.drop_all();
+        }
+        // The meshes are most of the work, and most frames move only what is
+        // laid over them.
+        let shows = Some((self.camera, self.solids.changes()));
+        if self.stood_for != shows {
+            let since = std::time::Instant::now();
+            let anew = self
+                .stood_for
+                .is_none_or(|(camera, _)| camera != self.camera);
+            if anew {
+                // One that is still being drawn from is let go of.
+                if std::sync::Arc::get_mut(&mut self.ground).is_none() {
+                    self.ground = Default::default();
+                }
+                let ground = std::sync::Arc::make_mut(&mut self.ground);
+                ground.resize(width, height);
+                raster::backdrop(ground);
+                raster::grid(ground, &self.camera, 1.0, 20.0);
+            }
+            self.rest.drop_all();
+            self.solids
+                .renew(&mut self.stood, &self.ground, &self.camera, anew);
+            self.rest.wait(self.solids.take_sight());
+            self.stood_for = shows;
+            self.shown.changes += 1;
+            self.shown.waited += since.elapsed();
+        } else {
+            self.rest.step(&mut self.stood, &self.ground);
+        }
     }
 }
 
@@ -533,6 +778,58 @@ mod tests {
             points: Vec::new(),
             primvars: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_picture_kept_between_frames_gives_way_when_the_view_or_a_mesh_moves() {
+        let shown = |renderer: &mut NullRenderer| {
+            let mut image = Image::default();
+            renderer.read_color(&mut image).unwrap();
+            image
+        };
+        let mut renderer = NullRenderer::new(96, 64);
+        let camera = Camera {
+            world_from_camera: ovrig_types::math::translate([0.0, 0.0, 5.0]),
+            ..Camera::default()
+        };
+        let sheet = |x: f32| Solid {
+            points: std::sync::Arc::new(vec![x, -1.0, 0.0, x + 1.0, -1.0, 0.0, x, 1.0, 0.0]),
+            triangles: std::sync::Arc::new(vec![[0, 1, 2]]),
+            colours: Default::default(),
+            skin: None,
+            eye: None,
+        };
+        renderer.set_camera(&camera).unwrap();
+        let bare = shown(&mut renderer);
+        renderer.set_solids(&[sheet(0.0)]).unwrap();
+        let first = shown(&mut renderer);
+        assert_ne!(first, bare);
+        assert_eq!(shown(&mut renderer), first);
+        renderer.set_solids(&[sheet(-1.0)]).unwrap();
+        let moved = shown(&mut renderer);
+        assert_ne!(moved, first);
+        let back = ovrig_types::math::translate([0.5, 0.0, 6.0]);
+        renderer
+            .set_camera(&Camera {
+                world_from_camera: back,
+                ..camera
+            })
+            .unwrap();
+        assert_ne!(shown(&mut renderer), moved);
+        // A new size draws it anew, and what is laid over it never stays.
+        renderer.set_camera(&camera).unwrap();
+        renderer.resize(48, 32).unwrap();
+        assert_eq!(shown(&mut renderer).width, 48);
+        renderer.resize(96, 64).unwrap();
+        renderer
+            .set_overlay(&DrawList {
+                dim_scene: 0.8,
+                ..DrawList::default()
+            })
+            .unwrap();
+        assert_ne!(shown(&mut renderer), moved);
+        renderer.set_overlay(&DrawList::default()).unwrap();
+        assert_eq!(shown(&mut renderer), moved);
     }
 
     #[test]

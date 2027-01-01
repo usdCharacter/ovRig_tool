@@ -1,0 +1,80 @@
+# What is drawn while a shape is being made waits for it: a copy, which is
+# held on in place of its original, and a new shape each get their stroke.
+# Undone, the shape that was in hand is there again as it was.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/studio_making.script
+#
+# Nothing is saved.
+
+D = $TMP/ovrig_studio_making_shots
+scratch $D
+wait 20
+workspace rig.rig
+wait 10
+select L_UpArm
+wait 4
+command gizmo.rotate
+wait 4
+press 0.5997 0.3855
+move 0.6017 0.3720
+move 0.6031 0.3582
+move 0.6037 0.3442
+move 0.6036 0.3302
+move 0.6027 0.3162
+move 0.6011 0.3025
+move 0.5988 0.2892
+move 0.5958 0.2765
+move 0.5922 0.2644
+move 0.5880 0.2532
+release 0.5880 0.2532
+wait 30
+scroll 0.535 0.27 9
+wait 20
+menu 0.55 0.24
+wait 4
+tap menu wedge:studio.sculpt
+wait 4
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt state=ready
+until tool studio pose=known
+wait 30
+expect tool studio shape=shoulder_l_up_0
+hand pen 0.7
+command studio.size 60
+keep points
+lag 1500
+live on
+command studio.shape.duplicate
+wait 2
+drag 0.55 0.24 0.55 0.21 8
+wait 20
+save $D/making.ppm
+expect tool studio state=making stroke=no undo=1
+live off
+lag 0
+until tool studio undo=3 state=ready landing=no
+wait 60
+expect tool studio undo=3 shape=shoulder_l_up_0_copy held=yes hidden=1 short=0
+expect points moved 0.1
+save $D/copy.ppm
+
+key ctrl+z
+key ctrl+z
+until tool studio undo=1 shape=shoulder_l_up_0 landing=no
+wait 60
+until tool studio state=ready pose=known
+expect tool studio undo=1 shape=shoulder_l_up_0 held=no hidden=0
+expect points same 0.0001
+command studio.size 60
+lag 1500
+live on
+command studio.shape.new
+wait 2
+drag 0.55 0.24 0.55 0.21 8
+expect tool studio state=making stroke=no
+live off
+lag 0
+until tool studio undo=3 state=ready landing=no
+expect tool studio weight=1.000 short=0
+save $D/new.ppm

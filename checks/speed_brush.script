@@ -1,0 +1,183 @@
+# The speed of the way to a brush on a whole character: the menu, the brush in
+# hand, the first stroke, frames while painting one joint and five, sliding a
+# selection and scrolling a list.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --no-vsync --script checks/speed_brush.script
+#
+# Timed alone, on a machine that does nothing else: tools/speed_gate.py runs
+# the speed_* scripts one after another and prints their table. Nothing is
+# saved.
+
+wait 60
+workspace rig.rig
+wait 30
+scroll 0.52 0.34 9
+wait 60
+
+# The wheel, and a brush from it: a stroke begun in the next frame draws.
+live on
+lap
+menu 0.55 0.36
+wait 6
+lap menu
+expect answer 33
+expect ours 16 33
+lap
+tap menu wedge:studio.weights
+wait 6
+lap menu_weights
+expect answer 33
+expect ours 16 33
+lap
+tap menu wedge:studio.weight.add
+until tool studio task=weights state=ready
+took brush_first
+expect took 33
+wait 20
+lap brush_first
+expect answer 33
+expect ours 16 33
+wait 60
+
+# Its frames: hovering, one joint, five joints.
+hand pen 0.5
+command studio.size 60
+wait 20
+lap
+hover 0.55 0.33
+hover 0.545 0.34
+hover 0.54 0.35
+hover 0.535 0.36
+hover 0.53 0.37
+hover 0.525 0.38
+hover 0.52 0.39
+hover 0.515 0.40
+hover 0.51 0.41
+hover 0.505 0.42
+lap hover
+expect ours 16 33
+lap
+press 0.55 0.33
+wait 3
+lap stroke_press
+expect answer 33
+expect ours 16 33
+lap
+repeat 3
+move 0.545 0.340
+move 0.540 0.350
+move 0.535 0.360
+move 0.530 0.370
+move 0.525 0.380
+move 0.520 0.390
+move 0.515 0.400
+move 0.510 0.410
+move 0.505 0.420
+move 0.510 0.410
+move 0.515 0.400
+move 0.520 0.390
+move 0.525 0.380
+move 0.530 0.370
+move 0.535 0.360
+move 0.540 0.350
+end
+lap paint_1
+expect ours 16 33
+expect input 2
+release 0.54 0.35
+until tool studio stroke=no landing=no undo=1
+took stroke_land_1
+wait 30
+command studio.gather spine_1_def spine_0_def spine_2_def spine_3_def spine_4_def
+wait 30
+report
+press 0.55 0.33
+wait 1
+lap
+repeat 3
+move 0.545 0.340
+move 0.540 0.350
+move 0.535 0.360
+move 0.530 0.370
+move 0.525 0.380
+move 0.520 0.390
+move 0.515 0.400
+move 0.510 0.410
+move 0.505 0.420
+move 0.510 0.410
+move 0.515 0.400
+move 0.520 0.390
+move 0.525 0.380
+move 0.530 0.370
+move 0.535 0.360
+move 0.540 0.350
+end
+lap paint_5
+expect ours 16 33
+expect input 4
+release 0.54 0.35
+until tool studio stroke=no landing=no undo=2
+took stroke_land_5
+wait 60
+
+# The list: opened, scrolled, slid down, closed.
+hand finger
+lap
+tap studio list
+wait 10
+lap list_open
+expect answer 33 lift
+expect ours 16 33
+tap studio list:filter:All
+wait 20
+expect tool studio list=all rows=137
+lap
+stroke studio list:row:spine_0_def 30 0 -0.3
+wait 20
+lap list_scroll
+expect ours 16 33
+command studio.list off
+wait 10
+tap studio list
+wait 10
+tap studio list:filter:All
+wait 20
+lap
+stroke studio list:circle:spine_0_def 30 0 0.16 held
+lap list_slide
+expect ours 16 33
+lift studio list:circle:spine_0_def 0 0.16
+wait 10
+tap studio list:close
+wait 20
+command studio.gather_none
+wait 20
+
+# Another joint.
+repeat 5
+command studio.joint shoulderNoTwist_l_def
+until tool studio joint=shoulderNoTwist_l_def state=ready
+took another_joint
+expect took 100
+wait 20
+command studio.joint spine_1_def
+until tool studio joint=spine_1_def state=ready
+took another_joint
+expect took 100
+wait 20
+end
+
+# Undo and redo of a stroke.
+repeat 5
+key ctrl+z
+until tool studio undo=1 landing=no
+took undo_stroke
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took redo_stroke
+expect took 100
+wait 20
+end

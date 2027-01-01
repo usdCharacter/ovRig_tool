@@ -9,14 +9,15 @@
 //! alone. A volume or a combine has no field of its own to read back, so
 //! with one selected the panel shows the composite and says so.
 //!
-//! Selecting a painted layer arms the brush. A stroke on the mesh is
-//! previewed in the colours alone and authored once when it ends, as one
-//! undo step. Each stroke keeps what the layer held when it began and, a
-//! point, the most the brush reached it with, so going over a point twice
-//! in one stroke does not pile up. The brush falls off with the distance
-//! along the surface from where it meets it ([`Scene::points_along`]), so
-//! it does not reach through a thin part to its far side, nor across to a
-//! part the mesh does not join; the cursor is the line at its radius.
+//! Selecting a painted layer arms the brush and takes the mesh in hand
+//! ([`MeshInHand`]): the brushes are usdRig's, and a stroke needs the scene
+//! only to land. It is previewed in the colours alone, the ones it changed,
+//! and authored once when it ends ([`Command::Sculpt`]), as one undo step.
+//! Going over a point twice in one stroke does not pile up. The brush falls
+//! off with the distance along the surface from where it meets it, so it
+//! does not reach through a thin part to its far side, nor across to a part
+//! the mesh does not join; the cursor is the line at its radius
+//! ([`Scene::points_along`]).
 //!
 //! A selected volume is put in the selection, so the gizmo moves and turns
 //! it, and its falloff shells are drawn in the scene. Its numbers, like a
@@ -26,7 +27,7 @@
 //! A skin mover's joint weights are listed one influence at a time.
 //! Selecting an influence shows its weights and arms the same brush on
 //! them: a stroke is previewed in the colours and authored once when it
-//! ends ([`Command::SkinWeights`]), with the point's other influences
+//! ends, with the point's other influences
 //! scaled so its weights still sum to one unless that is turned off.
 //!
 //! The brush has a second hand, Select: a tap takes the point of the mesh
@@ -72,16 +73,18 @@
 //! Replaces: volumeWeightModel, volumeWeightUI, weightViewport.
 
 use crate::lasso::{self, Lasso};
+use crate::mesh_in_hand::{sample, takes_over, MeshInHand};
 use crate::mesh_marks::{self, MeshMarks};
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Heat, SelectMode, Transaction};
-use ovrig_input::Gesture;
-use ovrig_overlay::{layers, theme};
+use ovrig_input::{Gesture, StrokePoint};
+use ovrig_overlay::{close, layers, theme, Closer};
 use ovrig_types::draw::DrawList;
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
-    font, Error, Modifiers, PathId, PointerDevice, Rect, Result, Rgba, SkinLayout, Status,
-    SubsetElement, Vec2, WeightEdit, WeightKind, WeightNode,
+    font, BrushDistance, BrushKind, Error, Modifiers, PathId, PointerDevice, Rect, Result, Rgba,
+    SculptChange, SculptHit, SculptTarget, SkinLayout, Status, SubsetElement, Vec2, WeightEdit,
+    WeightKind, WeightNode,
 };
 use ovrig_viewport::{ViewState, Viewport};
 use std::collections::HashSet;
@@ -311,17 +314,41 @@ impl Soften {
     }
 }
 
-/// The weight a stroke leaves on a point that held `before`, reached with
-/// `reach` of the brush (its falloff by the pen's pressure) at `strength`.
-/// `mean` is what was under the brush, which only smoothing reads.
-pub fn painted(mode: BrushMode, before: f32, reach: f32, strength: f32, mean: f32) -> f32 {
-    let value = match mode {
-        BrushMode::Add => before + reach * strength,
-        BrushMode::Subtract => before - reach * strength,
-        BrushMode::Replace => before + (strength - before) * reach,
-        BrushMode::Smooth => before + (mean - before) * reach * strength,
+/// Steps from the brush's edge to its centre its falloff is told in.
+const CURVE: u8 = 64;
+
+/// The brush that paints as the panel says. Smoothing adds up along a stroke
+/// (`along`), a dab each quarter of the reach, and once over a place is to
+/// even it out by the strength, as the one dab of a tap does.
+fn brush_of(
+    mode: BrushMode,
+    radius: f64,
+    strength: f64,
+    normalise: bool,
+    along: bool,
+) -> ovrig_types::Brush {
+    let strength = match mode {
+        BrushMode::Smooth if along => 1.0 - (1.0 - strength.clamp(0.0, 1.0)).powf(0.25),
+        _ => strength,
+    } as f32;
+    let (kind, strength, value) = match mode {
+        BrushMode::Add => (BrushKind::Add, 1.0, strength),
+        BrushMode::Subtract => (BrushKind::Subtract, 1.0, strength),
+        BrushMode::Replace => (BrushKind::Replace, 1.0, strength),
+        BrushMode::Smooth => (BrushKind::Average, strength, 1.0),
     };
-    value.clamp(0.0, 1.0)
+    ovrig_types::Brush {
+        distance: BrushDistance::Surface,
+        strength,
+        value,
+        curve: (0..=CURVE)
+            .map(|i| falloff(1.0 - f32::from(i) / f32::from(CURVE)))
+            .collect(),
+        pressure_to_strength: 1.0,
+        normalise,
+        all_influences: false,
+        ..ovrig_types::Brush::new(kind, radius as f32)
+    }
 }
 
 /// A number on the panel a drag changes.
@@ -386,7 +413,6 @@ impl Field {
 #[derive(Clone, Debug, PartialEq)]
 enum What {
     Header,
-    Close,
     Label,
     Display(Display),
     /// The whole composite (`false`) or the selected layer alone.
@@ -396,6 +422,8 @@ enum What {
     Wrap,
     Unwrap,
     Remove,
+    /// Works out again where along its curve a wire has each point.
+    Bind,
     Mode(&'static str),
     Field(Field),
     Paint,
@@ -509,6 +537,8 @@ struct Subject {
     mover: PathId,
     mesh: PathId,
     name: String,
+    /// It follows a curve, and can be bound to it again.
+    wire: bool,
 }
 
 /// What a stroke paints.
@@ -521,20 +551,16 @@ enum Target {
 }
 
 /// A stroke under way.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Stroke {
     target: Target,
-    /// The field as the stroke found it.
-    before: Vec<f32>,
-    /// For an influence, what the point's other influences hold together.
-    others: Vec<f32>,
-    /// The most the brush has reached each point with.
-    reach: Vec<f32>,
-    /// What was under the brush when it reached the point so.
-    mean: Vec<f32>,
-    /// Where the brush last landed, to space what lands between samples.
+    device: PointerDevice,
+    /// Where the pointer last was, to follow the surface between samples.
     last: Vec2,
-    touched: bool,
+    /// Where the brush last met the mesh, until its rim is drawn there.
+    met: Option<SculptHit>,
+    /// The pen is up, and the frames lay what they have left of it.
+    ended: bool,
 }
 
 /// A stroke that selects, under way.
@@ -611,6 +637,46 @@ impl Default for Brush {
     }
 }
 
+/// How hard a stroke presses: a mouse or a finger as hard as it goes.
+fn pressed(device: &PointerDevice, pressure: f32) -> f32 {
+    match device {
+        PointerDevice::Pen | PointerDevice::Eraser => pressure.clamp(0.05, 1.0),
+        _ => 1.0,
+    }
+}
+
+/// Puts the weights a stroke changed in the field and its colours, and says
+/// which they are.
+fn show_change(
+    ctx: &mut ToolContext<'_>,
+    field: &mut [f32],
+    stamp: &mut u64,
+    display: Display,
+    change: SculptChange<'_>,
+) {
+    if change.points.is_empty() {
+        return;
+    }
+    let mut heat = ctx.session.heat.as_mut();
+    for (point, value) in change.points.iter().zip(change.values) {
+        let i = *point as usize;
+        if let Some(shown) = field.get_mut(i) {
+            *shown = *value;
+        }
+        let rgb = heat
+            .as_mut()
+            .and_then(|heat| heat.colors.get_mut(i * 3..i * 3 + 3));
+        if let Some(rgb) = rgb {
+            rgb.copy_from_slice(&colour(display, *value));
+        }
+    }
+    *stamp += 1;
+    if let Some(heat) = heat {
+        heat.touched.note(heat.stamp, *stamp, change.points);
+        heat.stamp = *stamp;
+    }
+}
+
 /// The tool.
 #[derive(Default)]
 struct Weights {
@@ -646,7 +712,11 @@ struct Weights {
     /// epoch and time.
     seen: Option<(u64, u64, u64)>,
     stale: bool,
+    /// The mesh, with what the brush paints.
+    mesh: MeshInHand,
     stroke: Option<Stroke>,
+    /// The gesture just given came before the mesh was ready.
+    put_off: bool,
     /// A stroke's colours stand until its commit has been taken.
     held: bool,
     drag: Option<PanelDrag>,
@@ -784,6 +854,7 @@ impl Weights {
                 mover: deformer.mover,
                 mesh: deformer.mesh,
                 name,
+                wire: deformer.type_name == "RigExecCurveMover",
             }),
             corner: self.corner,
             brush: Brush {
@@ -826,6 +897,7 @@ impl Weights {
 
     fn close(&mut self, ctx: &mut ToolContext<'_>) {
         self.stroke = None;
+        self.mesh = MeshInHand::default();
         self.unselect(ctx);
         self.subject = None;
         self.tree.clear();
@@ -983,6 +1055,7 @@ impl Weights {
         // The distances a selection reaches over are the pose's.
         if seen != now {
             self.soft_stale = true;
+            self.mesh.stage_moved();
         }
     }
 
@@ -997,7 +1070,7 @@ impl Weights {
             return;
         }
         if self.held {
-            if !ctx.session.outbox.is_empty() {
+            if ctx.session.unsettled() {
                 return;
             }
             self.held = false;
@@ -1070,6 +1143,7 @@ impl Weights {
             colors,
             per_face: false,
             stamp: self.stamp,
+            touched: Default::default(),
             workspace: WORKSPACE,
         });
     }
@@ -1084,7 +1158,9 @@ impl Weights {
         let Some(subject) = &self.subject else {
             return;
         };
-        let node = self.selected.filter(|_| !self.tree.is_empty());
+        let node = self
+            .selected
+            .filter(|_| !self.tree.is_empty() && edit != WeightEdit::Bind);
         ctx.session.commit(
             Transaction {
                 label,
@@ -1153,17 +1229,6 @@ impl Weights {
             &format!("Weights: {}", subject.name),
             false,
         )]);
-        if let Some(header) = b.items.last() {
-            let close = Rect::from_xywh(header.rect.max.x - ROW, header.rect.min.y, ROW, ROW - 2.0);
-            b.items.push(Item {
-                rect: close,
-                what: What::Close,
-                text: "x".into(),
-                detail: String::new(),
-                on: false,
-                indent: 0.0,
-            });
-        }
         b.label(self.showing_text());
         let mut chips: Vec<_> = Display::ALL
             .into_iter()
@@ -1208,6 +1273,9 @@ impl Weights {
             cell(What::Add("sphere"), "+ Sphere", false),
             cell(What::Add("plane"), "+ Plane", false),
         ]);
+        if self.subject.as_ref().is_some_and(|s| s.wire) {
+            b.line(vec![cell(What::Bind, "Bind to curve again", false)]);
+        }
         if let Some(node) = self.node() {
             b.line(vec![
                 cell(What::Wrap, "Group", false),
@@ -1416,7 +1484,6 @@ impl Weights {
     fn name_of(&self, what: &What) -> String {
         match what {
             What::Header => "header".into(),
-            What::Close => "close".into(),
             What::Label => "label".into(),
             What::Display(d) => format!("display:{}", d.word()),
             What::Show(false) => "show:all".into(),
@@ -1426,6 +1493,7 @@ impl Weights {
             What::Wrap => "group".into(),
             What::Unwrap => "ungroup".into(),
             What::Remove => "remove".into(),
+            What::Bind => "bind".into(),
             What::Mode(mode) => format!("mode:{mode}"),
             What::Field(field) => format!("field:{}", field.word()),
             What::Paint => "paint".into(),
@@ -1458,7 +1526,6 @@ impl Weights {
             self.said.clear();
         }
         match what {
-            What::Close => self.close(ctx),
             What::Display(display) => {
                 self.display = display;
                 self.display_set = true;
@@ -1484,6 +1551,10 @@ impl Weights {
             What::Wrap => self.commit(ctx, format!("Group {name}"), WeightEdit::Wrap, false),
             What::Unwrap => self.commit(ctx, format!("Ungroup {name}"), WeightEdit::Unwrap, false),
             What::Remove => self.commit(ctx, format!("Remove {name}"), WeightEdit::Remove, false),
+            What::Bind => {
+                let of = self.subject.as_ref().map_or("", |s| &s.name);
+                self.commit(ctx, format!("Bind {of} again"), WeightEdit::Bind, false);
+            }
             What::Mode(mode) => self.commit(
                 ctx,
                 format!("Combine {name} by {mode}"),
@@ -1646,11 +1717,10 @@ impl Weights {
         }
     }
 
-    /// The brush lands at a pane position. Returns whether it met the
-    /// mesh.
-    fn dab(&mut self, ctx: &mut ToolContext<'_>, at: Vec2, pressure: f32) -> bool {
+    /// Shows where the brush would land at a pane position.
+    fn look(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) {
         let (Some(subject), Some(radius)) = (self.subject.clone(), self.brush.radius) else {
-            return false;
+            return;
         };
         let (origin, direction) = ctx.view.ray(at);
         let Some(hit) = ctx
@@ -1658,7 +1728,7 @@ impl Weights {
             .mesh_cast(origin, direction)
             .filter(|hit| hit.mesh == subject.mesh)
         else {
-            return false;
+            return;
         };
         self.cursor = Some(hit.position);
         let reached = ctx
@@ -1667,58 +1737,74 @@ impl Weights {
         self.rim = reached.rim;
         self.rim_hidden.clear();
         self.rim_eye = Some(origin);
-        let near = reached.points;
-        let Some(stroke) = self.stroke.as_mut() else {
-            return true;
-        };
-        let reach = |distance: f32| falloff(distance / radius as f32) * pressure;
-        let (mut sum, mut total) = (0.0f32, 0.0f32);
-        for (i, distance) in &near {
-            if let Some(before) = stroke.before.get(*i as usize) {
-                let r = reach(*distance);
-                sum += before * r;
-                total += r;
-            }
-        }
-        let mean = if total > 0.0 { sum / total } else { 0.0 };
-        let (mode, strength) = (self.brush.mode, self.brush.strength as f32);
-        // A point's only influence holds it whole while rows are kept to
-        // one, as the edit will author it.
-        let sole = matches!(stroke.target, Target::Influence(_)) && self.brush.normalise;
-        let mut changed = false;
-        for (i, distance) in near {
-            let i = i as usize;
-            let r = reach(distance);
-            if i >= stroke.reach.len() || r <= stroke.reach[i] {
-                continue;
-            }
-            stroke.reach[i] = r;
-            stroke.mean[i] = mean;
-            let mut value = painted(mode, stroke.before[i], r, strength, mean);
-            if sole && stroke.others.get(i).copied().unwrap_or(0.0) <= 1e-6 {
-                value = 1.0;
-            }
-            if let Some(shown) = self.field.get_mut(i) {
-                *shown = value;
-            }
-            if let Some(heat) = ctx.session.heat.as_mut() {
-                if let Some(rgb) = heat.colors.get_mut(i * 3..i * 3 + 3) {
-                    rgb.copy_from_slice(&colour(self.display, value));
-                }
-            }
-            changed = true;
-        }
-        if changed {
-            stroke.touched = true;
-            self.stamp += 1;
-            if let Some(heat) = ctx.session.heat.as_mut() {
-                heat.stamp = self.stamp;
-            }
-        }
-        true
     }
 
-    /// What a stroke or a nudge starts from: the target's weight on each
+    /// What the brush would paint, as the scene knows it.
+    fn sculpt_target(&self, target: Target) -> Option<SculptTarget> {
+        let mover = self.subject.as_ref()?.mover;
+        Some(match target {
+            Target::Layer(node) => SculptTarget::Weights { mover, node },
+            Target::Influence(influence) => SculptTarget::Influence {
+                mover,
+                influences: vec![influence],
+            },
+        })
+    }
+
+    /// Has the mesh in hand that the brush would paint, as the stage now
+    /// has it.
+    fn take_in_hand(&mut self, ctx: &mut ToolContext<'_>) {
+        let target = self
+            .painted_target()
+            .filter(|_| self.paints())
+            .and_then(|target| self.sculpt_target(target));
+        // What cannot be read again is opened anew.
+        self.mesh.sync(ctx.scene, ctx.session);
+        self.mesh.aim(ctx.scene, ctx.session, target);
+    }
+
+    /// Lays down what the stroke has gone over since the last frame, or as
+    /// much of it as a frame can wait for.
+    fn lay(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
+        let Some(stroke) = self.stroke.as_mut() else {
+            return Ok(());
+        };
+        if let Some(change) = self.mesh.lay_some()? {
+            show_change(ctx, &mut self.field, &mut self.stamp, self.display, change);
+        }
+        let (Some(hit), Some(radius)) = (stroke.met.take(), self.brush.radius) else {
+            return Ok(());
+        };
+        if let Some(sculpt) = self.mesh.ready() {
+            self.rim = sculpt
+                .reach(hit.position, hit.face, radius, BrushDistance::Surface)
+                .rim;
+            self.rim_hidden.clear();
+            self.rim_eye = Some(ctx.view.eye());
+        }
+        Ok(())
+    }
+
+    /// Drops the stroke: the colours go back to what it began on.
+    fn drop_stroke(&mut self, ctx: &mut ToolContext<'_>) -> bool {
+        let had = self.stroke.take().is_some();
+        if let Some(change) = self.mesh.cancel() {
+            show_change(ctx, &mut self.field, &mut self.stamp, self.display, change);
+        }
+        if had {
+            self.leave(ctx);
+        }
+        had
+    }
+
+    /// What is shown is right until the scene can be asked again: a stroke
+    /// before this one may still be on its way there.
+    fn leave(&mut self, ctx: &mut ToolContext<'_>) {
+        self.held = ctx.session.unsettled();
+        self.stale = true;
+    }
+
+    /// What a nudge starts from: the target's weight on each
     /// point and, for an influence, what the point's others hold together.
     fn read_target(
         &mut self,
@@ -1756,7 +1842,7 @@ impl Weights {
     }
 
     /// Shows what a stroke or a nudge of `target` is about to change.
-    fn show_target(&mut self, ctx: &mut ToolContext<'_>, target: Target, before: &[f32]) {
+    fn show_target(&mut self, ctx: &mut ToolContext<'_>, target: Target, before: Vec<f32>) {
         // The stroke is of the layer, so the layer is what is shown.
         if let Target::Layer(_) = target {
             self.layer_alone = true;
@@ -1765,9 +1851,19 @@ impl Weights {
             self.showing = Showing::Influence;
         }
         self.held = false;
+        let shown = !self.stale
+            && !self.soft_stale
+            && self.field == before
+            && ctx
+                .session
+                .heat
+                .as_ref()
+                .is_some_and(|heat| heat.stamp == self.stamp);
         self.stale = false;
-        self.field = before.to_vec();
-        self.recolour(ctx);
+        if !shown {
+            self.field = before;
+            self.recolour(ctx);
+        }
     }
 
     /// Changes the points taken and says whether any did change.
@@ -1996,7 +2092,7 @@ impl Weights {
         if before.len() != self.soft.len() {
             return Ok(false);
         }
-        self.show_target(ctx, target, &before);
+        self.show_target(ctx, target, before.clone());
         self.nudge = Some(Nudge {
             target,
             before,
@@ -2084,105 +2180,150 @@ impl Weights {
     }
 
     /// Begins a stroke at a pane position, if the brush meets the mesh
-    /// there.
-    fn begin_stroke(&mut self, ctx: &mut ToolContext<'_>, at: Vec2, pressure: f32) -> Result<bool> {
-        let (Some(subject), Some(target)) = (self.subject.clone(), self.painted_target()) else {
+    /// there. Asks nothing of a scene that is away.
+    fn begin_stroke(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        point: &StrokePoint,
+        device: &PointerDevice,
+        along: bool,
+    ) -> Result<bool> {
+        self.drop_stroke(ctx);
+        let Some(target) = self.painted_target() else {
             return Ok(false);
         };
-        self.radius(ctx);
-        let (origin, direction) = ctx.view.ray(at);
-        let met = ctx
-            .scene
-            .mesh_cast(origin, direction)
-            .is_some_and(|hit| hit.mesh == subject.mesh);
-        if !met {
+        let radius = self.radius(ctx);
+        let at = point.position;
+        self.take_in_hand(ctx);
+        // One that cannot be painted says so where the brush lands on it.
+        if let Err(error) = self.mesh.now() {
+            let mesh = self.subject.as_ref().map(|s| s.mesh);
+            let (origin, direction) = ctx.view.ray(at);
+            let met = ctx.scene.mesh_cast(origin, direction).map(|hit| hit.mesh);
+            if met != mesh {
+                return Ok(false);
+            }
+            self.put_off = error.status == Status::Pending;
+            return if self.put_off { Ok(true) } else { Err(error) };
+        }
+        if self.mesh.under(ctx, at).is_none() {
             return Ok(false);
         }
-        let (before, others) = self.read_target(ctx, target)?;
-        self.show_target(ctx, target, &before);
+        let before = self.mesh.now()?.values().to_vec();
+        self.show_target(ctx, target, before);
+        self.mesh.begin(&brush_of(
+            self.brush.mode,
+            radius,
+            self.brush.strength,
+            self.brush.normalise,
+            along,
+        ))?;
         self.stroke = Some(Stroke {
             target,
-            reach: vec![0.0; before.len()],
-            mean: vec![0.0; before.len()],
-            before,
-            others,
+            device: *device,
             last: at,
-            touched: false,
+            met: None,
+            ended: false,
         });
-        self.dab(ctx, at, pressure);
+        self.meet(ctx, at, pressed(device, point.pressure), point.time);
+        self.lay(ctx)?;
         Ok(true)
     }
 
-    /// Carries the stroke to a pane position, landing the brush along the
-    /// way so a fast hand leaves no gaps.
-    fn carry_stroke(&mut self, ctx: &mut ToolContext<'_>, to: Vec2, pressure: f32) {
+    /// The stroke's pen is over a pane position.
+    fn meet(&mut self, ctx: &mut ToolContext<'_>, at: Vec2, pressure: f32, time: f64) {
+        let Some(hit) = self.mesh.under(ctx, at) else {
+            return;
+        };
+        self.mesh.put(sample(ctx.view, &hit, pressure, time));
+        self.cursor = Some(hit.position);
+        if let Some(stroke) = self.stroke.as_mut() {
+            stroke.met = Some(hit);
+        }
+    }
+
+    /// Carries the stroke to a pane position, following the surface along
+    /// the way so a fast hand leaves no gaps. It is laid down with the
+    /// frame.
+    fn carry_stroke(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        point: &StrokePoint,
+        device: &PointerDevice,
+    ) {
         let Some(from) = self.stroke.as_ref().map(|s| s.last) else {
             return;
         };
+        let to = point.position;
         let radius = self.brush.radius.unwrap_or(1.0);
         let pixels = self
             .cursor
             .map(|p| radius / ctx.view.units_per_pixel(p).max(1e-9))
             .unwrap_or(16.0) as f32;
-        let gap = ((to.x - from.x).powi(2) + (to.y - from.y).powi(2)).sqrt();
-        let steps = ((gap / (pixels * 0.5).max(2.0)).ceil() as usize).clamp(1, 4);
+        let steps = ((to.distance(from) / (pixels * 0.25).max(2.0)).ceil() as usize).clamp(1, 24);
         for step in 1..=steps {
             let t = step as f32 / steps as f32;
             let at = Vec2::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
-            self.dab(ctx, at, pressure);
+            self.meet(ctx, at, pressed(device, point.pressure), point.time);
         }
         if let Some(stroke) = self.stroke.as_mut() {
             stroke.last = to;
         }
     }
 
-    fn end_stroke(&mut self, ctx: &mut ToolContext<'_>) {
+    /// The pen is up. The stroke lands once the frames have laid all of it.
+    fn end_stroke(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
+        self.lay(ctx)?;
+        if let Some(stroke) = self.stroke.as_mut().filter(|_| self.mesh.laying()) {
+            stroke.ended = true;
+            return Ok(());
+        }
+        self.finish_stroke(ctx)
+    }
+
+    /// Lands a stroke the pen has let go of, laying what is left of it.
+    fn settle_stroke(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
+        if self.stroke.is_some_and(|stroke| stroke.ended) {
+            return self.finish_stroke(ctx);
+        }
+        Ok(())
+    }
+
+    fn finish_stroke(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
         let Some(stroke) = self.stroke.take() else {
-            return;
+            return Ok(());
         };
         // The mesh may move under the line with what the stroke authors.
         self.cursor = None;
         self.rim.clear();
-        let subject = self.subject.clone();
-        let Some(subject) =
-            subject.filter(|_| stroke.touched && self.painted_target() == Some(stroke.target))
+        let (done, change) = match self.mesh.end() {
+            Ok(ended) => ended,
+            Err(error) => {
+                self.leave(ctx);
+                return Err(error);
+            }
+        };
+        show_change(ctx, &mut self.field, &mut self.stamp, self.display, change);
+        let subject = self.subject.as_ref().map(|s| s.name.clone());
+        let Some(subject) = subject
+            .filter(|_| !done.points.is_empty() && self.painted_target() == Some(stroke.target))
         else {
-            self.stale = true;
-            return;
+            self.leave(ctx);
+            return Ok(());
         };
         self.held = true;
-        match stroke.target {
-            Target::Layer(_) => {
-                let name = self.node_name();
-                self.commit(
-                    ctx,
-                    format!("Paint weights on {name}"),
-                    WeightEdit::Values(self.field.clone()),
-                    false,
-                );
-            }
-            Target::Influence(influence) => {
-                let points = stroke
-                    .reach
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, reach)| **reach > 0.0)
-                    .filter_map(|(i, _)| Some((i as u32, *self.field.get(i)?)))
-                    .collect();
-                ctx.session.commit(
-                    Transaction {
-                        label: format!("Paint {} on {}", self.influence_name(), subject.name),
-                        commands: vec![Command::SkinWeights {
-                            mover: subject.mover,
-                            influence,
-                            points,
-                            normalise: self.brush.normalise,
-                        }],
-                    },
-                    false,
-                );
-            }
-        }
+        let label = match stroke.target {
+            Target::Layer(_) => format!("Paint weights on {}", self.node_name()),
+            Target::Influence(_) => format!("Paint {} on {subject}", self.influence_name()),
+        };
+        ctx.session.commit(
+            Transaction {
+                label,
+                commands: vec![Command::Sculpt(done.into())],
+            },
+            false,
+        );
+        Ok(())
     }
 
     fn scroll(&mut self, layout: &Layout, at: Vec2, rows: i64) {
@@ -2207,7 +2348,7 @@ impl Weights {
             let text_at = Vec2::new(r.min.x + 8.0 + item.indent, r.min.y + 4.0);
             match &item.what {
                 What::Header => {
-                    let text = font::fit(&item.text, r.width() - ROW - 12.0, 13.0);
+                    let text = font::fit(&item.text, r.width() - close::ROOM - 8.0, 13.0);
                     list.text(text_at, 13.0, HEADER, &text, LAYER + 2);
                 }
                 What::Label | What::Said => {
@@ -2552,7 +2693,75 @@ impl Tool for Weights {
         Ok(false)
     }
 
+    fn draws_at(&mut self, ctx: &mut ToolContext<'_>, begins: &Gesture) -> bool {
+        self.strokes().is_none() && self.goes_on(ctx, begins)
+    }
+
+    fn goes_on(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> bool {
+        let at = match gesture {
+            Gesture::Tap { position, .. } => *position,
+            Gesture::DragBegin { point, buttons, .. } if !buttons.tertiary => point.position,
+            _ => return false,
+        };
+        let open = self.subject.is_some()
+            && ctx.session.mesh_panel == INFO.id
+            && ctx.session.workspace == WORKSPACE;
+        let held = self
+            .painted_target()
+            .and_then(|target| self.sculpt_target(target))
+            .is_some_and(|target| self.mesh.holds(&target));
+        open && self.paints()
+            && held
+            && !ctx.session.panels.iter().any(|panel| panel.contains(at))
+            && !self.layout(ctx.view.rect).panel.contains(at)
+            && self.mesh.under(ctx, at).is_some()
+    }
+
+    fn not_yet(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> bool {
+        let at = match gesture {
+            Gesture::Tap { position, .. } => *position,
+            Gesture::DragBegin { point, buttons, .. } if !buttons.tertiary => point.position,
+            _ => return false,
+        };
+        let open = ctx.session.mesh_panel == INFO.id && ctx.session.workspace == WORKSPACE;
+        let Some(mesh) = self.subject.as_ref().map(|s| s.mesh).filter(|_| open) else {
+            return false;
+        };
+        if ctx.session.over_handle
+            || self.stroke.is_some()
+            || self.painted_target().is_none()
+            || !self.paints()
+            || ctx.session.panels.iter().any(|panel| panel.contains(at))
+            || self.layout(ctx.view.rect).panel.contains(at)
+        {
+            return false;
+        }
+        self.take_in_hand(ctx);
+        self.mesh.not_yet(ctx, mesh, at)
+    }
+
+    fn put_off(&mut self) -> bool {
+        std::mem::take(&mut self.put_off)
+    }
+
+    fn settle(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
+        self.settle_stroke(ctx)
+    }
+
+    fn brushes(&self) -> Option<crate::Brushed> {
+        // A mesh a worker still makes ready is as good as in hand.
+        let comes = self.subject.is_some() && self.paints() && self.mesh.refused().is_none();
+        (comes || self.mesh.get().is_some()).then_some(crate::Brushed::Weights)
+    }
+
+    fn strokes(&self) -> Option<PointerDevice> {
+        self.stroke.filter(|s| !s.ended).map(|s| s.device)
+    }
+
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
+        if !matches!(gesture, Gesture::Hover { .. }) {
+            self.settle_stroke(ctx)?;
+        }
         if self.subject.is_some() && ctx.session.mesh_panel != INFO.id {
             self.close(ctx);
         }
@@ -2561,18 +2770,18 @@ impl Tool for Weights {
         }
         let pane = ctx.view.rect;
         let layout = self.layout(pane);
-        let pressed = |device: &PointerDevice, pressure: f32| match device {
-            PointerDevice::Pen | PointerDevice::Eraser => pressure.clamp(0.05, 1.0),
-            _ => 1.0,
-        };
         match gesture {
             Gesture::Hover { position, .. } => {
+                // Nothing is down that could be drawing.
+                if !self.stroke.is_some_and(|stroke| stroke.ended) {
+                    self.drop_stroke(ctx);
+                }
                 self.cursor = None;
                 self.rim.clear();
                 let lassoing = self.selects() && self.lasso.armed;
                 if self.brushing() && !lassoing && !layout.panel.contains(*position) {
                     self.radius(ctx);
-                    self.dab(ctx, *position, 0.0);
+                    self.look(ctx, *position);
                 }
                 Ok(false)
             }
@@ -2597,10 +2806,17 @@ impl Tool for Weights {
                     let op = self.pick_op(device, modifiers);
                     return Ok(self.pick_tap(ctx, *position, op));
                 }
-                if !self.paints() || !self.begin_stroke(ctx, *position, pressed(device, 1.0))? {
+                let point = StrokePoint {
+                    position: *position,
+                    pressure: 1.0,
+                    tilt: Vec2::default(),
+                    contact_size: 0.0,
+                    time: 0.0,
+                };
+                if !self.paints() || !self.begin_stroke(ctx, &point, device, false)? {
                     return Ok(false);
                 }
-                self.end_stroke(ctx);
+                self.end_stroke(ctx)?;
                 Ok(true)
             }
             Gesture::Scroll { position, lines } => {
@@ -2620,6 +2836,12 @@ impl Tool for Weights {
                 buttons,
             } => {
                 let at = point.position;
+                if self
+                    .strokes()
+                    .is_some_and(|with| !takes_over(*device, with))
+                {
+                    return Ok(true);
+                }
                 if buttons.tertiary && !modifiers.alt && self.nudges() {
                     return self.begin_nudge(ctx, at, modifiers.shift);
                 }
@@ -2688,7 +2910,7 @@ impl Tool for Weights {
                     self.begin_picking(ctx, at, op);
                     return Ok(true);
                 }
-                self.begin_stroke(ctx, at, pressed(device, point.pressure))
+                self.begin_stroke(ctx, point, device, true)
             }
             Gesture::Drag { point, device } | Gesture::DragEnd { point, device } => {
                 let ended = matches!(gesture, Gesture::DragEnd { .. });
@@ -2721,10 +2943,16 @@ impl Tool for Weights {
                     }
                     return Ok(true);
                 }
-                if self.stroke.is_some() {
-                    self.carry_stroke(ctx, at, pressed(device, point.pressure));
+                let stroke = self.stroke;
+                let other = stroke.is_some_and(|stroke| stroke.device != *device);
+                if other && self.drag.is_none() {
+                    return Ok(true);
+                }
+                // The other hand's pull on the panel goes on beside a stroke.
+                if stroke.is_some() && !other {
+                    self.carry_stroke(ctx, point, device);
                     if ended {
-                        self.end_stroke(ctx);
+                        self.end_stroke(ctx)?;
                     }
                     return Ok(true);
                 }
@@ -2766,12 +2994,15 @@ impl Tool for Weights {
                             self.soft_stale = true;
                         }
                         if !ended {
-                            self.preview_number(ctx, field, value);
+                            // What is previewed under a stroke is the stroke.
+                            if !other {
+                                self.preview_number(ctx, field, value);
+                            }
                         } else {
                             self.drag = None;
                             if (value - start).abs() > 1e-9 {
                                 self.set_number(ctx, field, value);
-                            } else {
+                            } else if !other {
                                 let _ = ctx.scene.set_overrides(&[]);
                             }
                         }
@@ -2794,14 +3025,16 @@ impl Tool for Weights {
                     let _ = ctx.scene.set_overrides(&[]);
                 }
                 let had = [
-                    self.stroke.take().is_some(),
+                    self.drop_stroke(ctx),
                     self.drag.take().is_some(),
                     self.nudge.take().is_some(),
                     self.picking.take().is_some(),
                     self.lasso.cancel(),
                 ]
                 .contains(&true);
-                self.stale = true;
+                if !self.held {
+                    self.stale = true;
+                }
                 Ok(had)
             }
             _ => Ok(false),
@@ -2818,9 +3051,21 @@ impl Tool for Weights {
         }
         self.publish(ctx);
         self.refresh(ctx);
+        if self
+            .stroke
+            .is_some_and(|stroke| self.painted_target() != Some(stroke.target))
+        {
+            // What it was painting has gone from under it.
+            self.drop_stroke(ctx);
+        }
         self.show(ctx);
         if self.subject.is_none() {
             return Ok(());
+        }
+        self.take_in_hand(ctx);
+        self.lay(ctx)?;
+        if !self.mesh.laying() {
+            self.settle_stroke(ctx)?;
         }
         self.refresh_soft(ctx);
         let layout = self.layout(viewport.rect);
@@ -2838,6 +3083,8 @@ impl Tool for Weights {
         self.draw_nudge(&mut list);
         viewport.editor_overlay = list;
         viewport.claims.push(layout.panel);
+        let x = Closer::new(layout.panel, ROW + 2.0 * PAD, "weights.close", LAYER + 4);
+        viewport.closers.push(x.with_scene());
         ctx.session.mesh_panel_rect = Some(layout.panel);
         if self.brushing() {
             // A tap on the mesh is a dab; one off it still picks.
@@ -2853,7 +3100,6 @@ impl Tool for Weights {
 mod tests {
     use super::*;
     use ovrig_core::Session;
-    use ovrig_input::StrokePoint;
     use ovrig_render::NullRenderer;
     use ovrig_scene::{land_here, NullScene, Scene, DEMO_POINTS};
     use ovrig_types::{MeshHit, Modifiers};
@@ -2918,6 +3164,10 @@ mod tests {
 
         fn gesture(&mut self, gesture: Gesture) -> bool {
             let (mut ctx, tool) = self.ctx();
+            // The app gives it again a frame later.
+            while tool.not_yet(&mut ctx, &gesture) {
+                std::thread::yield_now();
+            }
             tool.on_gesture(&mut ctx, &gesture).unwrap()
         }
 
@@ -3043,14 +3293,83 @@ mod tests {
     }
 
     #[test]
+    fn a_press_on_a_mesh_not_ready_after_all_is_put_off_and_not_refused() {
+        let mut r = Rig::open();
+        r.tap("add:painted");
+        r.aim(3.0);
+        r.scene
+            .set_slow_sculpt(std::time::Duration::from_millis(100));
+        r.tool.mesh = MeshInHand::default();
+        let begin = Gesture::DragBegin {
+            device: PointerDevice::Pen,
+            point: Rig::point(ON_MESH, 1.0),
+            modifiers: Modifiers::default(),
+            buttons: Default::default(),
+        };
+        let (mut ctx, tool) = r.ctx();
+        assert!(tool.on_gesture(&mut ctx, &begin).unwrap());
+        assert!(tool.put_off() && tool.stroke.is_none());
+        assert!(!tool.put_off(), "it says so once");
+        assert!(r.gesture(begin) && r.tool.stroke.is_some());
+        assert!(!r.tool.put_off());
+    }
+
+    /// The first stroke is likely from when the brush is up on, not from
+    /// when a worker has the mesh ready for it.
+    #[test]
+    fn a_brush_that_is_up_is_told_before_its_mesh_is_ready() {
+        let mut r = Rig::open();
+        assert_eq!(r.tool.brushes(), None, "nothing to paint yet");
+        r.tap("add:painted");
+        assert!(r.says("paint=on"));
+        r.scene
+            .set_slow_sculpt(std::time::Duration::from_millis(100));
+        r.tool.mesh = MeshInHand::default();
+        assert!(r.tool.mesh.get().is_none());
+        assert_eq!(r.tool.brushes(), Some(crate::Brushed::Weights));
+    }
+
+    #[test]
     fn each_brush_mode_moves_a_weight_its_own_way_and_stays_in_range() {
-        assert_eq!(painted(BrushMode::Add, 0.2, 1.0, 0.5, 0.0), 0.7);
-        assert_eq!(painted(BrushMode::Add, 0.8, 1.0, 0.5, 0.0), 1.0);
-        assert_eq!(painted(BrushMode::Subtract, 0.2, 1.0, 0.5, 0.0), 0.0);
-        assert_eq!(painted(BrushMode::Replace, 0.2, 1.0, 0.5, 0.0), 0.5);
-        assert_eq!(painted(BrushMode::Replace, 0.2, 0.0, 0.5, 0.0), 0.2);
-        assert_eq!(painted(BrushMode::Smooth, 0.0, 1.0, 1.0, 0.6), 0.6);
-        assert_eq!(painted(BrushMode::Smooth, 0.0, 0.5, 1.0, 0.6), 0.3);
+        let mut r = Rig::open();
+        r.tap("add:painted");
+        // Half the strength, wherever the brush is whole.
+        let mut dab = |mode: &str| {
+            r.tap(&format!("brush:{mode}"));
+            r.dab_at(3.0);
+            r.layer()
+        };
+        assert_eq!(dab("subtract")[3], 0.5);
+        assert_eq!(dab("subtract")[3], 0.0);
+        assert_eq!(dab("subtract")[3], 0.0, "it stays in range");
+        assert_eq!(dab("replace")[3], 0.5);
+        assert_eq!(dab("replace")[3], 0.5, "to the strength, and no further");
+        let before = dab("add");
+        assert_eq!(before[3], 1.0, "it stays in range");
+        let after = dab("smooth");
+        assert!(after[3] < before[3], "to the mean of what is about it");
+        assert!(after[2] > before[2] || before[2] == 1.0);
+        assert_eq!(after[0], before[0], "beyond its reach");
+    }
+
+    #[test]
+    fn smoothing_once_over_a_place_is_as_strong_as_a_tap() {
+        let brush = |mode, along| brush_of(mode, 2.0, 0.5, true, along);
+        let (tap, dab) = (
+            brush(BrushMode::Smooth, false),
+            brush(BrushMode::Smooth, true),
+        );
+        assert_eq!(tap.strength, 0.5);
+        // Four whole dabs' worth reach the middle of a stroke's way.
+        assert!((1.0 - (1.0 - dab.strength).powi(4) - tap.strength).abs() < 1e-6);
+        assert_eq!(
+            brush_of(BrushMode::Smooth, 2.0, 1.0, true, true).strength,
+            1.0
+        );
+        // The others lay one even coat, however they go.
+        for mode in [BrushMode::Add, BrushMode::Subtract, BrushMode::Replace] {
+            assert_eq!(brush(mode, true), brush(mode, false));
+        }
     }
 
     #[test]
@@ -3076,7 +3395,7 @@ mod tests {
         assert_eq!(heat.colors[..3], colour(Display::Heatmap, 1.0));
         // The panel claims its place, so the view cube steps aside.
         assert_eq!(viewport.claims.len(), 1);
-        assert!(viewport.claims[0].contains(r.at("close")));
+        assert!(viewport.claims[0].contains(viewport.closers[0].at));
         assert!(r.command("weights.open.99").is_err());
     }
 
@@ -3170,6 +3489,140 @@ mod tests {
         let layer = r.scene.weight_field(mover, Some(node)).unwrap();
         assert!(layer.iter().all(|w| *w == 1.0));
         assert!(r.says("most=1.000") && r.says("least=1.000"));
+    }
+
+    #[test]
+    fn a_stroke_the_frames_are_still_laying_lands_when_they_are_through() {
+        crate::mesh_in_hand::HURRIED.set(true);
+        let pen = PointerDevice::Pen;
+        let stroke = |r: &mut Rig| {
+            r.aim(0.0);
+            assert!(r.gesture(Gesture::DragBegin {
+                device: pen,
+                point: Rig::point(ON_MESH, 1.0),
+                modifiers: Modifiers::default(),
+                buttons: Default::default(),
+            }));
+            for x in 1..=7 {
+                r.aim(f64::from(x));
+                let point = Rig::point(Vec2::new(ON_MESH.x + x as f32, ON_MESH.y), 1.0);
+                r.gesture(Gesture::Drag { device: pen, point });
+            }
+            let point = Rig::point(Vec2::new(ON_MESH.x + 7.0, ON_MESH.y), 1.0);
+            r.gesture(Gesture::DragEnd { device: pen, point });
+            assert!(r.says("stroke=on") && r.session.outbox.is_empty());
+        };
+        let mut r = Rig::open();
+        r.tap("add:painted");
+        r.tap("brush:subtract");
+        r.pull("field:radius", -200.0);
+        stroke(&mut r);
+        // The mouse goes on over the mesh, which is no reason to drop it.
+        let position = ON_MESH;
+        r.gesture(Gesture::Hover {
+            device: PointerDevice::Mouse,
+            position,
+        });
+        let mut frames = 0;
+        while r.says("stroke=on") {
+            r.frame();
+            frames += 1;
+            assert!(frames < 40, "{}", r.said());
+        }
+        assert!(frames > 3);
+        let landed = r.tool.field.clone();
+        assert!(landed.iter().all(|w| *w < 0.52), "{landed:?}");
+        // One that something has to come after is through at once.
+        let mut other = Rig::open();
+        other.tap("add:painted");
+        other.tap("brush:subtract");
+        other.pull("field:radius", -200.0);
+        stroke(&mut other);
+        let view = other.view.clone();
+        let mut ctx = ToolContext {
+            session: &mut other.session,
+            scene: &mut other.scene,
+            view: &view,
+        };
+        other.tool.settle(&mut ctx).unwrap();
+        assert!(other.says("stroke=off") && other.session.outbox.len() == 1);
+        assert_eq!(other.tool.field, landed);
+        crate::mesh_in_hand::HURRIED.set(false);
+    }
+
+    #[test]
+    fn every_sample_between_two_frames_is_laid_down_with_one_call() {
+        let mut r = Rig::open();
+        r.tap("add:painted");
+        r.tap("brush:subtract");
+        r.pull("field:radius", -200.0);
+        let pen = PointerDevice::Pen;
+        r.aim(0.0);
+        assert!(r.gesture(Gesture::DragBegin {
+            device: pen,
+            point: Rig::point(ON_MESH, 1.0),
+            modifiers: Modifiers::default(),
+            buttons: Default::default(),
+        }));
+        let stamp = r.session.heat.as_ref().unwrap().stamp;
+        for x in 1..=7 {
+            r.aim(f64::from(x));
+            r.gesture(Gesture::Drag {
+                device: pen,
+                point: Rig::point(Vec2::new(ON_MESH.x + x as f32, ON_MESH.y), 1.0),
+            });
+        }
+        let heat = r.session.heat.as_ref().unwrap();
+        assert_eq!(heat.stamp, stamp, "they wait for the frame");
+        r.frame();
+        let heat = r.session.heat.as_ref().unwrap();
+        assert_eq!(heat.stamp, stamp + 1, "and are one change of it");
+        // None was left out: the brush went right over every point, or by
+        // it as near as its dabs are to each other.
+        assert!(r.tool.field.iter().all(|w| *w < 0.52), "{:?}", r.tool.field);
+        assert!(heat.touched.since(stamp, stamp + 1).is_some());
+    }
+
+    /// A finger on a slider and the pen on the skin are two hands: neither
+    /// ends or loses what the other does.
+    #[test]
+    fn a_pull_on_a_number_goes_on_and_ends_while_the_pen_draws() {
+        for (what, field) in [("field:flow", Field::Flow), ("field:radius", Field::Radius)] {
+            let mut r = Rig::open();
+            r.tap("add:painted");
+            r.tap("brush:subtract");
+            r.aim(3.0);
+            let start = r.tool.value(field);
+            let from = r.at(what);
+            let to = Rig::point(Vec2::new(from.x - 60.0, from.y), 1.0);
+            let begins = |device, at| Gesture::DragBegin {
+                device,
+                point: Rig::point(at, 1.0),
+                modifiers: Modifiers::default(),
+                buttons: Default::default(),
+            };
+            let (finger, pen) = (PointerDevice::Touch, PointerDevice::Pen);
+            assert!(r.gesture(begins(finger, from)));
+            assert!(r.gesture(begins(pen, ON_MESH)));
+            let point = to;
+            r.gesture(Gesture::Drag {
+                device: finger,
+                point,
+            });
+            r.gesture(Gesture::DragEnd {
+                device: finger,
+                point,
+            });
+            assert!(r.tool.stroke.is_some(), "the pen still draws");
+            let point = Rig::point(ON_MESH, 1.0);
+            r.gesture(Gesture::DragEnd { device: pen, point });
+            for _ in 0..4 {
+                r.frame();
+            }
+            assert!(r.tool.drag.is_none(), "{what}: let go");
+            assert!(r.tool.value(field) < start - 0.1, "{what}: {}", r.said());
+            assert!(r.tool.field[3] < 0.99, "{what}: the stroke is there");
+        }
     }
 
     #[test]
@@ -3476,7 +3929,7 @@ mod tests {
         assert!(r.session.heat.is_some());
         let viewport = r.frame();
         assert_eq!(viewport.tap_claims.len(), 1);
-        r.tap("close");
+        r.command("weights.close").unwrap();
         assert!(r.session.heat.is_none());
         assert!(r.says("open=none"));
         let viewport = r.frame();
@@ -3489,14 +3942,14 @@ mod tests {
     fn the_panel_moves_by_its_header_and_stays_in_the_pane() {
         let mut r = Rig::open();
         let from = r.at("header");
-        let close = r.at("close");
+        let close = r.frame().closers[0].at;
         assert!(r.drag(
             PointerDevice::Mouse,
             from,
             Vec2::new(from.x + 100.0, from.y + 50.0),
             1.0
         ));
-        let moved = r.at("close");
+        let moved = r.frame().closers[0].at;
         assert!((moved.x - close.x - 100.0).abs() < 0.01);
         assert!((moved.y - close.y - 50.0).abs() < 0.01);
         let from = r.at("header");

@@ -10,9 +10,9 @@
 # the active layer's curves alone.
 
 ROW = 1.0373
-F1 = 0.0075 $ROW
-F5 = 0.1788 $ROW
-F10 = 0.3929 1.012
+F1 = 0.0681 $ROW
+F5 = 0.2289 $ROW
+F10 = 0.4298 1.012
 
 wait 10
 select ElbowFK

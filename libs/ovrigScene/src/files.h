@@ -34,6 +34,11 @@ std::vector<FileLayer> FileLayers(const UsdStageRefPtr &stage);
 bool SaveLayers(const UsdStageRefPtr &stage,
                 const std::vector<std::string> &paths, std::string *error);
 
+// Puts every layer with unsaved edits back to what is in its file. First
+// all the files are read, and when one cannot be nothing is changed. With
+// `check` that is all that is done.
+bool RevertLayers(const UsdStageRefPtr &stage, bool check, std::string *error);
+
 struct RootAssets {
     uint32_t relative = 0;   // asset paths anchored at the root layer
     uint32_t unresolved = 0; // asset paths that name nothing

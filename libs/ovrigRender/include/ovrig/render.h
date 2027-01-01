@@ -102,6 +102,37 @@ OVRIG_API ovrig_status_t ovrig_render_write_xforms(ovrig_renderer_t *renderer,
                                                    const double *matrices,
                                                    uint32_t count);
 
+/* One attribute's value: `type_name` is its Sdf value type ("color3f",
+ * "float[]"). Numbers cross as doubles, element after element, a quaternion's
+ * real part first and a matrix row by row; a token, string or asset path is a
+ * text, or a text an entry of an array. */
+typedef struct ovrig_value_write {
+    ovrig_path_id_t prim; /* bound */
+    ovrig_str_t name;     /* "inputs:intensity" */
+    ovrig_str_t type_name;
+    const double *numbers;
+    uint64_t number_count;
+    const ovrig_str_t *texts;
+    uint32_t text_count;
+} ovrig_value_write_t;
+
+/* Shows attributes of bound prims at values the stage does not have: a value
+ * under a hand, or an edit of a stage the renderer reads with a USD of its
+ * own. Nothing is authored. `out_shown`, when given, says of each value
+ * whether the backend shows it; one it cannot take live (an asset path on
+ * ovrtx) is not an error. A backend that draws nothing shows none. Not to be
+ * called while another thread writes to the application's stage. */
+OVRIG_API ovrig_status_t ovrig_render_write_values(
+    ovrig_renderer_t *renderer, const ovrig_value_write_t *values,
+    uint32_t count, bool *out_shown);
+/* Lets go of values ovrig_render_write_values holds over a stage the
+ * renderer shares with the application, which shows again; only `prim` and
+ * `name` are read. A backend with a stage of its own holds nothing over it:
+ * write it the stage's value. */
+OVRIG_API ovrig_status_t
+ovrig_render_release_values(ovrig_renderer_t *renderer,
+                            const ovrig_value_write_t *values, uint32_t count);
+
 /* Tells the renderer which authored prims changed (from the scene's change
  * notices) so it reloads them from the stage. */
 OVRIG_API ovrig_status_t ovrig_render_notify_edits(

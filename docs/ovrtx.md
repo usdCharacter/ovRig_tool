@@ -144,7 +144,13 @@ build-ovrtx\ovrig\lib\smokeOvrigRenderOvrtx.exe build-ovrtx
 On Windows, run these from a Visual Studio developer prompt. The test prints
 one line per check and ends with `PASSED` or `FAILED`. It also moves a mesh
 by mapping its points on the CPU, and round-trips them through a CUDA
-mapping, and saves that frame too.
+mapping, and saves that frame too. Then it writes values live, as a drag does:
+a light's intensity, a size, a shader's input, colours, normals and visibility
+each have to change the picture and go back, and a value of every other kind
+has to be taken.
+
+`checks/live_rtx.script` does the same by hand gestures in the app, and saves
+the window with the finger down and after, for you to compare.
 
 On Windows the test also opens a window and runs the presenter on it: first
 D3D12, then Vulkan when `OVRIG_WITH_VULKAN_PRESENTER` is on (it reports a

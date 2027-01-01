@@ -28,9 +28,9 @@ pub mod hover;
 
 use crate::{ikfk, Tool, ToolContext, ToolInfo};
 use hover::{Layout, TabLayout, HANDLE_RADIUS, KNOB_RADIUS};
-use ovrig_core::{Command, SelectMode, Session, Transaction};
+use ovrig_core::{Command, SelectMode, Session, Switch, Transaction};
 use ovrig_input::Gesture;
-use ovrig_overlay::{layers, theme, MenuItem};
+use ovrig_overlay::{layers, theme, Closer, MenuItem, MenuRow};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
@@ -38,13 +38,13 @@ use ovrig_types::{
     RigRole, Vec2,
 };
 use ovrig_viewport::Viewport;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// The tool's catalogue entry.
 pub const INFO: ToolInfo = ToolInfo {
     id: "picker",
     name: "Picker",
-    workspaces: &["animate"],
+    workspaces: &["animate", "rig.prim_layer", "rig.rig", "rig.graph"],
     surface: "Tabs of buttons drawn in the viewport, each hanging off a handle; P shows them",
     milestone: 2,
     replaces: "pickerModel, pickerScene, pickerUI, pickerHoverModel, pickerHoverUI",
@@ -123,11 +123,7 @@ pub fn zero_controls(scene: &mut dyn Scene, session: &mut Session, rig: PathId) 
         1 => "Zero control".to_string(),
         n => format!("Zero {n} controls"),
     };
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands,
-    })?;
-    session.history.record(label);
+    session.commit(Transaction { label, commands }, false);
     Ok(prims.len())
 }
 
@@ -442,6 +438,8 @@ pub struct PickerTool {
     pub layout: Layout,
     drag: Option<Drag>,
     hovered: Option<String>,
+    /// The tabs that were closed, by key.
+    closed: BTreeSet<String>,
     /// Whether each toggle-carrying picker's rig shows its controls, and
     /// the structure epoch and time that was read at.
     shown: HashMap<PathId, bool>,
@@ -452,6 +450,14 @@ impl PickerTool {
     /// The pickers as last read from the scene.
     pub fn pickers(&self) -> &[Picker] {
         &self.pickers
+    }
+
+    /// Whether the pickers show. With a tab closed and none of the others
+    /// open they do not: showing them again brings it back.
+    fn showing(&self) -> bool {
+        let open =
+            |(key, tab): (&String, &hover::TabLayout)| !tab.collapsed && !self.closed.contains(key);
+        self.layout.enabled && (self.closed.is_empty() || self.layout.tabs.iter().any(open))
     }
 
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session) {
@@ -465,7 +471,8 @@ impl PickerTool {
     /// controls show, again when the rig's structure or the time changes.
     fn refresh_shown(&mut self, scene: &mut dyn Scene, session: &Session) {
         let at = (session.structure_epoch, session.time().to_bits());
-        if self.shown_at == Some(at) {
+        // A switch on its way shows as it was asked for.
+        if self.shown_at == Some(at) || session.unsettled() && self.shown_at.is_none() {
             return;
         }
         self.shown_at = Some(at);
@@ -488,8 +495,14 @@ impl PickerTool {
             }
             "ctrl_vis" => {
                 let shown = ctx.scene.controls_visible(rig);
-                ctx.scene.set_controls_visible(rig, !shown)?;
-                self.shown.insert(rig, ctx.scene.controls_visible(rig));
+                let label = if shown {
+                    "Hide controls"
+                } else {
+                    "Show controls"
+                };
+                ctx.session.switch(label, Switch::Controls(rig, !shown));
+                self.shown.insert(rig, !shown);
+                self.shown_at = None;
             }
             _ => {}
         }
@@ -536,6 +549,7 @@ impl PickerTool {
                 tab.place(view, sizes.get(key).copied());
             }
         }
+        tabs.retain(|tab| !self.closed.contains(&tab.key));
         tabs
     }
 
@@ -643,15 +657,17 @@ impl PickerTool {
                     b.text.clone()
                 };
                 let label = format!("{name}: {label}");
-                ctx.scene.apply(&Transaction {
-                    label: label.clone(),
-                    commands: vec![Command::SetValues {
-                        attribute: b.attribute,
-                        time,
-                        values: vec![value],
-                    }],
-                })?;
-                ctx.session.history.record(label);
+                ctx.session.commit(
+                    Transaction {
+                        label,
+                        commands: vec![Command::SetValues {
+                            attribute: b.attribute,
+                            time,
+                            values: vec![value],
+                        }],
+                    },
+                    false,
+                );
             }
             PickerButtonKind::Command => {
                 let (rig, command) = (picker.rig, b.command.clone());
@@ -738,6 +754,23 @@ impl PickerTool {
             Drag::FadeAll { start, from } => self.layout.faded(*from, point.x - start.x),
             Drag::Marquee { end, .. } => *end = point,
         }
+    }
+
+    /// The X of an open tab, on the corner of its buttons.
+    fn closer(&self, rect: Rect, tab: &Tab) -> Option<Closer> {
+        let layout = self.layout.tabs.get(&tab.key).filter(|t| !t.collapsed)?;
+        let corner = |p: Vec2| {
+            let l = layout.to_screen(tab.content.min, p);
+            Vec2::new(l.x + rect.min.x, l.y + rect.min.y)
+        };
+        let place = Rect {
+            min: corner(tab.content.min),
+            max: corner(tab.content.max),
+        };
+        let mut x = Closer::bead(place, format!("picker.tab {}", tab.key), layers::HUD + 1);
+        x.alpha = self.layout.tab_opacity(&tab.key).max(0.6);
+        let name = &self.pickers[tab.picker].label;
+        Some(x.shown_by(format!("picker {name}")))
     }
 
     fn draw_tab(
@@ -1027,8 +1060,24 @@ impl Tool for PickerTool {
         &INFO
     }
 
-    fn menu_items(&self, _session: &Session) -> Vec<MenuItem> {
-        let show = if self.layout.enabled {
+    fn menu_opening(&mut self, ctx: &mut ToolContext<'_>) {
+        self.refresh(ctx.scene, ctx.session);
+    }
+
+    /// In the rigging workspaces, whose wheels have no wedge to spare.
+    fn menu_rows(&self, session: &Session) -> Vec<MenuRow> {
+        if session.workspace == "animate" || self.pickers.is_empty() {
+            return Vec::new();
+        }
+        let row = MenuRow::new("picker.toggle", "Picker");
+        vec![row.state(self.showing()).staying().half()]
+    }
+
+    fn menu_items(&self, session: &Session) -> Vec<MenuItem> {
+        if session.workspace != "animate" {
+            return Vec::new();
+        }
+        let show = if self.showing() {
             "Hide picker"
         } else {
             "Show picker"
@@ -1048,9 +1097,17 @@ impl Tool for PickerTool {
         let Some(name) = command.strip_prefix("picker.") else {
             return Ok(false);
         };
+        if let Some(key) = name.strip_prefix("tab ") {
+            if !self.closed.remove(key) {
+                self.closed.insert(key.to_string());
+                self.drag = None;
+            }
+            return Ok(true);
+        }
         match name {
             "toggle" => {
-                self.layout.enabled = !self.layout.enabled;
+                self.layout.enabled = !self.showing();
+                self.closed.clear();
                 self.drag = None;
                 self.refresh(ctx.scene, ctx.session);
             }
@@ -1215,6 +1272,9 @@ impl Tool for PickerTool {
         }
         viewport.editor_overlay = list;
         viewport.claims = claims;
+        for tab in &tabs {
+            viewport.closers.extend(self.closer(rect, tab));
+        }
         Ok(())
     }
 }
@@ -1553,6 +1613,7 @@ mod tests {
         let at = centre(&mut tool, &r, "Arm");
         tool.on_gesture(&mut ctx(&mut r), &tap(at, Modifiers::default()))
             .unwrap();
+        ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
         assert_eq!(r.scene.attribute_value(dial), Some(vec![0.0]));
         assert_eq!(r.scene.attribute_value(upper_rz), Some(vec![35.0]));
         assert_eq!(r.session.history.undo(), Some("Switch ik to FK"));
@@ -1573,6 +1634,7 @@ mod tests {
         let at = centre(&mut tool, &r, "Arm");
         tool.on_gesture(&mut ctx(&mut r), &tap(at, Modifiers::default()))
             .unwrap();
+        ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
         assert_eq!(r.scene.attribute_value(dial), Some(vec![0.0]));
         assert_eq!(r.session.history.undo(), Some("Arm: FK"));
         // At FK the arm's IK buttons are gone, so the hand is not drawn.
@@ -1629,6 +1691,7 @@ mod tests {
         assert!(tool
             .on_gesture(&mut ctx(&mut r), &tap(zero, Modifiers::default()))
             .unwrap());
+        ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
         assert_eq!(r.scene.attribute_value(hand_ry), None);
         assert_eq!(r.scene.value(root_sx, f64::NAN), Some(&[2.0][..]));
         assert_eq!(r.session.history.undo(), Some("Zero control"));
@@ -1640,6 +1703,7 @@ mod tests {
         r.session.selection.apply(SelectMode::Replace, &[]);
         tool.on_gesture(&mut ctx(&mut r), &tap(zero, Modifiers::default()))
             .unwrap();
+        ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
         for attribute in [root_tx, root_sx, hand_ry] {
             assert_eq!(r.scene.attribute_value(attribute), None);
         }
@@ -1676,14 +1740,19 @@ mod tests {
         assert!(tool
             .on_gesture(&mut ctx(&mut r), &tap(vis, Modifiers::default()))
             .unwrap());
-        assert!(!r.scene.controls_visible(rig_id));
-        assert_eq!(tool.shown.get(&rig_id), Some(&false));
-        viewport.claims.clear();
-        viewport.editor_overlay = DrawList::default();
-        tool.draw(&mut ctx(&mut r), &mut viewport).unwrap();
-        assert_eq!(ticks(&viewport) + 1, ticked);
+        // The button shows it before the scene has it, and after.
+        for landed in [false, true] {
+            assert_eq!(r.scene.controls_visible(rig_id), !landed);
+            assert_eq!(tool.shown.get(&rig_id), Some(&false));
+            viewport.claims.clear();
+            viewport.editor_overlay = DrawList::default();
+            tool.draw(&mut ctx(&mut r), &mut viewport).unwrap();
+            assert_eq!(ticks(&viewport) + 1, ticked);
+            ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
+        }
         tool.on_gesture(&mut ctx(&mut r), &tap(vis, Modifiers::default()))
             .unwrap();
+        ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
         assert!(r.scene.controls_visible(rig_id));
         // Showing and hiding is not an undo step.
         assert_eq!(r.session.history.undo(), None);

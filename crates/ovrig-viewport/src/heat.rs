@@ -13,12 +13,13 @@
 //! only when the stamp changes and points only with a new pose, so a
 //! field that is not being painted costs a frame nothing.
 
-use ovrig_core::Session;
+use crate::Posed;
+use ovrig_core::{Heat, Session};
 use ovrig_render::{Renderer, HEAT_ROOT};
 use ovrig_scene::Scene;
 use ovrig_types::math::Vec3;
 use ovrig_types::{Matrix4, PathId, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// How far the copy is brought forward, as a fraction of its distance from
 /// the eye.
@@ -56,7 +57,7 @@ fn forward(eye: Vec3) -> Matrix4 {
 /// What a frame shows, for the copy to follow.
 pub(crate) struct Shown<'a> {
     /// Each mesh's points as last posed.
-    pub(crate) points: &'a HashMap<PathId, Vec<f32>>,
+    pub(crate) points: &'a Posed,
     /// A new pose was published this frame.
     pub(crate) fresh: bool,
     /// Where the camera is.
@@ -146,18 +147,50 @@ impl HeatMesh {
                 self.posed = true;
             }
         }
-        if self.stamp != Some(heat.stamp) && heat.colors.len() == colors * 3 {
-            renderer.write_colors(&[(copy, heat.colors.as_slice())])?;
-            self.stamp = Some(heat.stamp);
+        self.colour(heat, renderer, copy, colors)
+    }
+
+    /// Sends the colours, or the ones that changed since it last did.
+    fn colour(
+        &mut self,
+        heat: &Heat,
+        renderer: &mut dyn Renderer,
+        copy: PathId,
+        colors: usize,
+    ) -> Result<()> {
+        if self.stamp == Some(heat.stamp) || heat.colors.len() != colors * 3 {
+            return Ok(());
         }
+        match self
+            .stamp
+            .and_then(|seen| heat.touched.since(seen, heat.stamp))
+        {
+            Some(changed) => renderer.write_colors_at(copy, &heat.colors, changed)?,
+            None => renderer.write_colors(&[(copy, heat.colors.as_slice())])?,
+        }
+        self.stamp = Some(heat.stamp);
         Ok(())
+    }
+
+    /// What of [`HeatMesh::update`] needs no scene: the colours of the copy
+    /// that is there. Anything else waits for the scene to be back.
+    pub(crate) fn still(&mut self, session: &Session, renderer: &mut dyn Renderer) -> Result<()> {
+        let workspace = session.workspace;
+        let heat = session.heat.as_ref().filter(|h| h.workspace == workspace);
+        match (heat, self.attached, self.prims) {
+            (Some(heat), Some((mesh, per_face, _, colors)), Some((copy, _)))
+                if (mesh, per_face) == (heat.mesh, heat.per_face) =>
+            {
+                self.colour(heat, renderer, copy, colors)
+            }
+            _ => Ok(()),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ovrig_core::Heat;
     use ovrig_render::NullRenderer;
     use ovrig_scene::{NullScene, DEMO_POINTS};
 
@@ -169,7 +202,7 @@ mod tests {
         let mut bound = HashSet::new();
         let mut heat = HeatMesh::default();
         let mesh = scene.path_id("/Model/Body").unwrap();
-        let points = HashMap::from([(mesh, vec![0.0; DEMO_POINTS * 3])]);
+        let points = Posed::from([(mesh, std::sync::Arc::new(vec![0.0; DEMO_POINTS * 3]))]);
         let eye = [0.0, 0.0, 10.0];
         let mut step = |session: &mut Session, renderer: &mut NullRenderer, fresh: bool| {
             let shown = Shown {
@@ -188,6 +221,7 @@ mod tests {
             colors: vec![0.5; DEMO_POINTS * 3],
             per_face: false,
             stamp: 1,
+            touched: Default::default(),
             workspace: session.workspace,
         });
         assert!(step(&mut session, &mut renderer, false));
@@ -203,6 +237,15 @@ mod tests {
         step(&mut session, &mut renderer, false);
         assert_eq!(renderer.writes, (2, 1, 1));
         assert_eq!(renderer.colors[0], 1.0);
+        assert_eq!(renderer.partial, 0, "it did not say which");
+        // One that says which colours changed sends those alone.
+        let field = session.heat.as_mut().unwrap();
+        field.colors[3] = 0.25;
+        field.stamp = 3;
+        field.touched.note(2, 3, &[1]);
+        step(&mut session, &mut renderer, false);
+        assert_eq!((renderer.partial, renderer.colors[3]), (1, 0.25));
+        renderer.writes.0 = 2;
         // A new pose moves the copy with the mesh.
         step(&mut session, &mut renderer, true);
         assert_eq!(renderer.writes, (2, 2, 1));

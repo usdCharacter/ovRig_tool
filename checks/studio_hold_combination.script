@@ -1,0 +1,76 @@
+# A combination held on where a shape it is of is off: it shows, and a stroke
+# lands on it as it was drawn.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/studio_hold_combination.script
+#
+# Nothing is saved.
+
+wait 60
+workspace rig.rig
+wait 30
+select L_UpArm
+wait 10
+command gizmo.rotate
+wait 4
+press 0.5997 0.3855
+move 0.6036 0.3302
+move 0.5988 0.2892
+move 0.5880 0.2532
+release 0.5880 0.2532
+wait 30
+scroll 0.535 0.27 9
+wait 60
+menu 0.55 0.24
+wait 10
+tap menu wedge:studio.sculpt
+wait 10
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt state=ready
+until tool studio pose=known
+wait 60
+
+# The arm is up and not back: the product of the two is all but off.
+command studio.shape.select shoulder_l_up_0 shoulder_l_back_135
+wait 60
+command studio.shape.combine
+until tool studio undo=2 landing=no !state=making !state=opening
+until scene settled
+wait 60
+expect tool studio state=refused held=no !weight=1.000
+command studio.shape.hold
+until tool studio held=yes state=ready
+expect tool studio weight=1.000
+
+# What is drawn is there, and stays when the stroke has landed.
+hand pen 0.5
+command studio.size 60
+hover 0.55 0.24
+wait 10
+keep points
+press 0.55 0.24
+move 0.55 0.232
+move 0.55 0.220
+move 0.55 0.210
+move 0.55 0.200
+wait 2
+expect tool studio stroke=yes
+release 0.55 0.200
+until tool studio undo=3 landing=no
+until scene settled
+wait 20
+expect tool studio short=0 weight=1.000 held=yes
+expect points moved 0.5
+put strokes
+until tool studio strokes=0 landing=no
+wait 10
+expect tool studio short=0
+expect stage moved 0.5
+
+# Let go, it follows its shapes again: next to nothing of the stroke shows.
+hand finger
+command studio.shape.hold off
+until tool studio held=no
+wait 20
+expect tool studio state=refused !weight=1.000
+expect points same 0.5

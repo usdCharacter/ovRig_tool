@@ -1,4 +1,5 @@
 #include "warm.h"
+#include "ovrig/guard.h"
 
 #include "rigExec/api/bakedProgram.h"
 #include "rigExec/api/cancellation.h"
@@ -34,13 +35,16 @@ constexpr size_t kRing = 4;  // slots; a ring holds one fewer
 constexpr size_t kDepth = 2; // jobs a worker holds at once
 constexpr size_t kMaxWorkers = 4;
 // Calls to Service an edit is given to be followed by another before the
-// rigs are frozen and sampled again: that costs the owner a long frame, once.
+// rigs are due to be prepared again.
 constexpr int kQuiet = 8;
 // Playback, read from how the shown frame moves between calls: a step of at
 // most kStride frames keeps a direction, and kStill calls on one frame (or a
 // jump) end it.
 constexpr long long kStride = 4;
 constexpr int kStill = 30;
+// Milliseconds to prepare a rig for one input its program reads, until it has
+// taken less.
+constexpr double kInputCost = 0.05;
 const std::vector<rigExec::RigExecValueOverride> kNone;
 
 // What a worker is handed and hands back. The side holding the pointer owns
@@ -124,23 +128,26 @@ Run(Worker *worker, const std::atomic<bool> *stop)
         }
         idle = 0;
         if (!job->cancel.IsCanceled()) {
-            if (lanes.size() <= job->rig) {
-                lanes.resize(job->rig + 1);
-            }
-            Lane &lane = lanes[job->rig];
-            if (!lane.workspace || lane.snapshot != job->frozen ||
-                lane.programDigest != job->context.programDigest) {
-                lane.workspace.reset();
-                lane.snapshot = job->frozen;
-                lane.programDigest = job->context.programDigest;
-                lane.workspace =
-                    rigExec::RigExecCreateFrozenWorkspace(job->frozen);
-            }
-            rigExec::RigExecFrozenEvalContext context = job->context;
-            context.workspace = lane.workspace.get();
-            job->result =
-                rigExec::RigExecShareFrame(rigExec::RigExecEvaluateFrozen(
-                    context, *job->inputs, runner, job->cancel));
+            // Without a result the frame is evaluated when it is asked for.
+            Contained("warming a frame", [&] {
+                if (lanes.size() <= job->rig) {
+                    lanes.resize(job->rig + 1);
+                }
+                Lane &lane = lanes[job->rig];
+                if (!lane.workspace || lane.snapshot != job->frozen ||
+                    lane.programDigest != job->context.programDigest) {
+                    lane.workspace.reset();
+                    lane.snapshot = job->frozen;
+                    lane.programDigest = job->context.programDigest;
+                    lane.workspace =
+                        rigExec::RigExecCreateFrozenWorkspace(job->frozen);
+                }
+                rigExec::RigExecFrozenEvalContext context = job->context;
+                context.workspace = lane.workspace.get();
+                job->result =
+                    rigExec::RigExecShareFrame(rigExec::RigExecEvaluateFrozen(
+                        context, *job->inputs, runner, job->cancel));
+            });
         }
         // The owner collects before it hands this worker more than the
         // ring holds, so there is room.
@@ -180,10 +187,13 @@ CacheBytes()
 // What a rig's jobs run: its program as it stood when it was frozen, the
 // avar values that have moved since, and what sampling a frame of it reuses.
 struct Frozen {
-    const rigExec::RigExecBakedProgram *program = nullptr;
+    // The program's instance, or 0: one built after it was freed can have its
+    // address.
+    uint64_t program = 0;
     uint64_t compiledRig = 0;
     uint64_t serial = 0;
     bool tried = false;
+    bool sampled = false; // once, since it was frozen
     std::shared_ptr<const rigExec::RigExecFrozenProgram> snapshot;
     uint64_t avarDigest = 0;
     std::shared_ptr<const rigExec::RigExecFrozenAvarPatch> patch;
@@ -203,6 +213,19 @@ struct Warmer::Impl {
     uint64_t epoch = 1;
     rigExec::RigExecCancellationSource cancel;
     std::vector<Frozen> frozen;
+    // Per rig, what preparing it takes: so far, and for each input its
+    // program reads, to freeze that and to follow an edit that leaves it.
+    struct Cost {
+        bool follows = false;
+        double spent = 0.0;
+        double frozen = kInputCost;
+        double followed = kInputCost;
+        double &Each()
+        {
+            return follows ? followed : frozen;
+        }
+    };
+    std::vector<Cost> costs;
     // Per whole time, a frame per rig; null where there is none yet.
     std::map<long long, std::vector<rigExec::RigExecSharedFrame>> kept;
     std::set<std::pair<long long, size_t>> pending;
@@ -211,6 +234,7 @@ struct Warmer::Impl {
     std::set<std::pair<long long, size_t>> declined;
     uint64_t warmed = 0;
     int quiet = 0;
+    bool due = false;
     // The frame shown at the last call, and the way it has been moving:
     // 1 forward, -1 back, 0 standing or jumping.
     long long lastHere = 0;
@@ -259,6 +283,38 @@ struct Warmer::Impl {
         return best;
     }
 
+    static uint64_t Instance(const rigExec::RigExecRigEvaluator &evaluator)
+    {
+        const rigExec::RigExecBakedProgram *program =
+            evaluator.GetBakedProgram();
+        return program ? program->GetInstance() : 0;
+    }
+
+    // Whether the rig's snapshot is of the stage as it now stands.
+    static bool Stands(const Frozen &entry,
+                       const rigExec::RigExecRigEvaluator &evaluator)
+    {
+        return entry.tried && entry.program == Instance(evaluator) &&
+               entry.compiledRig == evaluator.GetCompiledRigSignature() &&
+               entry.serial == evaluator.GetStageEditSerial();
+    }
+
+    // Whether the rig's snapshot is of its program, if of another stage.
+    static bool Follows(const Frozen &entry,
+                        const rigExec::RigExecRigEvaluator &evaluator)
+    {
+        return entry.tried && entry.snapshot &&
+               entry.program == Instance(evaluator) &&
+               entry.compiledRig == evaluator.GetCompiledRigSignature();
+    }
+
+    static size_t Inputs(const rigExec::RigExecRigEvaluator &evaluator)
+    {
+        const rigExec::RigExecBakedProgram *program =
+            evaluator.GetBakedProgram();
+        return program ? program->GetBoundInputCount() : 0;
+    }
+
     // The rig's snapshot as the stage now stands. A stage change that
     // leaves the program standing carries the moved avar values as a patch;
     // a new program is frozen again.
@@ -270,7 +326,8 @@ struct Warmer::Impl {
             evaluator.GetBakedProgram();
         const uint64_t compiledRig = evaluator.GetCompiledRigSignature();
         const uint64_t serial = evaluator.GetStageEditSerial();
-        const bool standing = entry.tried && entry.program == program &&
+        const uint64_t instance = Instance(evaluator);
+        const bool standing = entry.tried && entry.program == instance &&
                               entry.compiledRig == compiledRig;
         if (standing && entry.serial == serial) {
             return entry;
@@ -296,7 +353,7 @@ struct Warmer::Impl {
         }
         if (!kept) {
             entry = Frozen{};
-            entry.program = program;
+            entry.program = instance;
             entry.compiledRig = compiledRig;
             if (program) {
                 entry.avarDigest =
@@ -308,6 +365,7 @@ struct Warmer::Impl {
             }
         }
         entry.tried = true;
+        entry.sampled = false;
         entry.serial = serial;
         // A stage notice can move a chain or a static read with the
         // program standing, so these are made again with every serial.
@@ -332,8 +390,10 @@ struct Warmer::Impl {
         // Only through the prepared burst: the plain sampler binds and
         // verifies afresh for every frame, which is too long for the
         // thread that draws.
+        const rigExec::RigExecBakedProgram *program =
+            evaluator.GetBakedProgram();
         rigExec::RigExecFrameInputs inputs;
-        if (!entry.burst.usable ||
+        if (!program || !entry.burst.usable ||
             !rigExec::RigExecSampleFrameInputsWithBurstCache(
                 evaluator, UsdTimeCode(double(frame)), kNone, &entry.burst,
                 &inputs) ||
@@ -349,11 +409,11 @@ struct Warmer::Impl {
         rigExec::RigExecFrozenEvalContext &context = job->context;
         context.compiledRigSignature = entry.compiledRig;
         context.generation = epoch;
-        context.slotCount = entry.program->GetProviderCount();
+        context.slotCount = program->GetProviderCount();
         context.programDigest =
             context.compiledRigSignature ^
-            (uint64_t(entry.program->GetBoundInputCount()) * 1099511628211ull) ^
-            (uint64_t(entry.program->GetVaryingInputCount()) * 16777619ull);
+            (uint64_t(program->GetBoundInputCount()) * 1099511628211ull) ^
+            (uint64_t(program->GetVaryingInputCount()) * 16777619ull);
         context.varyingInputCount = inputs.values.size();
         if (evaluator.GetPublishWeightFields()) {
             context.flags |= rigExec::kRigExecFrozenPublishWeightFields;
@@ -421,11 +481,22 @@ Warmer::Warmer() : _impl(std::make_unique<Impl>())
     _impl->cacheBytes = CacheBytes();
     for (size_t w = 0; w < _impl->workerCount; ++w) {
         _impl->workers[w].thread =
-            std::thread(Run, &_impl->workers[w], &_impl->stop);
+            Thread("warming", [worker = &_impl->workers[w],
+                               stop = &_impl->stop] { Run(worker, stop); });
     }
 }
 
+Warmer::Warmer(Warmer &&other) noexcept = default;
+
 Warmer::~Warmer()
+{
+    if (_impl) {
+        Stop();
+    }
+}
+
+void
+Warmer::Stop()
 {
     _impl->cancel.Cancel();
     _impl->stop.store(true, std::memory_order_release);
@@ -438,7 +509,9 @@ Warmer::~Warmer()
         while (Job *job = worker.out.Pop()) {
             delete job;
         }
+        worker.held = 0;
     }
+    _impl->workerCount = 0;
 }
 
 bool
@@ -457,6 +530,80 @@ Warmer::Invalidate()
     impl.pending.clear();
     impl.declined.clear();
     impl.quiet = 0;
+    impl.due = false;
+}
+
+bool
+Warmer::Due() const
+{
+    return _impl->due;
+}
+
+void
+Warmer::Prepare(const std::vector<rigExec::RigExecRigEvaluator *> &rigs,
+                double time)
+{
+    Impl &impl = *_impl;
+    impl.due = false;
+    if (!Enabled()) {
+        return;
+    }
+    if (impl.frozen.size() != rigs.size()) {
+        impl.frozen.assign(rigs.size(), Frozen{});
+    }
+    for (size_t rig = 0; rig < rigs.size(); ++rig) {
+        Frozen &entry = impl.frozen[rig];
+        const bool stands = Impl::Stands(entry, *rigs[rig]);
+        if (stands && (entry.sampled || !entry.snapshot)) {
+            continue;
+        }
+        impl.costs.resize(rigs.size());
+        Impl::Cost &cost = impl.costs[rig];
+        const auto began = std::chrono::steady_clock::now();
+        if (!stands) {
+            cost.spent = 0.0;
+            cost.follows = Impl::Follows(entry, *rigs[rig]);
+            impl.Freeze(rig, *rigs[rig]);
+        } else {
+            // The first sample binds what the next ones reuse. The frame it
+            // is of is shown already, so it goes to no worker.
+            impl.Sample(rig, std::llround(time), *rigs[rig], entry);
+            entry.sampled = true;
+        }
+        cost.spent += std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - began)
+                          .count();
+        if (entry.sampled) {
+            // The best of them: one that a busy machine held up says nothing
+            // of the next.
+            const size_t inputs = std::max<size_t>(Impl::Inputs(*rigs[rig]), 1);
+            cost.Each() = std::min(cost.Each(), cost.spent / double(inputs));
+        }
+        impl.due = true;
+        return;
+    }
+}
+
+double
+Warmer::PrepareCost(
+    const std::vector<rigExec::RigExecRigEvaluator *> &rigs) const
+{
+    double total = 0.0;
+    for (size_t rig = 0; rig < rigs.size(); ++rig) {
+        Impl::Cost cost;
+        if (rig < _impl->costs.size()) {
+            cost = _impl->costs[rig];
+        }
+        if (rig < _impl->frozen.size()) {
+            const Frozen &entry = _impl->frozen[rig];
+            if (Impl::Stands(entry, *rigs[rig])) {
+                continue;
+            }
+            cost.follows = Impl::Follows(entry, *rigs[rig]);
+        }
+        total += cost.Each() * double(Impl::Inputs(*rigs[rig]));
+    }
+    return total;
 }
 
 void
@@ -534,13 +681,10 @@ Warmer::Service(const std::vector<rigExec::RigExecRigEvaluator *> &rigs,
                     impl.debt = std::max(0.0, spent() - budgetMs);
                     return;
                 }
-                const uint64_t stood = impl.frozen[rig].serial;
-                const bool tried = impl.frozen[rig].tried;
-                impl.Freeze(rig, *rigs[rig]);
                 Frozen &entry = impl.frozen[rig];
-                if (!tried || entry.serial != stood) {
-                    // Freezing is a long frame by itself: sample on the
-                    // next call.
+                if (!Impl::Stands(entry, *rigs[rig]) ||
+                    (entry.snapshot && !entry.sampled)) {
+                    impl.due = true;
                     return;
                 }
                 if (!entry.snapshot) {

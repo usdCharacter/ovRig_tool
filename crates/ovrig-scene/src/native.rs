@@ -2,28 +2,42 @@
 //! the C++ tree built with OpenUSD.
 #![allow(unsafe_code)]
 
-use crate::{PosePacket, Scene};
+use crate::recall::{asked, Answer, Memo};
+use crate::{PictureJob, PosePacket, Scene, Sculpt, ShapesCopy, TakenBack, Trial};
 use ovrig_core::{Command, Transaction};
 use ovrig_sys as sys;
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
-    AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
-    ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource, Deformer, Error,
-    ExecKind, ExecOp, Extrapolation, FileLayer, FrameState, GuideLine, Interp, Key, KeySide,
-    LayerInfo, LayerText, Limb, MeshHit, MeshTopology, MoverInfo, OperatorCaps, OperatorType,
-    Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind, PickerPanel, Pose,
-    PoseInterpolator, PoseReader, PoseType, PrimInfo, Primvar, ProfileOp, ProfileReport,
-    ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout, SpaceSwitch,
-    StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent,
-    TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueSource,
-    Vec2, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
+    AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, BadRig, Brush, BrushDistance,
+    BrushSample, Change, ChangeKind, Channel, ChannelKind, ChannelType, CompositionArc,
+    ControlFrame, CurveEdit, CurveInfo, CurveSource, Deformer, Error, ExecKind, ExecOp,
+    Extrapolation, EyeShape, FileLayer, FiringShape, FrameState, GuideLine, Interp, Key, KeySide,
+    LayerInfo, LayerText, Limb, MapSource, Material, Matrix4, MeshHit, MeshMaterials, MeshTopology,
+    MoverInfo, OperatorCaps, OperatorType, Opinion, OpinionKind, PathId, Picker, PickerButton,
+    PickerButtonKind, PickerPanel, Picture, PictureFile, Pose, PoseGoal, PoseInterpolator,
+    PoseReader, PoseType, PrimInfo, Primvar, ProfileOp, ProfileReport, ProfileScope, PropertyInfo,
+    Result, Rgba, RigFault, RigRole, RootAssets, SculptChange, SculptHit, SculptInfo, SculptMirror,
+    SculptNews, SculptPose, SculptResult, SculptStroke, SculptTarget, Shape, ShapeDeltas,
+    ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinClip, SkinEdit, SkinItem, SkinLayout,
+    SkinResult, SkinRows, SkinShare, SpaceSwitch, StackArc, StackOpinion, Status, StrokeRows,
+    Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent, TextError, TextLayer, TimeRange,
+    TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, Vec2, WeightEdit,
+    WeightKind, WeightNode, Wrap, ABI_VERSION,
 };
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 
 fn last_error(context: &str) -> String {
     // SAFETY: the library returns a view of a thread-local string that stays
     // valid until the next call on this thread; it is copied at once.
     let message = unsafe { sys::ovrig_scene_last_error().to_string_lossy() };
     format!("{context}: {message}")
+}
+
+/// `ovrig_scene_end_process`.
+pub fn end_process(code: u8) {
+    // SAFETY: takes a number, and does not return to anything that is gone.
+    unsafe { sys::ovrig_scene_end_process(code.into()) }
 }
 
 fn check(raw: i32, context: &str) -> Result<()> {
@@ -78,6 +92,57 @@ fn filled<T: Clone>(
         }
         buffer.resize(total as usize, empty.clone());
     }
+}
+
+/// A material's picture as the scene lists it.
+fn map_source(raw: &sys::ovrig_map_t) -> Option<MapSource> {
+    // SAFETY: the scene's texts, which stay until it lists materials again.
+    let (file, st) = unsafe { (raw.file.to_string_lossy(), raw.st.to_string_lossy()) };
+    let wrap = |of: u32| match of {
+        1 => Wrap::Edge,
+        2 => Wrap::Again,
+        3 => Wrap::Mirrored,
+        _ => Wrap::Nothing,
+    };
+    (!file.is_empty()).then(|| MapSource {
+        picture: PictureFile {
+            file,
+            space: raw.space,
+        },
+        st,
+        channel: u8::try_from(raw.channel)
+            .ok()
+            .filter(|channel| *channel < 4),
+        wrap: raw.wrap.map(wrap),
+        scale: raw.scale,
+        bias: raw.bias,
+        place: raw.place,
+    })
+}
+
+/// Reads a picture, on any thread.
+fn read_picture(file: &PictureFile, most: usize) -> Option<Picture> {
+    let mut raw = std::ptr::null_mut();
+    let name = sys::ovrig_str_t::borrowed(&file.file);
+    let largest = u32::try_from(most).unwrap_or(u32::MAX);
+    // SAFETY: name and raw outlive the call.
+    let status = unsafe { sys::ovrig_picture_read(name, file.space, largest, &mut raw) };
+    if status != 0 || raw.is_null() {
+        return None;
+    }
+    let (mut texels, mut width, mut height, mut srgb) = (std::ptr::null(), 0, 0, false);
+    // SAFETY: a picture just read; what is written outlives the call.
+    let status =
+        unsafe { sys::ovrig_picture_texels(raw, &mut texels, &mut width, &mut height, &mut srgb) };
+    let (width, height) = (width as usize, height as usize);
+    let copied = (status == 0 && !texels.is_null()).then(|| {
+        // SAFETY: four bytes a texel until the picture is freed below.
+        let bytes = unsafe { std::slice::from_raw_parts(texels, width * height * 4) };
+        bytes.as_chunks::<4>().0.to_vec()
+    });
+    // SAFETY: read above, and nothing of it is used after.
+    unsafe { sys::ovrig_picture_free(raw) };
+    Picture::new(width, height, copied?, srgb, most)
 }
 
 /// Copies a borrowed packet out.
@@ -712,9 +777,368 @@ pub struct NativeScene {
     live: bool,
     /// Whether that session's client sends animation curves.
     live_curves: bool,
+    /// Answers that take long, read where a commit landed for the frames
+    /// after it.
+    foreseen: Memo,
+    /// [`NativeScene::layout`] as of when they were read. No other edit
+    /// changes them.
+    foreseen_at: u64,
+    /// The control wires, and their stamp (`ovrig_scene_wires_stamp`): most
+    /// edits that change the others leave them, and so do most times.
+    wires: Option<(u64, Vec<GuideLine>)>,
+    /// The questions worth it: those asked so far that take long.
+    long: BTreeSet<&'static str>,
+    /// Changes read while settling, for the next poll.
+    polled: Vec<Change>,
+    /// The most faces a mesh with materials has had: a keyed material is read
+    /// in every frame of play, and no mesh twice over for want of room.
+    face_room: usize,
+    /// The time last asked for.
+    time: f64,
+    /// The mover whose shapes were listed last.
+    listed: Option<PathId>,
+    /// The movers of each rig, and the layout they were read of.
+    movers: RefCell<HashMap<PathId, (u64, Vec<MoverInfo>)>>,
+    /// Whether what a workspace asks first is still to be read ahead.
+    unread: bool,
 }
 
 impl NativeScene {
+    fn compile_state(&self) -> sys::ovrig_compile_state_t {
+        let mut state = sys::OVRIG_COMPILE_NONE;
+        // SAFETY: a live scene; state outlives the call.
+        unsafe { sys::ovrig_scene_compile_state(self.raw, &mut state) };
+        state
+    }
+
+    /// Counts a write to the stage.
+    fn wrote(&mut self) {
+        self.authored += 1;
+    }
+
+    /// Another number after each edit of more than a mesh's numbers
+    /// (`ovrig_scene_layout_stamp`).
+    fn layout(&self) -> u64 {
+        let mut stamp = 0;
+        // SAFETY: a live scene; stamp outlives the call.
+        unsafe { sys::ovrig_scene_layout_stamp(self.raw, &mut stamp) };
+        stamp
+    }
+
+    /// The answers that still hold.
+    fn foreseen(&mut self) -> &mut Memo {
+        let now = self.layout();
+        if self.foreseen_at != now {
+            self.foreseen_at = now;
+            self.foreseen = Memo::default();
+        }
+        &mut self.foreseen
+    }
+
+    /// Reads the answer to a question unless the one there is holds.
+    fn ahead<T: Answer>(
+        &mut self,
+        name: &'static str,
+        asked: u64,
+        read: impl FnOnce(&mut NativeScene) -> T,
+    ) -> T {
+        if let Some(said) = self.foreseen().recall(name, asked) {
+            return said;
+        }
+        let said = read(self);
+        self.foreseen().keep(name, asked, &said);
+        said
+    }
+
+    /// Answers a question that takes long: from what was read ahead, or by
+    /// `read`.
+    fn long<T: Answer>(
+        &mut self,
+        name: &'static str,
+        asked: u64,
+        read: impl FnOnce(&mut NativeScene) -> T,
+    ) -> T {
+        self.long.insert(name);
+        self.ahead(name, asked, read)
+    }
+
+    fn read_movers(&self, rig: PathId) -> Vec<MoverInfo> {
+        let mut n = 0;
+        // SAFETY: n outlives the call.
+        if unsafe { sys::ovrig_scene_mover_count(self.raw, rig.0, &mut n) } != 0 {
+            return Vec::new();
+        }
+        (0..n)
+            .filter_map(|i| {
+                let mut info = sys::ovrig_mover_info_t::default();
+                // SAFETY: info outlives the call.
+                let status = unsafe { sys::ovrig_scene_mover_info(self.raw, rig.0, i, &mut info) };
+                (status == 0).then(|| MoverInfo {
+                    prim: PathId(info.prim),
+                    rig_root: PathId(info.rig_root),
+                    role: RigRole::from_raw(info.role),
+                    space: PathId(info.space),
+                    order: info.order,
+                })
+            })
+            .collect()
+    }
+
+    fn wires(&mut self) -> &[GuideLine] {
+        let stamp = |scene: &NativeScene| {
+            let mut stamp = 0;
+            // SAFETY: a live scene; stamp outlives the call.
+            unsafe { sys::ovrig_scene_wires_stamp(scene.raw, &mut stamp) };
+            stamp
+        };
+        if !matches!(&self.wires, Some((s, _)) if *s == stamp(self)) {
+            let lines = self.read_guide_lines();
+            // Asked again: only now is it known whether they vary over time.
+            self.wires = Some((stamp(self), lines));
+        }
+        self.wires.as_ref().map_or(&[], |(_, lines)| lines)
+    }
+
+    fn read_guide_lines(&mut self) -> Vec<GuideLine> {
+        let lines = filled(
+            sys::ovrig_guide_line_t::default(),
+            |out, capacity, total| {
+                // SAFETY: out holds capacity lines; total outlives the call.
+                unsafe { sys::ovrig_scene_guide_lines(self.raw, out, capacity, total) }
+            },
+        )
+        .unwrap_or_default();
+        if lines.is_empty() {
+            return Vec::new();
+        }
+        let xyz = filled(0.0_f32, |out, capacity, total| {
+            // SAFETY: out holds capacity floats, which is capacity / 3
+            // points; total outlives the call.
+            let status =
+                unsafe { sys::ovrig_scene_guide_points(self.raw, out, capacity / 3, total) };
+            // SAFETY: total is a valid pointer the call just wrote.
+            unsafe { *total *= 3 };
+            status
+        })
+        .unwrap_or_default();
+        lines
+            .iter()
+            .filter_map(|raw| {
+                let (first, count) = (raw.first as usize, raw.count as usize);
+                let floats = xyz.get(3 * first..3 * (first + count))?;
+                Some(GuideLine {
+                    control: PathId(raw.control),
+                    colour: Rgba::new(raw.rgba[0], raw.rgba[1], raw.rgba[2], raw.rgba[3]),
+                    points: floats
+                        .chunks(3)
+                        .map(|p| [p[0] as f64, p[1] as f64, p[2] as f64])
+                        .collect(),
+                })
+            })
+            .collect()
+    }
+
+    fn read_exec_stack(&mut self, rig: PathId) -> Vec<ExecOp> {
+        let raws = filled(sys::ovrig_exec_op_t::default(), |out, capacity, total| {
+            // SAFETY: out holds capacity entries; total outlives the call.
+            unsafe { sys::ovrig_scene_exec_stack(self.raw, rig.0, out, capacity, total) }
+        })
+        .unwrap_or_default();
+        // Copy the views before the next call into the scene.
+        let mut ops: Vec<ExecOp> = raws
+            .iter()
+            .map(|raw| ExecOp {
+                prim: PathId(raw.prim),
+                // SAFETY: the views are valid until the next call into the
+                // scene, and are copied here.
+                type_name: unsafe { raw.type_.to_string_lossy() },
+                // SAFETY: as above.
+                reason: unsafe { raw.reason.to_string_lossy() },
+                kind: match raw.kind {
+                    sys::OVRIG_EXEC_CONSTRAINT => ExecKind::Constraint,
+                    sys::OVRIG_EXEC_SOLVER => ExecKind::Solver,
+                    sys::OVRIG_EXEC_SKIPPED => ExecKind::Skipped,
+                    _ => ExecKind::Mover,
+                },
+                ordinal: u32::try_from(raw.ordinal).ok(),
+                targets: Vec::new(),
+                enabled: raw.flags & sys::OVRIG_EXEC_ENABLED != 0,
+            })
+            .collect();
+        for (index, op) in ops.iter_mut().enumerate() {
+            let Ok(index) = u32::try_from(index) else {
+                break;
+            };
+            op.targets = filled(0, |out, capacity, total| {
+                // SAFETY: out holds capacity ids; total outlives the call.
+                unsafe {
+                    sys::ovrig_scene_exec_targets(self.raw, rig.0, index, out, capacity, total)
+                }
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .map(PathId)
+            .collect();
+        }
+        ops
+    }
+
+    fn read_pose_interpolators(&mut self) -> Vec<PoseInterpolator> {
+        let raws = filled(
+            sys::ovrig_pose_interpolator_t::default(),
+            |out, capacity, total| {
+                // SAFETY: out holds capacity interpolators; total outlives
+                // the call.
+                unsafe { sys::ovrig_scene_pose_interpolators(self.raw, out, capacity, total) }
+            },
+        )
+        .unwrap_or_default();
+        raws.iter()
+            .map(|raw| PoseInterpolator {
+                interpolator: PathId(raw.interpolator),
+                rig: PathId(raw.rig),
+                driver: PathId(raw.driver),
+                poses: raw.poses,
+                enabled: raw.flags & sys::OVRIG_POSE_ENABLED != 0,
+            })
+            .collect()
+    }
+
+    fn read_interpolator_poses(&mut self, interpolator: PathId) -> Vec<Pose> {
+        let raws = filled(sys::ovrig_pose_t::default(), |out, capacity, total| {
+            // SAFETY: out holds capacity poses; total outlives the call.
+            unsafe {
+                sys::ovrig_scene_interpolator_poses(self.raw, interpolator.0, out, capacity, total)
+            }
+        })
+        .unwrap_or_default();
+        raws.iter()
+            .map(|raw| Pose {
+                pose: PathId(raw.pose),
+                weight: PathId(raw.weight),
+                target: PathId(raw.target),
+                pose_type: match raw.pose_type {
+                    sys::OVRIG_POSE_WHOLE => PoseType::Whole,
+                    sys::OVRIG_POSE_TWIST => PoseType::Twist,
+                    _ => PoseType::Swing,
+                },
+                enabled: raw.flags & sys::OVRIG_POSE_ENABLED != 0,
+                neutral: raw.flags & sys::OVRIG_POSE_NEUTRAL != 0,
+            })
+            .collect()
+    }
+
+    fn read_pose_readers(&mut self, interpolator: PathId) -> Vec<PoseReader> {
+        let raws = filled(
+            sys::ovrig_pose_reader_t::default(),
+            |out, capacity, total| {
+                // SAFETY: out holds capacity readers; total outlives the call.
+                unsafe {
+                    sys::ovrig_scene_pose_readers(self.raw, interpolator.0, out, capacity, total)
+                }
+            },
+        )
+        .unwrap_or_default();
+        let vector = |v: [f32; 3]| [f64::from(v[0]), f64::from(v[1]), f64::from(v[2])];
+        raws.iter()
+            .map(|raw| PoseReader {
+                pose: PathId(raw.pose),
+                frame: PathId(raw.frame),
+                axis: vector(raw.axis),
+                side: vector(raw.side),
+                local_axis: vector(raw.local_axis),
+                radius: f64::from(raw.radius),
+                falloff: f64::from(raw.falloff),
+                pose_type: match raw.pose_type {
+                    sys::OVRIG_POSE_WHOLE => PoseType::Whole,
+                    sys::OVRIG_POSE_TWIST => PoseType::Twist,
+                    _ => PoseType::Swing,
+                },
+                enabled: raw.flags & sys::OVRIG_POSE_ENABLED != 0,
+                neutral: raw.flags & sys::OVRIG_POSE_NEUTRAL != 0,
+            })
+            .collect()
+    }
+
+    fn changes(&mut self) -> Vec<Change> {
+        const BATCH: usize = 64;
+        let mut out = Vec::new();
+        let mut buffer = [sys::ovrig_change_t::default(); BATCH];
+        loop {
+            let mut n = 0;
+            // SAFETY: buffer holds BATCH changes; n outlives the call.
+            let status = unsafe {
+                sys::ovrig_scene_poll_changes(self.raw, buffer.as_mut_ptr(), BATCH as u32, &mut n)
+            };
+            if status != 0 {
+                break;
+            }
+            let n = (n as usize).min(BATCH);
+            out.extend(buffer[..n].iter().map(|c| Change {
+                kind: ChangeKind::from_raw(c.kind),
+                prim: PathId(c.path),
+            }));
+            if n < BATCH {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Reads ahead what the tools that are open ask again after an edit.
+    fn foresee(&mut self, stop: &dyn Fn() -> bool) {
+        // The changes so far are the ones being read up on.
+        let changes = self.changes();
+        self.polled.extend(changes);
+        if self.long.contains("guide_lines") && !stop() {
+            self.wires();
+        }
+        // On a stage just opened, what a workspace not yet come to will ask.
+        // None of it is there before the rigs are compiled.
+        let first = self.unread && !self.compiling();
+        if first || self.long.contains("exec_stack") {
+            for rig in self.rigs() {
+                if stop() {
+                    return;
+                }
+                self.ahead("exec_stack", asked(&[&rig]), |s| s.read_exec_stack(rig));
+            }
+        }
+        if (first || self.long.contains("pose_interpolators")) && !stop() {
+            let said = self.ahead("pose_interpolators", asked(&[]), |s| {
+                s.read_pose_interpolators()
+            });
+            for of in said.iter().map(|i| i.interpolator) {
+                if stop() {
+                    return;
+                }
+                self.ahead("interpolator_poses", asked(&[&of]), |s| {
+                    s.read_interpolator_poses(of)
+                });
+                self.ahead("pose_readers", asked(&[&of]), |s| s.read_pose_readers(of));
+            }
+        }
+        if first {
+            // And what the menu over a mesh says of it: a press waits for it.
+            let meshes: BTreeSet<PathId> = self.deformers().iter().map(|d| d.mesh).collect();
+            for mesh in meshes {
+                if stop() {
+                    return;
+                }
+                if !self.shape_movers(mesh).is_empty() {
+                    self.firing(mesh, &[]);
+                }
+                self.subsets(mesh);
+            }
+            if !stop() && !self.rigs().is_empty() {
+                // SAFETY: plain call on a live scene. Refused, the first edit
+                // does without.
+                unsafe { sys::ovrig_scene_ready_edits(self.raw) };
+            }
+        }
+        self.unread &= !first;
+    }
+
     /// Opens a root layer.
     pub fn open(root_layer: &str) -> Result<NativeScene> {
         let desc = sys::ovrig_scene_desc_t {
@@ -736,6 +1160,16 @@ impl NativeScene {
             previewing: false,
             live: false,
             live_curves: false,
+            foreseen: Memo::default(),
+            wires: None,
+            foreseen_at: 0,
+            long: BTreeSet::new(),
+            polled: Vec::new(),
+            face_room: 0,
+            time: f64::NAN,
+            listed: None,
+            movers: Default::default(),
+            unread: true,
         };
         scene.range = scene.read_range()?;
         Ok(scene)
@@ -772,6 +1206,41 @@ impl NativeScene {
                 // SAFETY: edit is live until commit or cancel; values is
                 // borrowed for the call and copied.
                 unsafe { sys::ovrig_edit_set_doubles(edit, attribute.0, *time, values.as_ptr(), n) }
+            }
+            Command::SetElements {
+                attribute,
+                time,
+                elements,
+                values,
+            } => {
+                let n = count(elements.len(), "set_elements")?;
+                let numbers = count(values.len(), "set_elements")?;
+                // SAFETY: as above, for both arrays.
+                unsafe {
+                    sys::ovrig_edit_set_elements(
+                        edit,
+                        attribute.0,
+                        *time,
+                        elements.as_ptr(),
+                        n,
+                        values.as_ptr(),
+                        numbers,
+                    )
+                }
+            }
+            Command::SetTexts {
+                attribute,
+                time,
+                texts,
+            } => {
+                let views: Vec<sys::ovrig_str_t> = texts
+                    .iter()
+                    .map(|t| sys::ovrig_str_t::borrowed(t))
+                    .collect();
+                let n = count(views.len(), "set_texts")?;
+                // SAFETY: the views and the text they borrow outlive the
+                // call, which copies them.
+                unsafe { sys::ovrig_edit_set_texts(edit, attribute.0, *time, views.as_ptr(), n) }
             }
             Command::SetTargets {
                 relationship,
@@ -879,6 +1348,7 @@ impl NativeScene {
                         values.push(f64::from(*rest));
                         (sys::OVRIG_WEIGHT_SET_SPARSE, "")
                     }
+                    WeightEdit::Bind => (sys::OVRIG_WEIGHT_BIND, ""),
                 };
                 let count = u32::try_from(values.len()).unwrap_or(u32::MAX);
                 // SAFETY: as above; the text and the values are borrowed
@@ -916,6 +1386,230 @@ impl NativeScene {
                         *normalise,
                     )
                 }
+            }
+            Command::Sculpt(stroke) => {
+                let none = StrokeRows::default();
+                let own = (stroke.own.iter())
+                    .map(shape_deltas)
+                    .collect::<Result<Vec<_>>>()?;
+                let raw = stroke_desc(stroke, &none, &own)?;
+                // SAFETY: as above; the arrays hold count entries of the
+                // target's numbers and are borrowed for the call, which
+                // copies them.
+                unsafe { sys::ovrig_edit_sculpt(edit, &raw) }
+            }
+            Command::Skin {
+                mover,
+                influences,
+                locked,
+                edit: what,
+            } => {
+                let mut raw = sys::ovrig_skin_edit_t {
+                    op: sys::OVRIG_SKIN_REMOVE,
+                    amount: 0.0,
+                    mover: mover.0,
+                    influences: influences.as_ptr(),
+                    locked: locked.as_ptr(),
+                    influence_count: count(influences.len(), "influences")?,
+                    locked_count: count(locked.len(), "locks")?,
+                    iterations: 1,
+                    axis: 0,
+                    from_positive: false,
+                    clip: std::ptr::null(),
+                };
+                let given;
+                match what {
+                    SkinEdit::Remove => {}
+                    SkinEdit::Prune { tolerance } => {
+                        raw.op = sys::OVRIG_SKIN_PRUNE;
+                        raw.amount = *tolerance;
+                    }
+                    SkinEdit::Smooth {
+                        strength,
+                        iterations,
+                    } => {
+                        raw.op = sys::OVRIG_SKIN_SMOOTH;
+                        raw.amount = *strength;
+                        raw.iterations = *iterations;
+                    }
+                    SkinEdit::Mirror {
+                        axis,
+                        from_positive,
+                    } => {
+                        raw.op = sys::OVRIG_SKIN_MIRROR;
+                        raw.axis = *axis;
+                        raw.from_positive = *from_positive;
+                    }
+                    SkinEdit::Paste { clip } => {
+                        if clip.weights.len() != clip.points.len() * clip.influences.len() {
+                            return Err(Error::new(
+                                Status::InvalidArgument,
+                                "a weight for each influence is needed at each point",
+                            ));
+                        }
+                        given = sys::ovrig_skin_clip_t {
+                            influences: clip.influences.as_ptr(),
+                            influence_count: count(clip.influences.len(), "influences")?,
+                            mesh_points: clip.point_count,
+                            points: clip.points.as_ptr(),
+                            weights: clip.weights.as_ptr(),
+                            point_count: count(clip.points.len(), "points")?,
+                        };
+                        raw.op = sys::OVRIG_SKIN_PASTE;
+                        raw.clip = &given;
+                    }
+                }
+                // SAFETY: as above; the lists and the clip are borrowed for
+                // the call, which copies them.
+                unsafe { sys::ovrig_edit_skin(edit, &raw) }
+            }
+            Command::Shape(shape) => {
+                let mut raw = sys::ovrig_shape_edit_t {
+                    op: sys::OVRIG_SHAPE_CREATE,
+                    prim: 0,
+                    other: 0,
+                    name: empty_str(),
+                    shapes: std::ptr::null(),
+                    shape_count: 0,
+                    axis: 0,
+                    amount: 0.0,
+                    flag: false,
+                    from_positive: false,
+                    to: std::ptr::null(),
+                    names: std::ptr::null(),
+                    deltas: std::ptr::null(),
+                    points: std::ptr::null(),
+                    point_count: 0,
+                };
+                let name = |name: &str| sys::ovrig_str_t {
+                    data: name.as_ptr().cast(),
+                    size: name.len(),
+                };
+                // What stands beside each of the shapes.
+                let (mut of, mut to, mut names, mut deltas) = (vec![], vec![], vec![], vec![]);
+                let mut shapes_of = |shapes: &[PathId]| {
+                    raw.shapes = shapes.as_ptr().cast();
+                    count(shapes.len(), "shapes").map(|n| raw.shape_count = n)
+                };
+                // Those it is of, of the points of the shapes.
+                let of_points = match shape {
+                    ShapeEdit::Clear { points, .. }
+                    | ShapeEdit::Scale { points, .. }
+                    | ShapeEdit::Paste { points, .. } => &**points,
+                    _ => &[],
+                };
+                raw.points = of_points.as_ptr();
+                raw.point_count = count(of_points.len(), "points")?;
+                (raw.op, raw.prim) = match shape {
+                    ShapeEdit::Create {
+                        mesh,
+                        name: called,
+                        shapes,
+                        minimum,
+                    } => {
+                        shapes_of(shapes)?;
+                        raw.name = name(called);
+                        raw.flag = *minimum;
+                        (sys::OVRIG_SHAPE_CREATE, mesh.0)
+                    }
+                    ShapeEdit::CreateAtPose {
+                        mesh,
+                        driver,
+                        name: called,
+                    } => {
+                        raw.name = name(called);
+                        raw.other = driver.map_or(0, |driver| driver.0);
+                        (sys::OVRIG_SHAPE_CREATE_AT_POSE, mesh.0)
+                    }
+                    ShapeEdit::InBetween { shape, activation } => {
+                        raw.amount = *activation;
+                        (sys::OVRIG_SHAPE_IN_BETWEEN, shape.0)
+                    }
+                    ShapeEdit::Rename {
+                        shape,
+                        name: called,
+                    } => {
+                        raw.name = name(called);
+                        (sys::OVRIG_SHAPE_RENAME, shape.0)
+                    }
+                    ShapeEdit::Duplicate { shapes } => {
+                        for (shape, called) in shapes {
+                            of.push(*shape);
+                            names.push(name(called));
+                        }
+                        shapes_of(&of)?;
+                        raw.names = names.as_ptr();
+                        (sys::OVRIG_SHAPE_DUPLICATE, 0)
+                    }
+                    ShapeEdit::Remove { prims } => {
+                        shapes_of(prims)?;
+                        (sys::OVRIG_SHAPE_REMOVE, 0)
+                    }
+                    ShapeEdit::Turn { shapes, on } => {
+                        shapes_of(shapes)?;
+                        raw.flag = *on;
+                        (sys::OVRIG_SHAPE_TURN, 0)
+                    }
+                    ShapeEdit::Clear { samples, .. } => {
+                        shapes_of(samples)?;
+                        (sys::OVRIG_SHAPE_SCALE, 0)
+                    }
+                    ShapeEdit::Scale {
+                        samples, factor, ..
+                    } => {
+                        shapes_of(samples)?;
+                        raw.amount = *factor;
+                        (sys::OVRIG_SHAPE_SCALE, 0)
+                    }
+                    ShapeEdit::Combine {
+                        shape,
+                        shapes,
+                        minimum,
+                    } => {
+                        shapes_of(shapes)?;
+                        raw.flag = *minimum;
+                        (sys::OVRIG_SHAPE_COMBINE, shape.0)
+                    }
+                    ShapeEdit::Mirror {
+                        samples,
+                        axis,
+                        flip,
+                        from_positive,
+                    } => {
+                        for (sample, other) in samples {
+                            of.push(*sample);
+                            to.push(other.map_or(0, |other| other.0));
+                        }
+                        shapes_of(&of)?;
+                        raw.to = to.as_ptr();
+                        raw.axis = *axis;
+                        raw.flag = *flip;
+                        raw.from_positive = *from_positive;
+                        (sys::OVRIG_SHAPE_MIRROR, 0)
+                    }
+                    ShapeEdit::Paste { samples, add, .. } => {
+                        for (sample, offsets) in samples {
+                            of.push(*sample);
+                            deltas.push(shape_deltas(offsets)?);
+                        }
+                        shapes_of(&of)?;
+                        raw.deltas = deltas.as_ptr();
+                        raw.flag = *add;
+                        (sys::OVRIG_SHAPE_PASTE, 0)
+                    }
+                    ShapeEdit::Prune { samples, tolerance } => {
+                        shapes_of(samples)?;
+                        raw.amount = *tolerance;
+                        (sys::OVRIG_SHAPE_PRUNE, 0)
+                    }
+                    ShapeEdit::GoToPose { pose, amount } => {
+                        raw.amount = *amount as f32;
+                        (sys::OVRIG_SHAPE_GO_TO_POSE, pose.0)
+                    }
+                };
+                // SAFETY: as above; the names, the shapes and what is beside
+                // them are borrowed for the call, which copies them.
+                unsafe { sys::ovrig_edit_shape(edit, &raw) }
             }
             Command::Subset {
                 mesh,
@@ -1091,6 +1785,736 @@ impl Drop for NativeScene {
     }
 }
 
+/// A stroke for the library to read, which borrows all of these: `none` is
+/// for one without rows, and `own` what it did to the offsets of several.
+fn stroke_desc(
+    stroke: &SculptStroke,
+    none: &StrokeRows,
+    own: &[sys::ovrig_shape_deltas_t],
+) -> Result<sys::ovrig_stroke_t> {
+    let rows = stroke.rows.as_ref().unwrap_or(none);
+    let parts = match stroke.target {
+        SculptTarget::Points { .. } | SculptTarget::Shape { .. } => 3,
+        _ => 1,
+    };
+    let numbers = stroke.points.len() * parts;
+    if stroke.before.len() != numbers || stroke.after.len() != numbers {
+        return Err(Error::new(
+            Status::InvalidArgument,
+            "a stroke needs a value before and after for each point",
+        ));
+    }
+    let cells = stroke.points.len() * rows.slots as usize;
+    let whole = |(i, w): &(Vec<i32>, Vec<f32>)| i.len() == cells && w.len() == cells;
+    if !whole(&rows.before) || !whole(&rows.after) {
+        return Err(Error::new(
+            Status::InvalidArgument,
+            "a stroke needs a whole row before and after for each point",
+        ));
+    }
+    Ok(sys::ovrig_stroke_t {
+        target: sculpt_desc(&stroke.target)?,
+        point_count: stroke.point_count,
+        indices: stroke.points.as_ptr(),
+        before: stroke.before.as_ptr(),
+        after: stroke.after.as_ptr(),
+        count: count(stroke.points.len(), "stroke")?,
+        normalise: stroke.normalise,
+        dabs: stroke.dabs,
+        reached: 0,
+        masked: 0,
+        locked: 0,
+        unnormalized: 0,
+        seconds: stroke.seconds,
+        slots: rows.slots,
+        row_influences_before: rows.before.0.as_ptr(),
+        row_weights_before: rows.before.1.as_ptr(),
+        row_influences_after: rows.after.0.as_ptr(),
+        row_weights_after: rows.after.1.as_ptr(),
+        locks: rows.locked.as_ptr(),
+        lock_count: count(rows.locked.len(), "locks")?,
+        pose: stroke.pose,
+        own: own.as_ptr(),
+        own_count: count(own.len(), "samples")?,
+    })
+}
+
+/// A target as the call it is for borrows it.
+fn sculpt_desc(target: &SculptTarget) -> Result<sys::ovrig_sculpt_desc_t> {
+    let mut desc = sys::ovrig_sculpt_desc_t {
+        abi_version: ABI_VERSION,
+        target: sys::OVRIG_SCULPT_POINTS,
+        prim: 0,
+        node: 0,
+        samples: std::ptr::null(),
+        influences: std::ptr::null(),
+        count: 0,
+        time: f64::NAN,
+    };
+    match target {
+        SculptTarget::Points { mesh, time } => {
+            desc.prim = mesh.0;
+            desc.time = *time;
+        }
+        SculptTarget::Weights { mover, node } => {
+            desc.target = sys::OVRIG_SCULPT_WEIGHTS;
+            desc.prim = mover.0;
+            desc.node = node.0;
+        }
+        SculptTarget::Influence { mover, influences } => {
+            desc.target = sys::OVRIG_SCULPT_INFLUENCE;
+            desc.prim = mover.0;
+            desc.influences = influences.as_ptr();
+            desc.count = count(influences.len(), "influences")?;
+        }
+        SculptTarget::Shape { mesh, samples } => {
+            desc.target = sys::OVRIG_SCULPT_SHAPE;
+            desc.prim = mesh.0;
+            desc.samples = samples.as_ptr().cast();
+            desc.count = count(samples.len(), "samples")?;
+        }
+    }
+    Ok(desc)
+}
+
+/// Offsets as the call they are for borrows them.
+fn shape_deltas(deltas: &ShapeDeltas) -> Result<sys::ovrig_shape_deltas_t> {
+    if deltas.points.len() != deltas.offsets.len() {
+        return Err(Error::new(
+            Status::InvalidArgument,
+            "an offset a point is needed",
+        ));
+    }
+    Ok(sys::ovrig_shape_deltas_t {
+        points: deltas.points.as_ptr(),
+        offsets: deltas.offsets.as_ptr().cast(),
+        count: count(deltas.points.len(), "offsets")?,
+    })
+}
+
+/// Offsets a call lent.
+///
+/// # Safety
+/// What `raw` points to is live.
+unsafe fn lent_deltas(raw: &sys::ovrig_shape_deltas_t) -> ShapeDeltas {
+    // SAFETY: the caller's word.
+    unsafe {
+        ShapeDeltas {
+            points: lent(raw.points, raw.count as usize).to_vec(),
+            offsets: lent(raw.offsets.cast::<[f32; 3]>(), raw.count as usize).to_vec(),
+        }
+    }
+}
+
+const NO_CLIP: sys::ovrig_skin_clip_t = sys::ovrig_skin_clip_t {
+    influences: std::ptr::null(),
+    influence_count: 0,
+    mesh_points: 0,
+    points: std::ptr::null(),
+    weights: std::ptr::null(),
+    point_count: 0,
+};
+
+/// `count` items a call lent, or none for none.
+///
+/// # Safety
+/// `from` is null or has `count` items that live as long as `'a`.
+unsafe fn lent<'a, T>(from: *const T, count: usize) -> &'a [T] {
+    if from.is_null() || count == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller's word.
+        unsafe { std::slice::from_raw_parts(from, count) }
+    }
+}
+
+/// `ovrig_sculpt_t`.
+#[derive(Debug)]
+struct NativeSculpt {
+    raw: *mut sys::ovrig_sculpt_t,
+    target: SculptTarget,
+    unposed: std::sync::OnceLock<String>,
+}
+
+// SAFETY: a mesh in hand is used by one thread at a time and can change
+// hands between uses. The arrays it shares with a stage are USD's, whose
+// counts are atomic and whose writers copy first. A shape's holds the stage
+// and a private one over the same layers too: neither is touched but under the
+// library's lock on layers, by whichever thread finds how the shape stands or
+// lands its stroke, and the private one is let go of under that lock as well,
+// not by the thread that drops this.
+unsafe impl Send for NativeSculpt {}
+
+impl Drop for NativeSculpt {
+    fn drop(&mut self) {
+        // SAFETY: raw came from ovrig_scene_sculpt_open and is closed once.
+        unsafe { sys::ovrig_sculpt_close(self.raw) };
+    }
+}
+
+/// What a shape's standing is found through, its rig is made ready, or a mesh
+/// is before it is opened.
+struct NativeStanding(*mut sys::ovrig_standing_t);
+
+// SAFETY: it may be found on any thread, and shares with the mesh only what
+// its state says is written.
+unsafe impl Send for NativeStanding {}
+
+impl NativeStanding {
+    fn find(&self) {
+        // SAFETY: the pointer is live until it is dropped. What comes of it
+        // the mesh says.
+        unsafe { sys::ovrig_standing_find(self.0) };
+    }
+
+    /// For a thread of its own to do.
+    fn finds(self) -> Box<dyn FnOnce() + Send> {
+        Box::new(move || self.find())
+    }
+}
+
+impl Drop for NativeStanding {
+    fn drop(&mut self) {
+        // SAFETY: it came from ovrig_sculpt_standing and is closed once.
+        unsafe { sys::ovrig_standing_close(self.0) };
+    }
+}
+
+/// A stroke the stage is asked about.
+struct NativeTrial(*mut sys::ovrig_trial_t);
+
+// SAFETY: it has all it needs, and what of the mesh it shares it locks.
+unsafe impl Send for NativeTrial {}
+
+impl NativeTrial {
+    fn find(&self) -> Result<()> {
+        // SAFETY: the pointer is live until it is dropped.
+        match unsafe { sys::ovrig_trial_find(self.0) } {
+            0 => Ok(()),
+            raw => {
+                // SAFETY: as in `last_error`.
+                let why = unsafe { sys::ovrig_scene_last_error().to_string_lossy() };
+                Err(Error::new(Status::from_raw(raw), why))
+            }
+        }
+    }
+}
+
+impl Drop for NativeTrial {
+    fn drop(&mut self) {
+        // SAFETY: it came from ovrig_sculpt_trial and is closed once.
+        unsafe { sys::ovrig_trial_close(self.0) };
+    }
+}
+
+const NO_POSE: sys::ovrig_sculpt_pose_t = sys::ovrig_sculpt_pose_t {
+    effect: 0.0,
+    singular_count: 0,
+    singular: std::ptr::null(),
+    limited: std::ptr::null(),
+    limited_count: 0,
+    part_count: 0,
+    parts: std::ptr::null(),
+    refused: std::ptr::null(),
+    refused_count: 0,
+    seconds: 0.0,
+};
+
+const NO_CHANGE: sys::ovrig_sculpt_change_t = sys::ovrig_sculpt_change_t {
+    indices: std::ptr::null(),
+    values: std::ptr::null(),
+    count: 0,
+};
+
+impl NativeSculpt {
+    /// How many numbers a value is.
+    fn parts(&self) -> usize {
+        match self.target {
+            SculptTarget::Points { .. } | SculptTarget::Shape { .. } => 3,
+            _ => 1,
+        }
+    }
+
+    /// The influences a call says what they have of.
+    fn told(
+        &self,
+        call: impl FnOnce(*mut *const sys::ovrig_skin_share_t, *mut u32) -> i32,
+    ) -> Vec<SkinShare> {
+        let (mut shares, mut total) = (std::ptr::null(), 0);
+        if call(&mut shares, &mut total) != 0 {
+            return Vec::new();
+        }
+        // SAFETY: the call lent them until the next, and this thread, which
+        // alone has the object, copies them before it.
+        let shares = unsafe { lent(shares, total as usize) };
+        (shares.iter())
+            .map(|raw| SkinShare {
+                influence: raw.influence,
+                points: raw.points,
+                mean: raw.mean,
+                most: raw.most,
+            })
+            .collect()
+    }
+
+    /// What a call lent, for as long as the object is not called again.
+    fn change(&mut self, raw: sys::ovrig_sculpt_change_t) -> SculptChange<'_> {
+        let count = raw.count as usize;
+        // SAFETY: the call filled raw in: count points and a value each,
+        // which live until the next call, and that needs `self`.
+        unsafe {
+            SculptChange {
+                points: lent(raw.indices, count),
+                values: lent(raw.values, count * self.parts()),
+            }
+        }
+    }
+}
+
+impl Sculpt for NativeSculpt {
+    fn target(&self) -> &SculptTarget {
+        &self.target
+    }
+
+    fn prepare(&mut self) -> Result<()> {
+        // SAFETY: raw is live and this thread has it.
+        check(unsafe { sys::ovrig_sculpt_prepare(self.raw) }, "sculpt")
+    }
+
+    fn standing(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: the mesh is live; raw outlives the call.
+        let given = unsafe { sys::ovrig_sculpt_standing(self.raw, &mut raw) };
+        (given == 0).then(|| NativeStanding(raw).finds())
+    }
+
+    fn info(&self) -> SculptInfo {
+        let mut raw = sys::ovrig_sculpt_info_t::default();
+        // SAFETY: raw is live; the struct outlives the call.
+        unsafe { sys::ovrig_sculpt_info(self.raw, &mut raw) };
+        SculptInfo {
+            mesh: PathId(raw.mesh),
+            points: raw.point_count,
+            faces: raw.face_count,
+            deformed: raw.deformed,
+            bounds: [raw.bounds_min, raw.bounds_max],
+        }
+    }
+
+    fn pose(&self) -> Option<SculptPose> {
+        let mut raw = NO_POSE;
+        // SAFETY: raw is live; what the call lends is copied at once.
+        unsafe {
+            (sys::ovrig_sculpt_pose(self.raw, &mut raw) == 0).then(|| SculptPose {
+                effect: raw.effect,
+                parts: lent(raw.parts, raw.part_count as usize).to_vec(),
+                refused: lent(raw.refused, raw.refused_count as usize)
+                    .iter()
+                    .map(|one| (PathId(one.sample), one.reason.to_string_lossy()))
+                    .collect(),
+                singular: lent(raw.singular, raw.singular_count as usize).to_vec(),
+                limited: lent(raw.limited, raw.limited_count as usize).to_vec(),
+                seconds: raw.seconds,
+            })
+        }
+    }
+
+    fn unposed(&self) -> Option<&str> {
+        if self.unposed.get().is_none() {
+            let mut raw = NO_POSE;
+            // SAFETY: raw is live and outlives the call.
+            let said = unsafe { sys::ovrig_sculpt_pose(self.raw, &mut raw) };
+            if Status::from_raw(said) == Status::InvalidArgument {
+                let why = check(said, "sculpt").err().map(|e| e.message);
+                let _ = self.unposed.set(why.unwrap_or_default());
+            }
+        }
+        self.unposed.get().map(String::as_str)
+    }
+
+    fn values(&self) -> &[f32] {
+        let (mut values, mut count) = (std::ptr::null(), 0);
+        // SAFETY: both outputs outlive the call; what it lends stands until
+        // a call that changes the object, and those need `&mut self`.
+        unsafe {
+            sys::ovrig_sculpt_values(self.raw, &mut values, &mut count);
+            lent(values, count as usize)
+        }
+    }
+
+    fn skin(&self) -> Option<SkinRows<'_>> {
+        let mut raw = sys::ovrig_skin_rows_t {
+            point_count: 0,
+            slots: 0,
+            influences: std::ptr::null(),
+            weights: std::ptr::null(),
+        };
+        // SAFETY: raw outlives the call; what it lends stands until a call
+        // that changes the object, and those need `&mut self`.
+        unsafe {
+            if sys::ovrig_sculpt_skin(self.raw, &mut raw) != 0 {
+                return None;
+            }
+            let n = raw.point_count as usize * raw.slots as usize;
+            Some(SkinRows {
+                slots: raw.slots,
+                influences: lent(raw.influences, n),
+                weights: lent(raw.weights, n),
+            })
+        }
+    }
+
+    fn scaled(&mut self, factor: f32, points: &[u32]) -> Result<SculptChange<'_>> {
+        let many = count(points.len(), "points")?;
+        let mut change = NO_CHANGE;
+        // SAFETY: points holds many; the change outlives the call.
+        check(
+            unsafe {
+                sys::ovrig_sculpt_scaled(self.raw, factor, points.as_ptr(), many, &mut change)
+            },
+            "sculpt",
+        )?;
+        Ok(self.change(change))
+    }
+
+    fn scaled_ahead(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        let mut stands = true;
+        // SAFETY: the mesh is live; stands outlives the call.
+        let told = unsafe { sys::ovrig_sculpt_stands(self.raw, &mut stands) };
+        (told == 0 && !stands).then(|| self.standing()).flatten()
+    }
+
+    fn trial(&self, stroke: &SculptStroke, n: usize) -> Option<Trial> {
+        let none = StrokeRows::default();
+        let desc = stroke_desc(stroke, &none, &[]).ok()?;
+        let n = u32::try_from(n).ok()?;
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: the mesh is live, desc borrows the stroke for the call,
+        // which copies it, and raw outlives it.
+        let given = unsafe { sys::ovrig_sculpt_trial(self.raw, &desc, n, &mut raw) };
+        let trial = (given == 0).then(|| NativeTrial(raw))?;
+        Some(Box::new(move || trial.find()))
+    }
+
+    fn shares(&self, points: &[u32]) -> Vec<SkinShare> {
+        let many = points.len() as u32;
+        self.told(|out, total| {
+            // SAFETY: points holds many entries; both outputs outlive the
+            // call.
+            unsafe { sys::ovrig_sculpt_shares(self.raw, points.as_ptr(), many, out, total) }
+        })
+    }
+
+    fn neighbours(&self, influences: &[u32], least: f32) -> Vec<SkinShare> {
+        let many = influences.len() as u32;
+        self.told(|out, total| {
+            // SAFETY: as in `shares`.
+            unsafe {
+                sys::ovrig_sculpt_neighbours(self.raw, influences.as_ptr(), many, least, out, total)
+            }
+        })
+    }
+
+    fn aim(&mut self, influences: &[u32]) -> Result<()> {
+        let many = count(influences.len(), "influences")?;
+        // SAFETY: raw is live and this thread has it; influences holds many.
+        check(
+            unsafe { sys::ovrig_sculpt_aim(self.raw, influences.as_ptr(), many) },
+            "sculpt",
+        )?;
+        if let SculptTarget::Influence { influences: on, .. } = &mut self.target {
+            *on = influences.to_vec();
+        }
+        Ok(())
+    }
+
+    fn mirrored(&mut self, axis: u32) -> Result<SculptMirror> {
+        let mut raw = sys::ovrig_sculpt_mirror_t {
+            paired: 0,
+            seam: 0,
+            unmatched: 0,
+            influence_count: 0,
+            influences: std::ptr::null(),
+        };
+        // SAFETY: raw outlives the call and this thread has the object.
+        check(
+            unsafe { sys::ovrig_sculpt_mirror(self.raw, axis.saturating_add(1), &mut raw) },
+            "sculpt",
+        )?;
+        Ok(SculptMirror {
+            paired: raw.paired,
+            seam: raw.seam,
+            unmatched: raw.unmatched,
+            // SAFETY: lent until the next call; copied at once.
+            influences: unsafe { lent(raw.influences, raw.influence_count as usize) }.to_vec(),
+        })
+    }
+
+    fn cast(&self, origin: math::Vec3, direction: math::Vec3) -> Option<SculptHit> {
+        let mut raw = sys::ovrig_sculpt_hit_t::default();
+        // SAFETY: both arrays hold three doubles; the hit outlives the call.
+        let met = unsafe {
+            sys::ovrig_sculpt_cast(self.raw, origin.as_ptr(), direction.as_ptr(), &mut raw)
+        };
+        (met == 0).then_some(SculptHit {
+            face: raw.face,
+            point: raw.point,
+            position: raw.position,
+            normal: raw.normal,
+            distance: raw.distance,
+        })
+    }
+
+    fn reach(
+        &mut self,
+        position: math::Vec3,
+        face: u32,
+        radius: f64,
+        distance: BrushDistance,
+    ) -> SurfaceReach {
+        let mut raw = sys::ovrig_sculpt_reach_t {
+            points: std::ptr::null(),
+            distances: std::ptr::null(),
+            count: 0,
+            rim: std::ptr::null(),
+            rim_count: 0,
+        };
+        // SAFETY: position holds three doubles and raw outlives the call,
+        // which lends what it names until the next; it is copied here.
+        unsafe {
+            let said = sys::ovrig_sculpt_reach(
+                self.raw,
+                position.as_ptr(),
+                face,
+                radius,
+                distance as i32,
+                &mut raw,
+            );
+            if said != 0 {
+                return SurfaceReach::default();
+            }
+            let n = raw.count as usize;
+            SurfaceReach {
+                points: lent(raw.points, n)
+                    .iter()
+                    .copied()
+                    .zip(lent(raw.distances, n).iter().copied())
+                    .collect(),
+                rim: lent(raw.rim, raw.rim_count as usize * 6)
+                    .as_chunks::<6>()
+                    .0
+                    .iter()
+                    .map(|s| s.map(f64::from))
+                    .map(|[a, b, c, d, e, f]| [[a, b, c], [d, e, f]])
+                    .collect(),
+            }
+        }
+    }
+
+    fn begin(&mut self, brush: &Brush) -> Result<()> {
+        let raw = sys::ovrig_brush_t {
+            kind: brush.kind as i32,
+            distance: brush.distance as i32,
+            radius: brush.radius,
+            strength: brush.strength,
+            hardness: brush.hardness,
+            curve: brush.curve.as_ptr(),
+            curve_count: count(brush.curve.len(), "brush")?,
+            spacing: brush.spacing,
+            dabs_per_second: brush.dabs_per_second,
+            pressure_to_radius: brush.pressure_to_radius,
+            pressure_to_strength: brush.pressure_to_strength,
+            tilt_to_stretch: brush.tilt_to_stretch,
+            front_faces_only: brush.front_faces_only,
+            invert: brush.invert,
+            iterations: brush.iterations,
+            preserve_volume: brush.preserve_volume,
+            plane_offset: brush.plane_offset,
+            value: brush.value,
+            end_value: brush.end_value,
+            accumulate: brush.accumulate,
+            normalise: brush.normalise,
+            all_influences: brush.all_influences,
+            locked: brush.locked.as_ptr(),
+            locked_count: count(brush.locked.len(), "locks")?,
+            mirror: brush.mirror.map_or(0, |axis| axis.saturating_add(1)),
+        };
+        // SAFETY: the brush, its curve and its locks are borrowed for the
+        // call.
+        check(unsafe { sys::ovrig_sculpt_begin(self.raw, &raw) }, "sculpt")
+    }
+
+    fn dab(&mut self, samples: &[BrushSample]) -> Result<SculptChange<'_>> {
+        let raw: Vec<sys::ovrig_brush_sample_t> = samples
+            .iter()
+            .map(|s| sys::ovrig_brush_sample_t {
+                position: s.position,
+                normal: s.normal,
+                view: s.view,
+                tilt: s.tilt,
+                pressure: s.pressure,
+                amount: s.amount,
+                time: s.time,
+            })
+            .collect();
+        let mut change = NO_CHANGE;
+        // SAFETY: raw holds that many samples, borrowed for the call.
+        check(
+            unsafe {
+                sys::ovrig_sculpt_dab(
+                    self.raw,
+                    raw.as_ptr(),
+                    count(raw.len(), "samples")?,
+                    &mut change,
+                )
+            },
+            "sculpt",
+        )?;
+        Ok(self.change(change))
+    }
+
+    fn end(&mut self) -> Result<(SculptStroke, SculptChange<'_>)> {
+        let mut raw = sys::ovrig_stroke_t {
+            target: sculpt_desc(&self.target)?,
+            point_count: 0,
+            indices: std::ptr::null(),
+            before: std::ptr::null(),
+            after: std::ptr::null(),
+            count: 0,
+            normalise: false,
+            dabs: 0,
+            reached: 0,
+            masked: 0,
+            locked: 0,
+            unnormalized: 0,
+            seconds: 0.0,
+            slots: 0,
+            row_influences_before: std::ptr::null(),
+            row_weights_before: std::ptr::null(),
+            row_influences_after: std::ptr::null(),
+            row_weights_after: std::ptr::null(),
+            locks: std::ptr::null(),
+            lock_count: 0,
+            pose: 0,
+            own: std::ptr::null(),
+            own_count: 0,
+        };
+        let mut change = NO_CHANGE;
+        // SAFETY: both outlive the call.
+        check(
+            unsafe { sys::ovrig_sculpt_end(self.raw, &mut raw, &mut change) },
+            "sculpt",
+        )?;
+        let (n, numbers) = (raw.count as usize, raw.count as usize * self.parts());
+        let cells = n * raw.slots as usize;
+        // SAFETY: the call lent count points and their values before and
+        // after, and with slots a row of that many each, which are copied
+        // before the object is called again.
+        let stroke = unsafe {
+            SculptStroke {
+                target: self.target.clone(),
+                own: lent(raw.own, raw.own_count as usize)
+                    .iter()
+                    .map(|own| lent_deltas(own))
+                    .collect(),
+                point_count: raw.point_count,
+                points: lent(raw.indices, n).to_vec(),
+                before: lent(raw.before, numbers).to_vec(),
+                after: lent(raw.after, numbers).to_vec(),
+                normalise: raw.normalise,
+                rows: (raw.slots > 0).then(|| StrokeRows {
+                    slots: raw.slots,
+                    before: (
+                        lent(raw.row_influences_before, cells).to_vec(),
+                        lent(raw.row_weights_before, cells).to_vec(),
+                    ),
+                    after: (
+                        lent(raw.row_influences_after, cells).to_vec(),
+                        lent(raw.row_weights_after, cells).to_vec(),
+                    ),
+                    locked: lent(raw.locks, raw.lock_count as usize).to_vec(),
+                }),
+                dabs: raw.dabs,
+                seconds: raw.seconds,
+                pose: raw.pose,
+            }
+        };
+        Ok((stroke, self.change(change)))
+    }
+
+    fn cancel(&mut self) -> Result<SculptChange<'_>> {
+        let mut change = NO_CHANGE;
+        // SAFETY: the change outlives the call.
+        check(
+            unsafe { sys::ovrig_sculpt_cancel(self.raw, &mut change) },
+            "sculpt",
+        )?;
+        Ok(self.change(change))
+    }
+
+    fn hold(&mut self, points: &[u32], values: &[f64]) -> Result<SculptChange<'_>> {
+        if values.len() != points.len() * 3 {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                "a point held needs three numbers",
+            ));
+        }
+        let mut change = NO_CHANGE;
+        // SAFETY: points holds count entries and values three for each,
+        // both borrowed for the call.
+        check(
+            unsafe {
+                sys::ovrig_sculpt_hold(
+                    self.raw,
+                    points.as_ptr(),
+                    values.as_ptr(),
+                    count(points.len(), "points")?,
+                    &mut change,
+                )
+            },
+            "sculpt",
+        )?;
+        Ok(self.change(change))
+    }
+
+    fn keep(&mut self) -> Result<()> {
+        // SAFETY: raw is live.
+        check(unsafe { sys::ovrig_sculpt_keep(self.raw) }, "sculpt")
+    }
+
+    fn as_any(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// The search trees of the meshes a ray is cast at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TouchTrees {
+    /// The meshes a ray asks...
+    pub meshes: u32,
+    /// ...and of those, the ones that have a tree.
+    pub ready: u32,
+    /// How often one was made from nothing.
+    pub built: u64,
+}
+
+impl NativeScene {
+    /// What the next cast finds made, for a test: asking makes none.
+    pub fn touch_trees(&mut self) -> TouchTrees {
+        let mut trees = TouchTrees::default();
+        // SAFETY: the three outlive the call.
+        unsafe {
+            sys::ovrig_scene_touch_trees(
+                self.raw,
+                &mut trees.meshes,
+                &mut trees.ready,
+                &mut trees.built,
+            )
+        };
+        trees
+    }
+}
+
 impl Scene for NativeScene {
     fn path_id(&mut self, path: &str) -> Result<PathId> {
         let mut id = 0;
@@ -1121,6 +2545,10 @@ impl Scene for NativeScene {
     }
 
     fn set_time(&mut self, time: f64) -> Result<()> {
+        if self.time != time {
+            self.time = time;
+            self.foreseen = Memo::default();
+        }
         // SAFETY: plain value call on a live scene.
         check(
             unsafe { sys::ovrig_scene_set_time(self.raw, time) },
@@ -1142,6 +2570,29 @@ impl Scene for NativeScene {
         // everything was copied out.
         unsafe { sys::ovrig_scene_release_pose(self.raw, &packet) };
         Some(pose)
+    }
+
+    fn bad_rig(&mut self) -> Option<BadRig> {
+        // SAFETY: a zeroed one is a valid out-parameter.
+        let mut bad: sys::ovrig_bad_rig_t = unsafe { std::mem::zeroed() };
+        // SAFETY: bad outlives the call.
+        if unsafe { sys::ovrig_scene_bad_rig(self.raw, &mut bad) } != 0 {
+            return None;
+        }
+        let (mesh, points) = (PathId(bad.mesh), bad.point_count);
+        Some(BadRig {
+            rig: PathId(bad.rig),
+            stands: bad.stands,
+            fault: match bad.fault {
+                1 => RigFault::SkinWeights { mesh, points },
+                2 => RigFault::SkinJoints { mesh, points },
+                3 => RigFault::SkinCount { mesh },
+                4 => RigFault::Mover { mover: mesh },
+                _ => RigFault::Other { mesh },
+            },
+            // SAFETY: a view of the scene's, which stays until it evaluates.
+            reason: unsafe { bad.reason.to_string_lossy() }.trim().to_string(),
+        })
     }
 
     fn pose_at(&mut self, time: f64) -> Option<PosePacket> {
@@ -1199,6 +2650,13 @@ impl Scene for NativeScene {
         self.overriding || self.previewing
     }
 
+    fn lend(&mut self, lent: bool) -> u64 {
+        let mut breaches = 0;
+        // SAFETY: breaches outlives the call.
+        unsafe { sys::ovrig_scene_lend(self.raw, lent, &mut breaches) };
+        breaches
+    }
+
     fn rigs(&self) -> Vec<PathId> {
         let mut n = 0;
         // SAFETY: n outlives the call.
@@ -1216,27 +2674,17 @@ impl Scene for NativeScene {
     }
 
     fn movers(&self, rig: PathId) -> Vec<MoverInfo> {
-        let mut n = 0;
-        // SAFETY: n outlives the call.
-        if unsafe { sys::ovrig_scene_mover_count(self.raw, rig.0, &mut n) } != 0 {
-            return Vec::new();
+        // Several tools ask in every frame, and a character has thousands.
+        let now = self.layout();
+        if let Some((_, said)) = (self.movers.borrow().get(&rig)).filter(|(at, _)| *at == now) {
+            return said.clone();
         }
-        (0..n)
-            .filter_map(|i| {
-                let mut info = sys::ovrig_mover_info_t::default();
-                // SAFETY: info outlives the call.
-                let status = unsafe { sys::ovrig_scene_mover_info(self.raw, rig.0, i, &mut info) };
-                (status == 0).then(|| MoverInfo {
-                    prim: PathId(info.prim),
-                    rig_root: PathId(info.rig_root),
-                    role: RigRole::from_raw(info.role),
-                    space: PathId(info.space),
-                    order: info.order,
-                })
-            })
-            .collect()
+        let said = self.read_movers(rig);
+        // Asking may have had the rig compiled.
+        let kept = (self.layout(), said.clone());
+        self.movers.borrow_mut().insert(rig, kept);
+        said
     }
-
     fn layers(&self) -> Vec<String> {
         let mut n = 0;
         // SAFETY: n outlives the call.
@@ -1255,7 +2703,7 @@ impl Scene for NativeScene {
     }
 
     fn set_edit_target(&mut self, layer: u32) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         // SAFETY: plain value call on a live scene.
         check(
             unsafe { sys::ovrig_scene_set_edit_target(self.raw, layer) },
@@ -1264,7 +2712,7 @@ impl Scene for NativeScene {
     }
 
     fn apply(&mut self, transaction: &Transaction) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         let mut edit = std::ptr::null_mut();
         // SAFETY: the label is borrowed for the call; edit is owned below.
         check(
@@ -1288,59 +2736,163 @@ impl Scene for NativeScene {
         check(unsafe { sys::ovrig_edit_commit(edit) }, "commit")
     }
 
+    fn apply_run(
+        &mut self,
+        transaction: &Transaction,
+        labels: &[String],
+        undone: usize,
+    ) -> std::result::Result<(), (Option<usize>, Error)> {
+        self.wrote();
+        let alone = |error| (None, error);
+        let mut edit = std::ptr::null_mut();
+        // SAFETY: the label is borrowed for the call; edit is owned below.
+        check(
+            unsafe {
+                sys::ovrig_scene_begin_edit(
+                    self.raw,
+                    sys::ovrig_str_t::borrowed(&transaction.label),
+                    &mut edit,
+                )
+            },
+            "begin_edit",
+        )
+        .map_err(alone)?;
+        let names: Vec<_> = labels
+            .iter()
+            .map(|label| sys::ovrig_str_t::borrowed(label))
+            .collect();
+        let recorded = (transaction.commands.iter())
+            .try_for_each(|command| NativeScene::record(edit, command))
+            .and_then(|()| {
+                let (n, undone) = (count(names.len(), "run")?, count(undone, "run")?);
+                // SAFETY: names holds n entries, whose text outlives the call,
+                // which copies it.
+                check(
+                    unsafe { sys::ovrig_edit_run(edit, names.as_ptr(), n, undone) },
+                    "run",
+                )
+            });
+        if let Err(error) = recorded {
+            // SAFETY: the edit is still ours and is dropped once.
+            unsafe { sys::ovrig_edit_cancel(edit) };
+            return Err((None, error));
+        }
+        // SAFETY: commit takes the edit, whatever it returns.
+        check(unsafe { sys::ovrig_edit_commit(edit) }, "commit").map_err(|error| {
+            let mut bad = 0;
+            // SAFETY: raw is live and bad is written to only on success.
+            let known = unsafe { sys::ovrig_scene_run_refused(self.raw, &mut bad) };
+            ((known == 0).then_some(bad as usize), error)
+        })
+    }
+
     fn authored(&self) -> u64 {
         self.authored
     }
 
-    fn settle(&mut self) {
+    fn evaluate_later(&mut self) {
+        // SAFETY: plain call on a live scene.
+        unsafe { sys::ovrig_scene_evaluate_later(self.raw) };
+    }
+
+    fn hold_next(&mut self, values: &[(PathId, f64)]) -> Result<()> {
+        let raw: Vec<_> = (values.iter())
+            .map(|(id, value)| sys::ovrig_value_override_t {
+                attribute: id.0,
+                values: value,
+                value_count: 1,
+            })
+            .collect();
+        let n = count(raw.len(), "hold_next")?;
+        // SAFETY: raw and the values it points into outlive the call; the
+        // library copies them.
+        check(
+            unsafe { sys::ovrig_scene_hold_next(self.raw, raw.as_ptr(), n) },
+            "hold_next",
+        )?;
+        self.overriding = !values.is_empty();
+        Ok(())
+    }
+
+    fn compiling(&self) -> bool {
+        self.compile_state() != sys::OVRIG_COMPILE_NONE
+    }
+
+    fn compile_done(&self) -> bool {
+        self.compile_state() == sys::OVRIG_COMPILE_DONE
+    }
+
+    fn compiled(&mut self) -> Option<TakenBack> {
+        let mut steps = 0;
+        let mut why = sys::ovrig_str_t::borrowed("");
+        // SAFETY: both outlive the call; the view is copied at once.
+        let status = unsafe { sys::ovrig_scene_compiled(self.raw, &mut steps, &mut why) };
+        (status == 0 && steps > 0).then(|| TakenBack {
+            steps,
+            // SAFETY: as above.
+            why: unsafe { why.to_string_lossy() },
+        })
+    }
+
+    fn compile(&mut self) {
+        let mut started = false;
+        // SAFETY: started outlives the call.
+        unsafe { sys::ovrig_scene_compile(self.raw, &mut started) };
+    }
+
+    fn settle(&mut self, stop: &dyn Fn() -> bool) {
+        self.compile();
         // Each of these rebuilds what a change notice marked stale; the
         // touch meshes evaluate the rigs on the way.
-        for rig in self.rigs() {
-            self.movers(rig);
+        let rest: [fn(&mut NativeScene); 9] = [
+            |scene| {
+                if let Some(mover) = scene.listed {
+                    scene.shapes(mover);
+                }
+            },
+            |scene| {
+                for rig in scene.rigs() {
+                    scene.movers(rig);
+                }
+            },
+            // A ray makes the search tree of every drawn mesh, whatever it
+            // meets: else the first hover or press does, 50 ms on a body.
+            // Were a cast to pass by meshes it cannot meet, those would need
+            // theirs made here.
+            |scene| {
+                scene.touch_cast([0.0; 3], [0.0, 0.0, 1.0]);
+            },
+            |scene| drop(scene.touch_regions()),
+            |scene| drop(scene.anim_layers()),
+            |scene| drop(scene.limbs()),
+            |scene| drop(scene.pickers()),
+            |scene| drop(scene.space_switches()),
+            |scene| drop(scene.deformers()),
+        ];
+        for read in rest {
+            if stop() {
+                return;
+            }
+            read(self);
         }
-        self.touch_meshes();
-        self.touch_regions();
-        self.anim_layers();
-        self.limbs();
-        self.pickers();
-        self.space_switches();
-        self.deformers();
+        self.foresee(stop);
     }
 
     fn undo(&mut self) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         // SAFETY: plain call on a live scene.
         check(unsafe { sys::ovrig_scene_undo(self.raw) }, "undo")
     }
 
     fn redo(&mut self) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         // SAFETY: plain call on a live scene.
         check(unsafe { sys::ovrig_scene_redo(self.raw) }, "redo")
     }
 
     fn poll_changes(&mut self) -> Vec<Change> {
-        const BATCH: usize = 64;
-        let mut out = Vec::new();
-        let mut buffer = [sys::ovrig_change_t::default(); BATCH];
-        loop {
-            let mut n = 0;
-            // SAFETY: buffer holds BATCH changes; n outlives the call.
-            let status = unsafe {
-                sys::ovrig_scene_poll_changes(self.raw, buffer.as_mut_ptr(), BATCH as u32, &mut n)
-            };
-            if status != 0 {
-                break;
-            }
-            let n = (n as usize).min(BATCH);
-            out.extend(buffer[..n].iter().map(|c| Change {
-                kind: ChangeKind::from_raw(c.kind),
-                prim: PathId(c.path),
-            }));
-            if n < BATCH {
-                break;
-            }
-        }
+        let mut out = std::mem::take(&mut self.polled);
+        out.extend(self.changes());
         out
     }
 
@@ -1367,6 +2919,28 @@ impl Scene for NativeScene {
             sys::ovrig_scene_warm(self.raw, range.start, range.end, budget_ms, &mut warmed);
         }
         warmed
+    }
+
+    fn warm_due(&self) -> bool {
+        let mut due = 0u8;
+        // SAFETY: due outlives the call.
+        unsafe { sys::ovrig_scene_warm_due(self.raw, &mut due) == 0 && due != 0 }
+    }
+
+    fn prepare_warm(&mut self) {
+        // SAFETY: plain call on a live scene.
+        unsafe {
+            sys::ovrig_scene_prepare_warm(self.raw);
+        }
+    }
+
+    fn warm_cost(&self) -> f64 {
+        let mut ms = 0.0;
+        // SAFETY: ms outlives the call. Refused, it leaves that at nothing.
+        unsafe {
+            sys::ovrig_scene_warm_cost(self.raw, &mut ms);
+        }
+        ms
     }
 
     fn control_frame(&self, mover: PathId) -> Result<ControlFrame> {
@@ -1671,6 +3245,14 @@ impl Scene for NativeScene {
         )
     }
 
+    fn revert_layers(&mut self, check_only: bool) -> Result<()> {
+        // SAFETY: the scene is live.
+        check(
+            unsafe { sys::ovrig_scene_revert_layers(self.raw, check_only) },
+            "revert_layers",
+        )
+    }
+
     fn root_assets(&mut self) -> RootAssets {
         let mut raw = sys::ovrig_root_assets_t::default();
         // SAFETY: raw outlives the call.
@@ -1698,7 +3280,7 @@ impl Scene for NativeScene {
     }
 
     fn adopt_root(&mut self, path: &str) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         // SAFETY: the string is borrowed for the call.
         check(
             unsafe { sys::ovrig_scene_adopt_root(self.raw, sys::ovrig_str_t::borrowed(path)) },
@@ -1712,7 +3294,7 @@ impl Scene for NativeScene {
     }
 
     fn join_live(&mut self, join: &crate::LiveJoin) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         let raw = sys::ovrig_live_join_t {
             layer_uri: sys::ovrig_str_t::borrowed(&join.layer_uri),
             create: join.create,
@@ -1746,7 +3328,7 @@ impl Scene for NativeScene {
         if !self.live {
             return Ok(());
         }
-        self.authored += 1;
+        self.wrote();
         self.live = false;
         // SAFETY: plain call on a live scene.
         check(
@@ -1762,6 +3344,9 @@ impl Scene for NativeScene {
         let mut ran = 0;
         // SAFETY: ran outlives the call.
         unsafe { sys::ovrig_scene_pump_live(self.raw, &mut ran) };
+        if ran > 0 {
+            self.foreseen = Memo::default();
+        }
         ran
     }
 
@@ -1774,7 +3359,7 @@ impl Scene for NativeScene {
     }
 
     fn set_layer_muted(&mut self, layer: u32, muted: bool) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         // SAFETY: plain value call on a live scene.
         check(
             unsafe { sys::ovrig_scene_set_layer_muted(self.raw, layer, muted) },
@@ -1847,6 +3432,115 @@ impl Scene for NativeScene {
         )
         .unwrap_or_default();
         raws.iter().map(property_info).collect()
+    }
+
+    fn value_info(&mut self, attribute: PathId) -> Option<ValueInfo> {
+        let mut raw = sys::ovrig_value_info_t::default();
+        // SAFETY: raw is a valid out pointer for the call.
+        if unsafe { sys::ovrig_scene_value_info(self.raw, attribute.0, &mut raw) } != 0 {
+            return None;
+        }
+        Some(ValueInfo {
+            stride: raw.stride,
+            length: raw.length,
+            array: raw.array,
+            low: raw.has_low.then_some(raw.low),
+            high: raw.has_high.then_some(raw.high),
+            strict: raw.strict,
+        })
+    }
+
+    fn value_texts(&mut self, attribute: PathId) -> Option<Vec<String>> {
+        let raws = filled(empty_str(), |out, capacity, total| {
+            // SAFETY: out holds capacity views; total outlives the call.
+            unsafe { sys::ovrig_scene_value_texts(self.raw, attribute.0, out, capacity, total) }
+        })?;
+        // SAFETY: the views stay valid until the next call into the scene.
+        Some(
+            raws.iter()
+                .map(|t| unsafe { t.to_string_lossy() })
+                .collect(),
+        )
+    }
+
+    fn value_choices(&mut self, attribute: PathId) -> Vec<String> {
+        filled(empty_str(), |out, capacity, total| {
+            // SAFETY: out holds capacity views; total outlives the call.
+            unsafe { sys::ovrig_scene_value_choices(self.raw, attribute.0, out, capacity, total) }
+        })
+        .unwrap_or_default()
+        .iter()
+        // SAFETY: the views stay valid until the next call into the scene.
+        .map(|t| unsafe { t.to_string_lossy() })
+        .collect()
+    }
+
+    fn value_triples(&mut self, attribute: PathId) -> Option<Vec<f32>> {
+        let mut total = 0;
+        // SAFETY: no room is offered; total outlives the call.
+        let status = unsafe {
+            sys::ovrig_scene_value_triples(
+                self.raw,
+                attribute.0,
+                std::ptr::null_mut(),
+                0,
+                &mut total,
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        let mut xyz = vec![0.0f32; total as usize * 3];
+        // SAFETY: xyz holds three floats for each of total elements, and
+        // nothing has written to the stage since they were counted.
+        let status = unsafe {
+            sys::ovrig_scene_value_triples(
+                self.raw,
+                attribute.0,
+                xyz.as_mut_ptr(),
+                total,
+                &mut total,
+            )
+        };
+        (status == 0).then_some(xyz)
+    }
+
+    fn prim_world(&mut self, prim: PathId, held: &[(PathId, Vec<f64>)]) -> Option<Matrix4> {
+        let raw: Vec<sys::ovrig_value_override_t> = held
+            .iter()
+            .map(|(id, v)| sys::ovrig_value_override_t {
+                attribute: id.0,
+                values: v.as_ptr(),
+                value_count: v.len() as u32,
+            })
+            .collect();
+        let mut out = [0.0f64; 16];
+        // SAFETY: raw and the vectors it points into outlive the call, and
+        // out holds the sixteen doubles it writes.
+        let status = unsafe {
+            sys::ovrig_scene_prim_world(
+                self.raw,
+                prim.0,
+                raw.as_ptr(),
+                raw.len() as u32,
+                out.as_mut_ptr(),
+            )
+        };
+        (status == 0).then_some(out)
+    }
+
+    fn drawn_meshes(&mut self) -> Vec<PathId> {
+        ids(|out, capacity, total| {
+            // SAFETY: out holds capacity ids; total outlives the call.
+            unsafe { sys::ovrig_scene_drawn_meshes(self.raw, out, capacity, total) }
+        })
+    }
+
+    fn placed_prims(&mut self, prim: PathId) -> Vec<PathId> {
+        ids(|out, capacity, total| {
+            // SAFETY: out holds capacity ids; total outlives the call.
+            unsafe { sys::ovrig_scene_placed_prims(self.raw, prim.0, out, capacity, total) }
+        })
     }
 
     fn schema_properties(&mut self, prim: PathId) -> Vec<PathId> {
@@ -2007,7 +3701,7 @@ impl Scene for NativeScene {
         match Status::from_raw(raw) {
             Status::Ok => {
                 if result.changed > 0 {
-                    self.authored += 1;
+                    self.wrote();
                 }
                 Ok(result.changed)
             }
@@ -2077,6 +3771,22 @@ impl Scene for NativeScene {
         raws.iter().map(channel).collect()
     }
 
+    fn control_drawn(&mut self, control: PathId) -> bool {
+        self.controls_drawn(&[control])[0]
+    }
+
+    fn controls_drawn(&mut self, controls: &[PathId]) -> Vec<bool> {
+        let ids: Vec<_> = controls.iter().map(|id| id.0).collect();
+        let mut drawn = vec![0_u8; ids.len()];
+        let count = u32::try_from(ids.len()).unwrap_or(0);
+        // SAFETY: ids and drawn hold at least count entries and outlive the
+        // call.
+        let status = unsafe {
+            sys::ovrig_scene_controls_drawn(self.raw, ids.as_ptr(), count, drawn.as_mut_ptr())
+        };
+        drawn.iter().map(|d| status == 0 && *d != 0).collect()
+    }
+
     fn controls_visible(&mut self, scope: PathId) -> bool {
         let mut visible = false;
         // SAFETY: visible is a valid out pointer.
@@ -2085,7 +3795,7 @@ impl Scene for NativeScene {
     }
 
     fn set_controls_visible(&mut self, scope: PathId, visible: bool) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         // SAFETY: plain call on a live scene.
         check(
             unsafe { sys::ovrig_scene_set_controls_visible(self.raw, scope.0, visible) },
@@ -2116,42 +3826,8 @@ impl Scene for NativeScene {
     }
 
     fn guide_lines(&mut self) -> Vec<GuideLine> {
-        let lines = filled(
-            sys::ovrig_guide_line_t::default(),
-            |out, capacity, total| {
-                // SAFETY: out holds capacity lines; total outlives the call.
-                unsafe { sys::ovrig_scene_guide_lines(self.raw, out, capacity, total) }
-            },
-        )
-        .unwrap_or_default();
-        if lines.is_empty() {
-            return Vec::new();
-        }
-        let xyz = filled(0.0_f32, |out, capacity, total| {
-            // SAFETY: out holds capacity floats, which is capacity / 3
-            // points; total outlives the call.
-            let status =
-                unsafe { sys::ovrig_scene_guide_points(self.raw, out, capacity / 3, total) };
-            // SAFETY: total is a valid pointer the call just wrote.
-            unsafe { *total *= 3 };
-            status
-        })
-        .unwrap_or_default();
-        lines
-            .iter()
-            .filter_map(|raw| {
-                let (first, count) = (raw.first as usize, raw.count as usize);
-                let floats = xyz.get(3 * first..3 * (first + count))?;
-                Some(GuideLine {
-                    control: PathId(raw.control),
-                    colour: Rgba::new(raw.rgba[0], raw.rgba[1], raw.rgba[2], raw.rgba[3]),
-                    points: floats
-                        .chunks(3)
-                        .map(|p| [p[0] as f64, p[1] as f64, p[2] as f64])
-                        .collect(),
-                })
-            })
-            .collect()
+        self.long.insert("guide_lines");
+        self.wires().to_vec()
     }
 
     fn touch_meshes(&mut self) -> Vec<TouchMesh> {
@@ -2283,6 +3959,403 @@ impl Scene for NativeScene {
             // SAFETY: out holds capacity floats; total outlives the call.
             unsafe { sys::ovrig_scene_weight_field(self.raw, mover.0, node, out, capacity, total) }
         })
+    }
+
+    fn sculpt_open(&mut self, target: &SculptTarget) -> Result<Box<dyn Sculpt>> {
+        let desc = sculpt_desc(target)?;
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: desc is borrowed for the call and raw outlives it.
+        check(
+            unsafe { sys::ovrig_scene_sculpt_open(self.raw, &desc, &mut raw) },
+            "sculpt",
+        )?;
+        Ok(Box::new(NativeSculpt {
+            raw,
+            target: target.clone(),
+            unposed: std::sync::OnceLock::new(),
+        }))
+    }
+
+    fn sculpt_sync(&mut self, sculpt: &mut dyn Sculpt) -> Result<SculptNews> {
+        let Some(own) = sculpt.as_any().downcast_mut::<NativeSculpt>() else {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                "sculpt: not a mesh of this scene's",
+            ));
+        };
+        let mut changed = 0;
+        // SAFETY: both objects are live, and `changed` outlives the call.
+        check(
+            unsafe { sys::ovrig_scene_sculpt_sync(self.raw, own.raw, &mut changed) },
+            "sculpt",
+        )?;
+        Ok(SculptNews {
+            moved: changed & sys::OVRIG_SCULPT_MOVED != 0,
+            values: changed & sys::OVRIG_SCULPT_VALUES != 0,
+        })
+    }
+
+    fn sculpt_result(&mut self) -> Option<SculptResult> {
+        let mut raw = sys::ovrig_sculpt_result_t {
+            touched: 0,
+            skipped: 0,
+            rebased: 0,
+            max_error: 0.0,
+            reason: empty_str(),
+            unreached: std::ptr::null(),
+            unreached_count: 0,
+            spill: 0.0,
+        };
+        // SAFETY: raw outlives the call; the text is copied at once.
+        let said = unsafe { sys::ovrig_scene_sculpt_result(self.raw, &mut raw) };
+        (said == 0).then(|| SculptResult {
+            touched: raw.touched,
+            skipped: raw.skipped,
+            rebased: raw.rebased,
+            max_error: raw.max_error,
+            // SAFETY: as above.
+            reason: unsafe { raw.reason.to_string_lossy() },
+            // SAFETY: as above.
+            unreached: unsafe { lent(raw.unreached, raw.unreached_count as usize) }.to_vec(),
+            spill: raw.spill,
+        })
+    }
+
+    fn shapes_off(&mut self, shapes: &[PathId]) -> Result<Vec<(PathId, Vec<f64>)>> {
+        let ids: Vec<u64> = shapes.iter().map(|s| s.0).collect();
+        let count = count(ids.len(), "shapes_off")?;
+        let empty = sys::ovrig_value_override_t {
+            attribute: 0,
+            values: std::ptr::null(),
+            value_count: 0,
+        };
+        let mut total = 0;
+        // SAFETY: ids holds count ids; total outlives the call.
+        check(
+            unsafe {
+                let none = std::ptr::null_mut();
+                sys::ovrig_scene_shapes_off(self.raw, ids.as_ptr(), count, none, 0, &mut total)
+            },
+            "shapes_off",
+        )?;
+        if total == 0 {
+            return Ok(Vec::new());
+        }
+        let mut off = vec![empty; total as usize];
+        // SAFETY: as above, and off holds total overrides.
+        check(
+            unsafe {
+                let out = off.as_mut_ptr();
+                sys::ovrig_scene_shapes_off(self.raw, ids.as_ptr(), count, out, total, &mut total)
+            },
+            "shapes_off",
+        )?;
+        // SAFETY: each value lives until the next call; it is copied here.
+        let value = |o: &sys::ovrig_value_override_t| unsafe { *o.values };
+        let held = off.iter().filter(|o| !o.values.is_null());
+        Ok(held
+            .map(|o| (PathId(o.attribute), vec![value(o)]))
+            .collect())
+    }
+
+    fn shape_movers(&mut self, mesh: PathId) -> Vec<PathId> {
+        filled(0, |out, capacity, total| {
+            // SAFETY: out holds capacity ids; total outlives the call.
+            unsafe { sys::ovrig_scene_shape_movers(self.raw, mesh.0, out, capacity, total) }
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(PathId)
+        .collect()
+    }
+
+    fn shapes_ahead(&mut self, mesh: PathId) -> Option<Box<dyn FnOnce() + Send>> {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: a live scene; raw outlives the call.
+        let given = unsafe { sys::ovrig_scene_shapes_ahead(self.raw, mesh.0, &mut raw) };
+        (given == 0 && !raw.is_null()).then(|| NativeStanding(raw).finds())
+    }
+
+    fn shapes_copy(&mut self, of: Option<PathId>, milliseconds: f64) -> ShapesCopy {
+        let of = of.map_or(0, |of| of.0);
+        let mut state = 0;
+        // SAFETY: a live scene; state outlives the call.
+        let status =
+            unsafe { sys::ovrig_scene_shapes_copy(self.raw, of, milliseconds, &mut state) };
+        match state {
+            _ if status != 0 => ShapesCopy::None,
+            1 | 2 => ShapesCopy::Coming,
+            3 => ShapesCopy::Refused,
+            4 => ShapesCopy::Made,
+            _ => ShapesCopy::None,
+        }
+    }
+
+    fn sculpt_ahead(&mut self, mesh: PathId) -> Option<Box<dyn FnOnce() + Send>> {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: a live scene; raw outlives the call.
+        let given = unsafe { sys::ovrig_scene_sculpt_ahead(self.raw, mesh.0, &mut raw) };
+        (given == 0 && !raw.is_null()).then(|| NativeStanding(raw).finds())
+    }
+
+    fn shapes_ready(&mut self) -> bool {
+        let mut ready = true;
+        // SAFETY: a live scene; ready outlives the call.
+        unsafe { sys::ovrig_scene_shapes_ready(self.raw, &mut ready) };
+        ready
+    }
+
+    fn shapes_done(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: a live scene; raw outlives the call.
+        let given = unsafe { sys::ovrig_scene_shapes_done(self.raw, &mut raw) };
+        (given == 0 && !raw.is_null()).then(|| NativeStanding(raw).finds())
+    }
+
+    fn shapes(&mut self, mover: PathId) -> Vec<Shape> {
+        self.listed = Some(mover);
+        let empty = sys::ovrig_shape_t {
+            prim: 0,
+            weight_attr: 0,
+            driver: 0,
+            combined: std::ptr::null(),
+            samples: std::ptr::null(),
+            combined_count: 0,
+            sample_count: 0,
+            weight: 0.0,
+            on: false,
+            interpolator: 0,
+            partner: 0,
+        };
+        let some = |id: u64| (id != 0).then_some(PathId(id));
+        filled(empty, |out, capacity, total| {
+            // SAFETY: out holds capacity shapes; total outlives the call.
+            unsafe { sys::ovrig_scene_shapes(self.raw, mover.0, out, capacity, total) }
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(|raw| {
+            // SAFETY: the parts live until the next ovrig_scene_shapes; they
+            // are copied at once.
+            let (combined, samples) = unsafe {
+                (
+                    lent(raw.combined, raw.combined_count as usize),
+                    lent(raw.samples, raw.sample_count as usize),
+                )
+            };
+            let path = self.path_text(PathId(raw.prim)).unwrap_or_default();
+            Shape {
+                interpolator: some(raw.interpolator),
+                partner: some(raw.partner),
+                on: raw.on,
+                prim: PathId(raw.prim),
+                name: path.rsplit('/').next().unwrap_or_default().into(),
+                weight: raw.weight,
+                weight_attr: PathId(raw.weight_attr),
+                driver: some(raw.driver),
+                combined: combined.iter().map(|shape| PathId(*shape)).collect(),
+                samples: samples
+                    .iter()
+                    .map(|sample| ShapeSample {
+                        prim: PathId(sample.prim),
+                        activation: sample.activation,
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+    }
+
+    fn shape_result(&mut self) -> Option<ShapeResult> {
+        let mut raw = sys::ovrig_shape_result_t {
+            reason: empty_str(),
+            prim: 0,
+            pose: 0,
+            most_changed: 0,
+            largest_change: 0.0,
+            weight: 0.0,
+            item_count: 0,
+            items: std::ptr::null(),
+        };
+        // SAFETY: raw outlives the call.
+        let said = unsafe { sys::ovrig_scene_shape_result(self.raw, &mut raw) };
+        let some = |id: u64| (id != 0).then_some(PathId(id));
+        (said == 0).then(|| ShapeResult {
+            // SAFETY: borrowed until the next commit; copied at once.
+            reason: unsafe { raw.reason.to_string_lossy() },
+            prim: some(raw.prim),
+            pose: some(raw.pose),
+            most_changed: some(raw.most_changed),
+            largest_change: raw.largest_change,
+            weight: raw.weight,
+            // SAFETY: as above.
+            items: unsafe { lent(raw.items, raw.item_count as usize) }
+                .iter()
+                .map(|one| ShapeItem {
+                    of: PathId(one.of),
+                    prim: some(one.prim),
+                    // SAFETY: as above.
+                    reason: unsafe { one.reason.to_string_lossy() },
+                    touched: one.touched,
+                    shared: some(one.shared),
+                    // SAFETY: as above.
+                    unmatched: unsafe { lent(one.unmatched, one.unmatched_count as usize) }
+                        .to_vec(),
+                })
+                .collect(),
+        })
+    }
+
+    fn skin_result(&mut self) -> Option<SkinResult> {
+        let mut raw = sys::ovrig_skin_result_t {
+            reason: empty_str(),
+            items: std::ptr::null(),
+            item_count: 0,
+            touched: 0,
+            unreached: std::ptr::null(),
+            unreached_count: 0,
+        };
+        // SAFETY: raw outlives the call; what it lends lives until the next
+        // commit, and is copied at once.
+        unsafe {
+            let said = sys::ovrig_scene_skin_result(self.raw, &mut raw);
+            (said == 0).then(|| SkinResult {
+                reason: raw.reason.to_string_lossy(),
+                items: lent(raw.items, raw.item_count as usize)
+                    .iter()
+                    .map(|one| SkinItem {
+                        influence: one.influence,
+                        reason: one.reason.to_string_lossy(),
+                        touched: one.touched,
+                    })
+                    .collect(),
+                touched: raw.touched,
+                unreached: lent(raw.unreached, raw.unreached_count as usize).to_vec(),
+            })
+        }
+    }
+
+    fn skin_clip(&mut self, mover: PathId, influences: &[u32]) -> Option<SkinClip> {
+        let many = count(influences.len(), "influences").ok()?;
+        let mut raw = NO_CLIP;
+        // SAFETY: influences holds many entries and raw outlives the call;
+        // what it lends lives until the next, and is copied at once.
+        unsafe {
+            let of = influences.as_ptr();
+            let said = sys::ovrig_scene_skin_clip(self.raw, mover.0, of, many, &mut raw);
+            (said == 0).then(|| SkinClip {
+                influences: lent(raw.influences, raw.influence_count as usize).to_vec(),
+                point_count: raw.mesh_points,
+                points: lent(raw.points, raw.point_count as usize).to_vec(),
+                weights: lent(
+                    raw.weights,
+                    raw.point_count as usize * raw.influence_count as usize,
+                )
+                .to_vec(),
+            })
+        }
+    }
+
+    fn pose_weights(&mut self, pose: PathId) -> Result<Vec<f32>> {
+        let mut weights = vec![0.0; crate::POSE_STEPS];
+        // SAFETY: weights has room for as many as are asked for.
+        check(
+            unsafe {
+                sys::ovrig_scene_pose_weights(
+                    self.raw,
+                    pose.0,
+                    weights.as_mut_ptr(),
+                    crate::POSE_STEPS as u32,
+                )
+            },
+            "pose",
+        )?;
+        Ok(weights)
+    }
+
+    fn pose_known(&mut self, pose: PathId) -> bool {
+        let mut known = false;
+        // SAFETY: known outlives the call.
+        let asked = unsafe { sys::ovrig_scene_pose_known(self.raw, pose.0, &mut known) };
+        check(asked, "pose").is_ok() && known
+    }
+
+    fn shape_deltas(&mut self, sample: PathId) -> Option<ShapeDeltas> {
+        let mut raw = sys::ovrig_shape_deltas_t {
+            points: std::ptr::null(),
+            offsets: std::ptr::null(),
+            count: 0,
+        };
+        // SAFETY: raw outlives the call; what it lends lives until the next,
+        // and is copied at once.
+        unsafe {
+            let said = sys::ovrig_scene_shape_deltas(self.raw, sample.0, &mut raw);
+            (said == 0).then(|| lent_deltas(&raw))
+        }
+    }
+
+    fn pose_goal(&mut self, pose: PathId, amount: f64) -> Result<PoseGoal> {
+        let mut raw = sys::ovrig_pose_goal_t {
+            values: std::ptr::null(),
+            refused: std::ptr::null(),
+            value_count: 0,
+            refused_count: 0,
+            weight: 0.0,
+            recorded_weight: 0.0,
+        };
+        // SAFETY: raw outlives the call; what it lends lives until the next,
+        // and is copied at once.
+        unsafe {
+            check(
+                sys::ovrig_scene_pose_goal(self.raw, pose.0, amount as f32, &mut raw),
+                "pose",
+            )?;
+            Ok(PoseGoal {
+                values: lent(raw.values, raw.value_count as usize)
+                    .iter()
+                    .map(|one| (PathId(one.attribute), one.value))
+                    .collect(),
+                refused: lent(raw.refused, raw.refused_count as usize)
+                    .iter()
+                    .map(|one| (PathId(one.attribute), one.reason.to_string_lossy()))
+                    .collect(),
+                weight: raw.weight,
+                recorded_weight: raw.recorded_weight,
+            })
+        }
+    }
+
+    fn firing(&mut self, mesh: PathId, points: &[u32]) -> Vec<FiringShape> {
+        let Ok(asked) = count(points.len(), "points") else {
+            return Vec::new();
+        };
+        filled(
+            sys::ovrig_firing_shape_t::default(),
+            |out, capacity, total| {
+                // SAFETY: points are borrowed for the call, out holds capacity
+                // shapes and total outlives the call.
+                unsafe {
+                    sys::ovrig_scene_firing(
+                        self.raw,
+                        mesh.0,
+                        points.as_ptr(),
+                        asked,
+                        out,
+                        capacity,
+                        total,
+                    )
+                }
+            },
+        )
+        .unwrap_or_default()
+        .into_iter()
+        .map(|raw| FiringShape {
+            shape: PathId(raw.shape),
+            weight: raw.weight,
+            pose: (raw.pose != 0).then_some(PathId(raw.pose)),
+            offset: raw.offset,
+        })
+        .collect()
     }
 
     fn points_along(
@@ -2439,6 +4512,121 @@ impl Scene for NativeScene {
             }
             counts.resize(faces.max(face_capacity) as usize, 0);
             indices.resize(total.max(index_capacity) as usize, 0);
+        }
+    }
+
+    fn mesh_st(&mut self, mesh: PathId, name: &str) -> (Vec<[f32; 2]>, bool) {
+        let mut st = vec![[0.0f32; 2]; 4096];
+        loop {
+            let capacity = u32::try_from(st.len()).unwrap_or(u32::MAX);
+            let (mut count, mut varies) = (0, false);
+            // SAFETY: st holds capacity pairs; the name and what is answered
+            // outlive the call.
+            let status = unsafe {
+                let out = st.as_mut_ptr().cast::<f32>();
+                let name = sys::ovrig_str_t::borrowed(name);
+                let (count, varies) = (&mut count, &mut varies);
+                sys::ovrig_scene_mesh_st(self.raw, mesh.0, name, out, capacity, count, varies)
+            };
+            if status != 0 {
+                return Default::default();
+            }
+            st.resize(count as usize, [0.0; 2]);
+            if count <= capacity {
+                return (st, varies);
+            }
+        }
+    }
+
+    fn picture(&self, file: &PictureFile, most: usize) -> Option<PictureJob> {
+        let file = file.clone();
+        Some(Box::new(move || read_picture(&file, most)))
+    }
+
+    fn mesh_materials(&mut self, mesh: PathId) -> MeshMaterials {
+        let no_map = sys::ovrig_map_t {
+            file: sys::ovrig_str_t::EMPTY,
+            st: sys::ovrig_str_t::EMPTY,
+            space: 0,
+            channel: 4,
+            wrap: [0; 2],
+            scale: [1.0; 4],
+            bias: [0.0; 4],
+            place: [0.0; 6],
+        };
+        let empty = sys::ovrig_material_t {
+            prim: 0,
+            colour_from: 0,
+            opacity_from: 0,
+            colour: [0.0; 3],
+            opacity: 1.0,
+            has_colour: false,
+            varies: false,
+            is_eye: false,
+            iris: [0.0; 2],
+            pupil: [0.0; 2],
+            threshold: 0.0,
+            roughness: 0.5,
+            metallic: 0.0,
+            reserved: 0,
+            colour_map: no_map,
+            opacity_map: no_map,
+            roughness_map: no_map,
+            metallic_map: no_map,
+        };
+        let mut materials = vec![empty; 16];
+        let mut faces = vec![0u32; self.face_room.max(4096)];
+        loop {
+            let capacity = u32::try_from(materials.len()).unwrap_or(u32::MAX);
+            let face_capacity = u32::try_from(faces.len()).unwrap_or(u32::MAX);
+            let (mut count, mut total) = (0, 0);
+            // SAFETY: materials holds capacity entries, faces holds
+            // face_capacity, and both totals outlive the call.
+            let status = unsafe {
+                sys::ovrig_scene_mesh_materials(
+                    self.raw,
+                    mesh.0,
+                    materials.as_mut_ptr(),
+                    capacity,
+                    &mut count,
+                    faces.as_mut_ptr(),
+                    face_capacity,
+                    &mut total,
+                )
+            };
+            if status != 0 {
+                return MeshMaterials::default();
+            }
+            if count <= capacity && total <= face_capacity {
+                materials.truncate(count as usize);
+                faces.truncate(total as usize);
+                let material = |raw: &sys::ovrig_material_t| Material {
+                    prim: PathId(raw.prim),
+                    colour: raw.has_colour.then_some(raw.colour),
+                    colour_from: PathId(raw.colour_from),
+                    opacity: raw.opacity,
+                    opacity_from: PathId(raw.opacity_from),
+                    varies: raw.varies,
+                    eye: raw.is_eye.then_some(EyeShape {
+                        iris: raw.iris,
+                        pupil: raw.pupil,
+                    }),
+                    threshold: raw.threshold,
+                    roughness: raw.roughness,
+                    metallic: raw.metallic,
+                    colour_map: map_source(&raw.colour_map),
+                    opacity_map: map_source(&raw.opacity_map),
+                    roughness_map: map_source(&raw.roughness_map),
+                    metallic_map: map_source(&raw.metallic_map),
+                };
+                return MeshMaterials {
+                    materials: materials.iter().map(material).collect(),
+                    faces,
+                };
+            }
+            materials.resize(count.max(capacity) as usize, empty);
+            faces.resize(total.max(face_capacity) as usize, 0);
+            self.face_room = faces.len();
         }
     }
 
@@ -2822,93 +5010,31 @@ impl Scene for NativeScene {
     }
 
     fn pose_interpolators(&mut self) -> Vec<PoseInterpolator> {
-        let raws = filled(
-            sys::ovrig_pose_interpolator_t::default(),
-            |out, capacity, total| {
-                // SAFETY: out holds capacity interpolators; total outlives
-                // the call.
-                unsafe { sys::ovrig_scene_pose_interpolators(self.raw, out, capacity, total) }
-            },
-        )
-        .unwrap_or_default();
-        raws.iter()
-            .map(|raw| PoseInterpolator {
-                interpolator: PathId(raw.interpolator),
-                rig: PathId(raw.rig),
-                driver: PathId(raw.driver),
-                poses: raw.poses,
-                enabled: raw.flags & sys::OVRIG_POSE_ENABLED != 0,
-            })
-            .collect()
+        self.long("pose_interpolators", asked(&[]), |s| {
+            s.read_pose_interpolators()
+        })
+    }
+
+    /// What a tool asked once is read again after each edit. No tool has
+    /// asked yet.
+    fn read_first(&mut self) {
+        let long = self.long.clone();
+        self.guide_lines();
+        for of in self.pose_interpolators() {
+            self.interpolator_poses(of.interpolator);
+            self.pose_readers(of.interpolator);
+        }
+        self.long = long;
     }
 
     fn interpolator_poses(&mut self, interpolator: PathId) -> Vec<Pose> {
-        let raws = filled(sys::ovrig_pose_t::default(), |out, capacity, total| {
-            // SAFETY: out holds capacity poses; total outlives the call.
-            unsafe {
-                sys::ovrig_scene_interpolator_poses(self.raw, interpolator.0, out, capacity, total)
-            }
+        self.long("interpolator_poses", asked(&[&interpolator]), |s| {
+            s.read_interpolator_poses(interpolator)
         })
-        .unwrap_or_default();
-        raws.iter()
-            .map(|raw| Pose {
-                pose: PathId(raw.pose),
-                weight: PathId(raw.weight),
-                target: PathId(raw.target),
-                pose_type: match raw.pose_type {
-                    sys::OVRIG_POSE_WHOLE => PoseType::Whole,
-                    sys::OVRIG_POSE_TWIST => PoseType::Twist,
-                    _ => PoseType::Swing,
-                },
-                enabled: raw.flags & sys::OVRIG_POSE_ENABLED != 0,
-                neutral: raw.flags & sys::OVRIG_POSE_NEUTRAL != 0,
-            })
-            .collect()
     }
 
     fn exec_stack(&mut self, rig: PathId) -> Vec<ExecOp> {
-        let raws = filled(sys::ovrig_exec_op_t::default(), |out, capacity, total| {
-            // SAFETY: out holds capacity entries; total outlives the call.
-            unsafe { sys::ovrig_scene_exec_stack(self.raw, rig.0, out, capacity, total) }
-        })
-        .unwrap_or_default();
-        // Copy the views before the next call into the scene.
-        let mut ops: Vec<ExecOp> = raws
-            .iter()
-            .map(|raw| ExecOp {
-                prim: PathId(raw.prim),
-                // SAFETY: the views are valid until the next call into the
-                // scene, and are copied here.
-                type_name: unsafe { raw.type_.to_string_lossy() },
-                // SAFETY: as above.
-                reason: unsafe { raw.reason.to_string_lossy() },
-                kind: match raw.kind {
-                    sys::OVRIG_EXEC_CONSTRAINT => ExecKind::Constraint,
-                    sys::OVRIG_EXEC_SOLVER => ExecKind::Solver,
-                    sys::OVRIG_EXEC_SKIPPED => ExecKind::Skipped,
-                    _ => ExecKind::Mover,
-                },
-                ordinal: u32::try_from(raw.ordinal).ok(),
-                targets: Vec::new(),
-                enabled: raw.flags & sys::OVRIG_EXEC_ENABLED != 0,
-            })
-            .collect();
-        for (index, op) in ops.iter_mut().enumerate() {
-            let Ok(index) = u32::try_from(index) else {
-                break;
-            };
-            op.targets = filled(0, |out, capacity, total| {
-                // SAFETY: out holds capacity ids; total outlives the call.
-                unsafe {
-                    sys::ovrig_scene_exec_targets(self.raw, rig.0, index, out, capacity, total)
-                }
-            })
-            .unwrap_or_default()
-            .into_iter()
-            .map(PathId)
-            .collect();
-        }
-        ops
+        self.long("exec_stack", asked(&[&rig]), |s| s.read_exec_stack(rig))
     }
 
     fn profile(&mut self, rig: PathId, samples: u32) -> Result<ProfileReport> {
@@ -3004,35 +5130,9 @@ impl Scene for NativeScene {
     }
 
     fn pose_readers(&mut self, interpolator: PathId) -> Vec<PoseReader> {
-        let raws = filled(
-            sys::ovrig_pose_reader_t::default(),
-            |out, capacity, total| {
-                // SAFETY: out holds capacity readers; total outlives the call.
-                unsafe {
-                    sys::ovrig_scene_pose_readers(self.raw, interpolator.0, out, capacity, total)
-                }
-            },
-        )
-        .unwrap_or_default();
-        let vector = |v: [f32; 3]| [f64::from(v[0]), f64::from(v[1]), f64::from(v[2])];
-        raws.iter()
-            .map(|raw| PoseReader {
-                pose: PathId(raw.pose),
-                frame: PathId(raw.frame),
-                axis: vector(raw.axis),
-                side: vector(raw.side),
-                local_axis: vector(raw.local_axis),
-                radius: f64::from(raw.radius),
-                falloff: f64::from(raw.falloff),
-                pose_type: match raw.pose_type {
-                    sys::OVRIG_POSE_WHOLE => PoseType::Whole,
-                    sys::OVRIG_POSE_TWIST => PoseType::Twist,
-                    _ => PoseType::Swing,
-                },
-                enabled: raw.flags & sys::OVRIG_POSE_ENABLED != 0,
-                neutral: raw.flags & sys::OVRIG_POSE_NEUTRAL != 0,
-            })
-            .collect()
+        self.long("pose_readers", asked(&[&interpolator]), |s| {
+            s.read_pose_readers(interpolator)
+        })
     }
 
     fn deformers(&mut self) -> Vec<Deformer> {
@@ -3045,7 +5145,7 @@ impl Scene for NativeScene {
     }
 
     fn set_deformers_enabled(&mut self, toggles: &[(PathId, bool)]) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         let movers: Vec<sys::ovrig_path_id_t> = toggles.iter().map(|(m, _)| m.0).collect();
         let enabled: Vec<bool> = toggles.iter().map(|(_, on)| *on).collect();
         // SAFETY: both arrays hold count entries and outlive the call.
@@ -3063,7 +5163,7 @@ impl Scene for NativeScene {
     }
 
     fn reset_deformers(&mut self) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         // SAFETY: plain call on a live scene.
         check(
             unsafe { sys::ovrig_scene_reset_deformers(self.raw) },

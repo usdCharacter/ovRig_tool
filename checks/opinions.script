@@ -17,11 +17,10 @@
 
 D = $TMP/ovrig_opinions
 scratch $D
-scratch $D/examples
-scratch $D/ovrig
+scratch $D/extern/usdRig/examples
 scratch $D/checks
 scratch $D_shots
-copy extern/usdRig/examples/ArmRig.usda $D/examples/ArmRig.usda
+copy extern/usdRig/examples/ArmRig.usda $D/extern/usdRig/examples/ArmRig.usda
 copy checks/text_shot.usda $D/checks/text_shot.usda
 copy checks/text_anim.usda $D/checks/text_anim.usda
 

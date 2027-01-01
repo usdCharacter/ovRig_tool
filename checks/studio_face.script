@@ -1,0 +1,94 @@
+# A face shape, from Animate: the jaw is opened by its control, and the menu
+# on the chin has the row that takes a brush to the shape that is on there.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/studio_face.script
+#
+# Nothing is saved.
+
+D = $TMP/ovrig_studio_face_shots
+scratch $D
+wait 20
+workspace animate
+wait 10
+select M_Jaw
+wait 4
+key f
+wait 30
+drag 0.7425 0.3924 0.7525 0.3924 20
+wait 30
+menu 0.49 0.64
+wait 10
+tap menu row:Fix_the_shape_here
+until tool studio task=sculpt state=ready
+until tool studio pose=known
+expect tool studio shape=jaw_open_22 way=0.86
+save $D/open.ppm
+keep points
+hand pen 0.6
+command studio.size 45
+hover 0.49 0.64
+press 0.49 0.64
+move 0.495 0.65
+move 0.50 0.66
+move 0.505 0.67
+move 0.51 0.68
+wait 4
+expect tool studio stroke=yes
+save $D/pull.ppm
+release 0.51 0.68
+until tool studio undo=2 landing=no
+wait 10
+expect tool studio short=0
+expect points moved 0.1
+put strokes
+until tool studio strokes=0 landing=no
+wait 10
+expect tool studio short=0
+expect stage moved 0.1
+save $D/pulled.ppm
+hand finger
+command studio.before on
+wait 30
+save $D/before.ppm
+command studio.before off
+wait 20
+command studio.shape.go
+until tool studio way=1.00
+wait 30
+expect tool studio weight=1.000
+save $D/gone.ppm
+
+# Its name, typed in the field over it. Another layer defines this one, so
+# the stage turns it down, says why and leaves the brush as it was.
+command studio.shape.rename
+wait 10
+save $D/naming.ppm
+type _b
+wait 30
+save $D/unnamed.ppm
+expect tool studio shape=jaw_open_22 state=ready undo=3 landing=no
+hand pen 0.6
+hover 0.51 0.67
+press 0.51 0.67
+move 0.51 0.66
+move 0.51 0.65
+expect tool studio stroke=yes
+release 0.51 0.65
+until tool studio undo=4 landing=no
+
+# One made here takes it.
+hand finger
+command studio.scrub 0.5
+until tool studio undo=5 landing=no
+wait 30
+command studio.shape.new
+until tool studio undo=6 state=ready landing=no
+wait 20
+command studio.shape.rename
+wait 4
+type _b
+until tool studio undo=7 landing=no
+wait 20
+report
+save $D/named.ppm

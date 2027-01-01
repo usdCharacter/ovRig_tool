@@ -9,11 +9,12 @@
 
 use ovrig_core::{Panel, Session};
 use ovrig_input::{Gesture, KeyChord, TextInput};
-use ovrig_overlay::{MenuItem, MenuRow};
+use ovrig_overlay::{MarkingMenu, MenuContent, MenuItem, MenuRow, TextField};
 use ovrig_scene::Scene;
 use ovrig_types::{Rect, Result, Vec2};
 use ovrig_viewport::{ViewState, Viewport};
 
+pub mod ahead;
 pub mod anim_layers;
 pub mod assistant;
 pub mod avar;
@@ -29,17 +30,22 @@ pub mod key_shift;
 mod lasso;
 pub mod layer_opinions;
 pub mod layer_stack;
+mod mesh_in_hand;
 mod mesh_loops;
 mod mesh_marks;
+pub mod munge;
 pub mod noodles;
 pub mod onion_skin;
 pub mod operators;
 pub mod outliner;
 pub mod picker;
 pub mod playblast;
+pub mod preferences;
 pub mod profiler;
+pub mod remembered;
 pub mod shape_editor;
 pub mod space_switch;
+pub mod studio;
 pub mod subsets;
 pub mod touch_pose;
 pub mod weights;
@@ -72,6 +78,15 @@ pub struct ToolContext<'a> {
     pub view: &'a ViewState,
 }
 
+/// What a brush changes of the mesh in hand ([`Tool::brushes`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Brushed {
+    /// How a mover's joints or its own weight share the points.
+    Weights,
+    /// The points themselves, or a shape's.
+    Points,
+}
+
 /// A tool.
 pub trait Tool {
     /// Catalogue entry.
@@ -94,6 +109,60 @@ pub trait Tool {
     /// rows say about the selection, which is what the menu was aimed at.
     fn menu_opening(&mut self, _ctx: &mut ToolContext<'_>) {}
 
+    /// The tool has been kept while another stage took the place of its own:
+    /// it lets go of everything that was that stage's.
+    fn stage_opened(&mut self) {}
+
+    /// Whether a gesture begins work on what is still being made ready away
+    /// from the thread that draws. It is given again a frame later, with all
+    /// that came after it, until this says no: nothing waits on that thread,
+    /// and nothing the hand did is lost.
+    fn not_yet(&mut self, _ctx: &mut ToolContext<'_>, _gesture: &Gesture) -> bool {
+        false
+    }
+
+    /// Whether the gesture just given to the tool begins work that turned out
+    /// not to be ready after all ([`Tool::not_yet`] is asked first, and the
+    /// answer can change by the time the work begins): nothing was done, and
+    /// it is given again as if that had said so. Tells it once.
+    fn put_off(&mut self) -> bool {
+        false
+    }
+
+    /// Whether a command of the tool's asks for what is still being read away
+    /// from the thread that draws. It is given again a frame later, before
+    /// anything done after it, until this says no.
+    fn not_now(&mut self, _ctx: &mut ToolContext<'_>, _command: &str) -> bool {
+        false
+    }
+
+    /// The workspace has been left for one without this tool, so nothing the
+    /// tool holds ahead of the stage may stay: no drag, stroke or preview.
+    /// Asked once a frame until it returns that nothing is left; an edit on
+    /// its way to the stage can keep something up until it is there.
+    fn put_away(&mut self, ctx: &mut ToolContext<'_>) -> Result<bool> {
+        self.on_gesture(ctx, &Gesture::Cancel)?;
+        Ok(true)
+    }
+
+    /// The tool's own wheel for a menu asked for here, in place of the
+    /// workspace's: that of the brush it has in hand, on what the brush
+    /// works on.
+    fn menu_instead(
+        &mut self,
+        _ctx: &mut ToolContext<'_>,
+        _position: Vec2,
+        _device: ovrig_types::PointerDevice,
+    ) -> Option<MarkingMenu> {
+        None
+    }
+
+    /// What the tool's own wheel, which is open, now says: a setting on it
+    /// was chosen.
+    fn menu_again(&self) -> Option<MenuContent> {
+        None
+    }
+
     /// A marking-menu command addressed to this tool. Returns true when the
     /// tool handled it.
     fn on_command(&mut self, _ctx: &mut ToolContext<'_>, _command: &str) -> Result<bool> {
@@ -103,6 +172,66 @@ pub trait Tool {
     /// A gesture the viewport did not consume. Returns true when consumed.
     fn on_gesture(&mut self, _ctx: &mut ToolContext<'_>, _gesture: &Gesture) -> Result<bool> {
         Ok(false)
+    }
+
+    /// Whether a finger, the pen or a button that comes down here is the
+    /// tool's own from the first: a button of its panel that is held, say.
+    /// The tool is then sent [`Gesture::Press`], [`Gesture::Carry`] as it
+    /// moves and, whatever comes between, [`Gesture::Release`], at once and
+    /// while a commit has the scene too, so none may need it. Not [`Tool::grabs`], which is asked only as a
+    /// drag begins and leaves a finger free to pinch.
+    fn claims_press(
+        &mut self,
+        _ctx: &mut ToolContext<'_>,
+        _position: Vec2,
+        _device: ovrig_types::PointerDevice,
+    ) -> bool {
+        false
+    }
+
+    /// Whether a hand that comes down here draws from the first, with no way
+    /// to go before it is a drag: a brush is in hand, on what it works on,
+    /// and a tap would leave a dab too. Asked while a commit has the scene too, so it may not need it.
+    fn draws_at(&mut self, _ctx: &mut ToolContext<'_>, _begins: &Gesture) -> bool {
+        false
+    }
+
+    /// Whether the tool has a stroke under way that a second finger takes
+    /// back when it comes within a quarter second of the drag's beginning:
+    /// the tool is sent [`Gesture::Cancel`] in place of
+    /// [`Gesture::DragEnd`]. For a brush, whose first dabs a hand about to
+    /// pinch makes by mistake. Only a finger's stroke ends so.
+    fn takes_back(&self) -> bool {
+        false
+    }
+
+    /// Whose brush stroke is under way, the hand still down. The tool then
+    /// takes the drags other hands begin and does nothing with them, so it is
+    /// not sent [`Gesture::Cancel`] when the platform takes one of those away.
+    fn strokes(&self) -> Option<ovrig_types::PointerDevice> {
+        None
+    }
+
+    /// What the tool has a mesh in hand for its brushes to change, so that
+    /// another stroke is likely at any moment. Work nobody asked for, which
+    /// the stroke's commit would wait for, is then left.
+    fn brushes(&self) -> Option<Brushed> {
+        None
+    }
+
+    /// Something is about to happen that has to come after what a hand has
+    /// let go of: an undo, a command. A tool that is still at work on such a
+    /// thing over the frames finishes it now.
+    fn settle(&mut self, _ctx: &mut ToolContext<'_>) -> Result<()> {
+        Ok(())
+    }
+
+    /// Whether the tool takes this tap or beginning of a drag, and what
+    /// comes of it, with nothing asked of the scene. The app then gives it
+    /// the gesture while a commit has the scene, and holds every other
+    /// until it is back.
+    fn goes_on(&mut self, _ctx: &mut ToolContext<'_>, _gesture: &Gesture) -> bool {
+        false
     }
 
     /// Whether a drag begun at `position` would take one of the tool's own
@@ -128,6 +257,19 @@ pub trait Tool {
     fn on_text(&mut self, _ctx: &mut ToolContext<'_>, _input: &TextInput) -> Result<bool> {
         Ok(false)
     }
+
+    /// The text fields the tool drew last, in the viewport or in the window
+    /// `window` of a panel of its own, each with whether it has the keyboard.
+    /// The app edits them by pointer: a press places the caret, a drag
+    /// selects, the X clears. One that is on show without the keyboard is
+    /// listed for its X, and is opened by [`Tool::focus_field`].
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        Vec::new()
+    }
+
+    /// Gives the keyboard to a field that is on show without it, by its
+    /// place among [`Tool::text_fields`].
+    fn focus_field(&mut self, _window: Option<Panel>, _field: usize) {}
 
     /// Whether the tool has an editor focused that takes every key: the
     /// arrows, Ctrl chords and the rest go to [`Tool::on_key`] and no
@@ -265,7 +407,10 @@ impl Tool for Planned {
 
 /// Every tool, in routing order: gestures go to the first tool that takes
 /// them, so the graph editor and the node graph, which cover the viewport
-/// while they are open, come first, then the picker, the avar HUD and the layer stack,
+/// while they are open, come first, then the property editor, whose panel
+/// is in front of the rest and which draws on a mesh whose points are open,
+/// then Shape Studio, which has the whole skin while a brush is in hand,
+/// then the picker, the avar HUD and the layer stack,
 /// whose panels sit over the scene, then the motion trails, whose dots
 /// are small things in front of the character, then the control wires,
 /// which take taps on a wire, then touch posing, which takes taps on
@@ -279,6 +424,8 @@ pub fn catalogue() -> Vec<Box<dyn Tool>> {
     vec![
         graph_editor::tool(),
         noodles::tool(),
+        munge::tool(),
+        studio::tool(),
         picker::tool(),
         avar::tool(),
         anim_layers::tool(),
@@ -300,6 +447,7 @@ pub fn catalogue() -> Vec<Box<dyn Tool>> {
         layer_stack::tool(),
         layer_opinions::tool(),
         composition_arcs::tool(),
+        preferences::tool(),
         file::tool(),
         assistant::tool(),
     ]

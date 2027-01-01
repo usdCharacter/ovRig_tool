@@ -1,0 +1,127 @@
+# For ovrtx: drags a value of each kind that is handed to the renderer by
+# itself (a light, a size, a shader's input, an array of colours, a transform
+# and a mesh's points) and saves the window with the finger still down
+# (live*_held.ppm) and once the edit has landed (live*_landed.ppm). Each pair
+# should show the same, and differ from the picture before it. The check reads
+# no pixels: look at the pictures. It needs an RTX GPU, so CI never runs it.
+#
+#   ovrig --layer checks/live_rtx.usda --backend ovrtx --size 1600x900 \
+#         --script checks/live_rtx.script
+#
+# Edits are left unsaved: the stage on disk is as it was.
+
+L = /World/Lamp
+B = /World/Set/Box
+S = /World/Paint/Surface
+
+wait 90
+workspace rig.rig
+wait 4
+command view.touches
+hand finger
+wait 60
+save live0_start.ppm
+
+# --- A light's intensity -------------------------------------------------------
+select $L
+command munge.open
+wait 60
+lap
+wait 60
+lap still
+stroke munge strip:inputs:intensity 14 0.12 0 held
+wait 40
+expect ahead $L inputs:intensity 800 700
+save live1_light_held.ppm
+lap
+lift munge strip:inputs:intensity 0.12 0
+wait 30
+lap light lands
+expect commit away
+save live1_light_landed.ppm
+
+# --- A shape's size ------------------------------------------------------------
+select $B
+wait 60
+stroke munge strip:size 14 0.09 0 held
+wait 40
+expect ahead $B size 5 1
+save live2_size_held.ppm
+lap
+lift munge strip:size 0.09 0
+wait 30
+lap size lands
+expect commit away
+save live2_size_landed.ppm
+
+# --- What a shader reads -------------------------------------------------------
+select $S
+wait 60
+stroke munge strip:inputs:diffuseColor 14 0.06 0 held
+wait 40
+save live3_shader_held.ppm
+lap
+lift munge strip:inputs:diffuseColor 0.06 0
+wait 30
+lap shader lands
+expect commit away
+save live3_shader_landed.ppm
+
+# --- An array of colours -------------------------------------------------------
+select $B
+wait 60
+stroke munge strip:primvars:displayColor 14 -0.06 0 held
+wait 40
+save live4_colour_held.ppm
+lap
+lift munge strip:primvars:displayColor -0.06 0
+wait 30
+lap colour lands
+expect commit away
+save live4_colour_landed.ppm
+
+# --- A transform and what is under it -------------------------------------------
+select /World/Set
+wait 60
+stroke munge strip:xformOp:translate 14 0.09 0 held
+wait 40
+save live5_place_held.ppm
+lap
+lift munge strip:xformOp:translate 0.09 0
+wait 30
+lap place lands
+expect commit away
+save live5_place_landed.ppm
+
+# --- A mesh's points, pulled by a corner ----------------------------------------
+select /World/Sheet
+wait 60
+tap munge name:points
+wait 60
+hand pen 0.8
+press 0.575 0.50
+move 0.577 0.47
+move 0.580 0.43
+move 0.585 0.38
+move 0.590 0.33
+move 0.595 0.28
+wait 40
+save live6_points_held.ppm
+lap
+release 0.595 0.28
+wait 30
+lap points lands
+expect commit away
+save live6_points_landed.ppm
+
+# --- Taken back ------------------------------------------------------------------
+hand finger
+key ctrl+z
+key ctrl+z
+key ctrl+z
+key ctrl+z
+key ctrl+z
+key ctrl+z
+wait 60
+expect commit away
+save live7_undone.ppm

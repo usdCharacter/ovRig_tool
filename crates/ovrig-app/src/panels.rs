@@ -24,10 +24,11 @@
 //! A window carried by its grip back onto its panel's place docks the
 //! panel, and so does closing the window ([`App::dock`]).
 
+use crate::fields::field_at;
 use crate::{App, Held};
 use ovrig_core::Panel;
 use ovrig_input::{Gesture, GestureRecognizer, KeyChord, TextInput};
-use ovrig_overlay::grip;
+use ovrig_overlay::{grip, layers, MarkingMenu, MenuOutcome};
 use ovrig_types::draw::DrawList;
 use ovrig_types::{PointerSample, Rect, Result, Rgba, Vec2};
 use ovrig_viewport::ViewState;
@@ -108,6 +109,8 @@ pub(crate) struct PanelView {
     list: DrawList,
     /// The draw list being built, kept for its allocations.
     scratch: DrawList,
+    /// The menu of a text field, while it is open.
+    pub(crate) menu: Option<MarkingMenu>,
     /// The next draw is handed over even when it is the last one: the
     /// window is new or was sized.
     fresh: bool,
@@ -221,6 +224,10 @@ impl App {
         if self.viewport.menu_open() || self.host.modal(&self.session) {
             return None;
         }
+        let mouse = ovrig_types::PointerDevice::Mouse;
+        if self.host.closer_at(&self.session, at, mouse).is_some() {
+            return None;
+        }
         self.session.undocked.grip_at(at, grip::HEIGHT)
     }
 
@@ -293,8 +300,18 @@ impl App {
                 return Ok(false);
             }
         }
-        if self.away() {
-            self.held.push(Held::Panel(panel, input));
+        if self.asks_to_close() {
+            // The question in the main window comes first.
+            return Ok(true);
+        }
+        if let PanelInput::Key(chord) = &input {
+            let types = self.panel_wants_text(panel) && !self.panel_wants_keys(panel);
+            if let Some(edit) = TextInput::from_chord(chord).filter(|_| types) {
+                return self.panel_input(panel, PanelInput::Text(edit));
+            }
+        }
+        if self.waits() {
+            self.wait_with(Held::Panel(panel, input));
             return Ok(true);
         }
         let Some(view) = self.panels.get_mut(&panel) else {
@@ -304,16 +321,15 @@ impl App {
         let taken = match input {
             PanelInput::Pointer(sample) => {
                 view.pointer_at = sample.position;
-                let gestures = view.recognizer.feed(&sample);
+                if self.field_pointer(Some(panel), &sample)? {
+                    return Ok(true);
+                }
+                let Some(view) = self.panels.get_mut(&panel) else {
+                    return Ok(false);
+                };
                 let mut taken = false;
-                for gesture in gestures {
-                    taken |= self.host.window_gesture(
-                        panel,
-                        &gesture,
-                        &mut self.session,
-                        self.scene.as_mut(),
-                        &state,
-                    )?;
+                for gesture in view.recognizer.feed(&sample) {
+                    taken |= self.panel_gesture(panel, &gesture)?;
                 }
                 taken
             }
@@ -322,13 +338,7 @@ impl App {
                     position: view.pointer_at,
                     lines,
                 };
-                self.host.window_gesture(
-                    panel,
-                    &wheel,
-                    &mut self.session,
-                    self.scene.as_mut(),
-                    &state,
-                )?
+                self.panel_gesture(panel, &wheel)?
             }
             PanelInput::Key(chord) => {
                 let taken = self.host.window_key(
@@ -340,27 +350,94 @@ impl App {
                 )?;
                 // Ctrl+Z, Space, F and the rest work from a panel's window
                 // as they do from the main one.
-                taken || self.key(&chord)?
+                taken || self.hotkey(&chord)?
             }
-            PanelInput::Text(text) => self.host.window_text(
-                panel,
-                &text,
-                &mut self.session,
-                self.scene.as_mut(),
-                &state,
-            )?,
+            PanelInput::Text(TextInput::Cancel) if view.menu.is_some() => {
+                view.menu = None;
+                true
+            }
+            PanelInput::Text(text) => {
+                let Some(text) = self.with_clipboard(Some(panel), &text) else {
+                    return Ok(true);
+                };
+                self.host.window_text(
+                    panel,
+                    &text,
+                    &mut self.session,
+                    self.scene.as_mut(),
+                    &state,
+                )?
+            }
             PanelInput::Focus(focused) => {
+                view.menu = None;
                 self.host.window_focus(&self.session, panel, focused);
                 true
             }
         };
-        self.launch()?;
         Ok(taken)
+    }
+
+    /// A frame at `now` sees what is down in the panels' windows. Not one
+    /// drawn without the scene, for which their input waits.
+    pub(crate) fn see_panels(&mut self, now: f64) -> Result<()> {
+        let (host, timeline, session) = (&self.host, &self.timeline, &self.session);
+        let mut held = Vec::new();
+        for (panel, view) in &mut self.panels {
+            // Only a text field has a menu there.
+            let gestures = view.recognizer.tick(now, |at| {
+                let on = (at, ovrig_types::PointerDevice::Touch);
+                field_at(host, timeline, session, Some(*panel), on).is_some()
+            });
+            held.extend(gestures.into_iter().map(|gesture| (*panel, gesture)));
+        }
+        for (panel, gesture) in held {
+            self.panel_gesture(panel, &gesture)?;
+        }
+        Ok(())
+    }
+
+    /// A gesture in a panel's window: a text field's, or its menu's, or the
+    /// panel's.
+    fn panel_gesture(&mut self, panel: Panel, gesture: &Gesture) -> Result<bool> {
+        if self.field_gesture(Some(panel), gesture)? {
+            return Ok(true);
+        }
+        let Some(view) = self.panels.get_mut(&panel) else {
+            return Ok(false);
+        };
+        let state = view.view();
+        if let Some(menu) = &mut view.menu {
+            match menu.handle(gesture) {
+                MenuOutcome::Open => {}
+                MenuOutcome::Dismissed => view.menu = None,
+                MenuOutcome::Chosen(id) | MenuOutcome::Applied(id) => {
+                    view.menu = None;
+                    self.chosen_for_field(Some(panel), &id)?;
+                }
+            }
+            return Ok(true);
+        }
+        self.host.window_gesture(
+            panel,
+            gesture,
+            &mut self.session,
+            self.scene.as_mut(),
+            &state,
+        )
+    }
+
+    /// Whether a drag is under way in a panel's own window.
+    pub(crate) fn panels_in_hand(&self) -> bool {
+        self.panels.values().any(|view| view.recognizer.dragging())
     }
 
     /// What a panel's window shows, when it differs from what it showed
     /// last: `None` when nothing changed and the window keeps its picture.
     pub fn panel_draw(&mut self, panel: Panel) -> Result<Option<&DrawList>> {
+        // With the scene away the window keeps its picture.
+        if self.busy() {
+            return Ok(None);
+        }
         let Some(view) = self.panels.get_mut(&panel) else {
             return Ok(None);
         };
@@ -377,6 +454,9 @@ impl App {
         let Some(view) = self.panels.get_mut(&panel) else {
             return Ok(None);
         };
+        if let Some(menu) = &view.menu {
+            menu.draw(&mut list, layers::MENU);
+        }
         if list == view.list && !view.fresh {
             view.scratch = list;
             return Ok(None);
@@ -442,6 +522,9 @@ impl App {
 
     /// Where something on a panel is in its window, for a script to tap.
     pub fn panel_target(&mut self, panel: Panel, what: &str) -> Option<Vec2> {
+        if let Some(what) = what.strip_prefix("field:") {
+            return self.field_target(Some(panel), what);
+        }
         let (width, height) = self.panels.get(&panel)?.size;
         let rect = Rect::from_xywh(0.0, 0.0, width as f32, height as f32);
         self.host.window_target(&self.session, panel, rect, what)
@@ -633,5 +716,174 @@ mod tests {
         app.frame(0.4, 1.0 / 60.0).unwrap();
         assert!(app.panel_windows().is_empty());
         assert!(app.target("outliner", "grip").is_some());
+    }
+
+    /// Every panel there is: the workspace, what is selected, the commands
+    /// that open it, its tool and what the command `panel.close` is told.
+    const EVERY: [(&str, &str, &[&str], &str); 19] = [
+        ("animate", "/Rig/Arm_L/hand_ctl", &[], "avar"),
+        ("animate", "/Rig/Arm_L/hand_ctl", &[], "anim_layers"),
+        ("animate", "/Rig/Arm_L/hand_ctl", &["munge.open"], "munge"),
+        ("animate", "", &["picker.toggle"], "picker"),
+        ("animate", "", &["graph_editor.toggle"], "graph_editor"),
+        (
+            "animate",
+            "",
+            &["graph_editor.toggle", "graph_editor.dock"],
+            "graph_editor",
+        ),
+        ("animate", "", &["file.open"], "file"),
+        ("animate", "", &["file.live"], "file"),
+        ("rig.prim_layer", "", &[], "outliner"),
+        ("rig.prim_layer", "", &[], "layer_stack"),
+        (
+            "rig.prim_layer",
+            "/Rig/Arm_L/hand_ctl",
+            &[],
+            "layer_opinions",
+        ),
+        ("rig.prim_layer", "/Model/Body", &[], "composition_arcs"),
+        ("rig.prim_layer", "", &["file.edit_text"], "file"),
+        ("rig.rig", "/Model/Body", &[], "deformer_toggles"),
+        ("rig.rig", "/Model/Body", &[], "shape_editor"),
+        (
+            "rig.rig",
+            "/Model/Body",
+            &["exec_stack.toggle"],
+            "exec_stack",
+        ),
+        ("rig.rig", "/Model/Body", &["profiler.toggle"], "profiler"),
+        ("rig.graph", "", &[], "noodles"),
+        ("animate", "", &["preferences.toggle"], "preferences"),
+    ];
+
+    fn touch(app: &mut App, device: PointerDevice, phase: PointerPhase, at: Vec2) {
+        let sample = PointerSample::new(device, phase, 7, 0.0, at.x, at.y);
+        app.pointer(&sample).unwrap();
+    }
+
+    fn frames(app: &mut App, count: usize) {
+        for _ in 0..count {
+            app.frame(app.clock + 0.02, 0.02).unwrap();
+            app.wait_for_commits().unwrap();
+        }
+    }
+
+    /// The null app with a panel of [`EVERY`] open.
+    fn opened((workspace, path, commands, tool): (&str, &str, &[&str], &str)) -> App {
+        let mut app = app();
+        app.command(&format!("workspace.{workspace}")).unwrap();
+        if !path.is_empty() {
+            let prim = app.scene.path_id(path).unwrap();
+            let selection = &mut app.session.selection;
+            selection.apply(ovrig_core::SelectMode::Replace, &[prim]);
+        }
+        frames(&mut app, 3);
+        for command in commands {
+            app.command(command).unwrap();
+            frames(&mut app, 12);
+        }
+        assert!(
+            app.host.closers().iter().any(|x| x.tool == tool),
+            "{tool} has no X in {workspace}"
+        );
+        app
+    }
+
+    #[test]
+    fn every_panel_has_an_x_at_its_top_right_and_it_closes_with_each_device() {
+        use PointerDevice::{Mouse, Pen, Touch};
+        for (panel, device) in EVERY.iter().zip([Mouse, Touch, Pen].into_iter().cycle()) {
+            let tool = panel.3;
+            let mut app = opened(*panel);
+            // What a tool claims of the pane is a panel with an X, but for
+            // the small notch that names the layer edited.
+            for (tool, part) in app.host.panels() {
+                let its = |x: &&ovrig_overlay::Closer| x.tool == *tool;
+                let notch = *tool == "layer_stack" && part.height() < 80.0;
+                assert!(
+                    notch || app.host.closers().iter().any(|x| its(&x)),
+                    "{tool} claims {part:?} and has no X"
+                );
+            }
+            let xs = app.host.closers().to_vec();
+            for x in &xs {
+                let r = x.panel;
+                assert!(r.contains(x.at), "{}: {r:?} {:?}", x.tool, x.at);
+                assert!(r.max.x - x.at.x <= 27.0 && x.at.y - r.min.y <= 70.0);
+            }
+            let x = xs.iter().find(|x| x.tool == tool).unwrap();
+            assert_eq!(app.target(tool, &x.what), Some(x.at));
+            let selected = app.selected_names();
+
+            // Slid off, it stays; let go on it, it closes and nothing under
+            // it is touched.
+            let there = |app: &App| app.host.closers().iter().any(|y| y.command == x.command);
+            touch(&mut app, device, PointerPhase::Down, x.at);
+            let off = Vec2::new(x.at.x - 60.0, x.at.y + 60.0);
+            touch(&mut app, device, PointerPhase::Move, off);
+            touch(&mut app, device, PointerPhase::Up, off);
+            frames(&mut app, 2);
+            assert!(there(&app), "{tool} closed though the pointer slid off");
+            touch(&mut app, device, PointerPhase::Down, x.at);
+            touch(&mut app, device, PointerPhase::Cancel, x.at);
+            frames(&mut app, 2);
+            assert!(there(&app), "{tool} closed though the touch was taken away");
+            touch(&mut app, device, PointerPhase::Down, x.at);
+            touch(&mut app, device, PointerPhase::Up, x.at);
+            frames(&mut app, 12);
+            assert!(!there(&app), "{tool} is still there");
+            assert_eq!(app.selected_names(), selected);
+
+            // What only the menu can bring back has a row there that does.
+            if let Some(back) = &x.back {
+                let row = |app: &App| {
+                    let rows = app.host.menu_rows(&app.session);
+                    rows.iter().any(|row| row.id == back.command)
+                };
+                assert!(row(&app), "{tool} has no way back");
+                app.command(&back.command).unwrap();
+                frames(&mut app, 3);
+                assert!(there(&app) && !row(&app), "{tool} did not come back");
+                app.command(&format!("panel.close {tool}")).unwrap();
+                frames(&mut app, 12);
+                assert!(!there(&app), "{tool}: panel.close");
+            }
+        }
+    }
+
+    #[test]
+    fn an_x_works_while_the_scene_is_away_and_not_with_the_other_buttons() {
+        let mut app = opened(EVERY[8]);
+        let x = app.host.closers()[0].clone();
+        let mut sample = PointerSample::new(
+            PointerDevice::Mouse,
+            PointerPhase::Down,
+            0,
+            0.0,
+            x.at.x,
+            x.at.y,
+        );
+        sample.buttons.secondary = true;
+        assert!(!app.closer_pointer(&sample).unwrap());
+        let tx = app.scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        let commit = ovrig_core::Transaction {
+            label: "Move".into(),
+            commands: vec![ovrig_core::Command::SetValues {
+                attribute: tx,
+                time: f64::NAN,
+                values: vec![1.0],
+            }],
+        };
+        app.session.commit(commit, false);
+        app.frame(app.clock + 0.02, 0.02).unwrap();
+        assert!(app.busy());
+        mouse(&mut app, PointerPhase::Down, x.at);
+        mouse(&mut app, PointerPhase::Up, x.at);
+        assert!(app.busy(), "nothing waited");
+        assert!(!app.host.closers().iter().any(|y| y.tool == x.tool));
+        app.wait_for_commits().unwrap();
+        frames(&mut app, 2);
+        assert!(!app.host.closers().iter().any(|y| y.tool == x.tool));
     }
 }

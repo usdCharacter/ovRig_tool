@@ -7,7 +7,7 @@ ovRig itself. The first two only rebuild when their pins move.
 
 - **usdRig**, as a git submodule at `extern/usdRig`, pinned to one commit.
   ovRig links the RigExec SDK that usdRig installs (`find_package(rigExec
-  0.2 CONFIG)`, targets `rigExec::rigExec` and `rigExec::rigExecScene`),
+  0.3 CONFIG)`, targets `rigExec::rigExec` and `rigExec::rigExecScene`),
   and reads three more things from the checkout: one source file,
   `libs/rigExecImaging/touchPoseMesh.cpp`, that `ovrigScene` compiles so it
   need not link Hydra, and the example rigs and test fixtures the checks and

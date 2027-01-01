@@ -57,12 +57,34 @@ pub struct ovrig_points_span_t {
 }
 
 #[repr(C)]
+pub struct ovrig_value_write_t {
+    pub prim: ovrig_path_id_t,
+    pub name: ovrig_str_t,
+    pub type_name: ovrig_str_t,
+    pub numbers: *const f64,
+    pub number_count: u64,
+    pub texts: *const ovrig_str_t,
+    pub text_count: u32,
+}
+
+#[repr(C)]
 pub struct ovrig_primvar_span_t {
     pub prim: ovrig_path_id_t,
     pub name: ovrig_str_t,
     pub values: *const f32,
     pub value_count: u32,
     pub components: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ovrig_bad_rig_t {
+    pub rig: ovrig_path_id_t,
+    pub fault: i32,
+    pub mesh: ovrig_path_id_t,
+    pub point_count: u32,
+    pub stands: bool,
+    pub reason: ovrig_str_t,
 }
 
 #[repr(C)]
@@ -183,6 +205,7 @@ pub struct ovrig_time_range_t {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct ovrig_value_override_t {
     pub attribute: ovrig_path_id_t,
     pub values: *const f64,
@@ -222,6 +245,10 @@ impl Default for ovrig_control_frame_t {
 pub type ovrig_rig_role_t = i32;
 pub type ovrig_change_kind_t = i32;
 pub type ovrig_frame_state_t = i32;
+pub type ovrig_compile_state_t = i32;
+pub const OVRIG_COMPILE_NONE: ovrig_compile_state_t = 0;
+pub const OVRIG_COMPILE_RUNNING: ovrig_compile_state_t = 1;
+pub const OVRIG_COMPILE_DONE: ovrig_compile_state_t = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -395,6 +422,20 @@ pub const OVRIG_VALUE_SAMPLES: ovrig_value_source_t = 3;
 pub const OVRIG_VALUE_SPLINE: ovrig_value_source_t = 4;
 /// Value clips.
 pub const OVRIG_VALUE_CLIPS: ovrig_value_source_t = 5;
+
+/// How an attribute's value is laid out (`ovrig_value_info_t`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ovrig_value_info_t {
+    pub stride: u32,
+    pub length: u32,
+    pub array: bool,
+    pub has_low: bool,
+    pub has_high: bool,
+    pub strict: bool,
+    pub low: f64,
+    pub high: f64,
+}
 
 /// A property of a prim (`ovrig_property_info_t`). The strings stay valid
 /// until the next call into the scene.
@@ -836,6 +877,7 @@ pub const OVRIG_WEIGHT_SET_FALLOFF: ovrig_weight_op_t = 7;
 pub const OVRIG_WEIGHT_SET_VALUES: ovrig_weight_op_t = 8;
 /// A static weight's sparse values.
 pub const OVRIG_WEIGHT_SET_SPARSE: ovrig_weight_op_t = 9;
+pub const OVRIG_WEIGHT_BIND: ovrig_weight_op_t = 10;
 
 /// The drawn mesh a ray met first (`ovrig_mesh_hit_t`).
 #[repr(C)]
@@ -847,6 +889,452 @@ pub struct ovrig_mesh_hit_t {
     pub edge: [u32; 2],
     pub position: [f64; 3],
     pub distance: f64,
+}
+
+/// A mesh in hand (`ovrig_sculpt_t`).
+#[repr(C)]
+pub struct ovrig_sculpt_t {
+    _opaque: [u8; 0],
+}
+
+/// Opaque: a stroke that the stage is asked about.
+#[repr(C)]
+pub struct ovrig_trial_t {
+    _opaque: [u8; 0],
+}
+
+/// Opaque: how a shape stands in a pose, while it is found.
+#[repr(C)]
+pub struct ovrig_standing_t {
+    _opaque: [u8; 0],
+}
+
+/// `ovrig_sculpt_target_t`.
+pub type ovrig_sculpt_target_t = i32;
+/// A mesh's own points.
+pub const OVRIG_SCULPT_POINTS: ovrig_sculpt_target_t = 0;
+/// A static weight's values.
+pub const OVRIG_SCULPT_WEIGHTS: ovrig_sculpt_target_t = 1;
+/// A skin influence's weights.
+pub const OVRIG_SCULPT_INFLUENCE: ovrig_sculpt_target_t = 2;
+/// A blend shape's sample, in the pose shown.
+pub const OVRIG_SCULPT_SHAPE: ovrig_sculpt_target_t = 3;
+
+/// `ovrig_scene_sculpt_sync`: the points are shown elsewhere.
+pub const OVRIG_SCULPT_MOVED: u32 = 1;
+/// `ovrig_scene_sculpt_sync`: the values are others.
+pub const OVRIG_SCULPT_VALUES: u32 = 2;
+
+/// What to take in hand (`ovrig_sculpt_desc_t`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_sculpt_desc_t {
+    pub abi_version: u32,
+    pub target: ovrig_sculpt_target_t,
+    pub prim: ovrig_path_id_t,
+    pub node: ovrig_path_id_t,
+    pub samples: *const ovrig_path_id_t,
+    pub influences: *const u32,
+    pub count: u32,
+    pub time: f64,
+}
+
+/// `ovrig_sculpt_info_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ovrig_sculpt_info_t {
+    pub mesh: ovrig_path_id_t,
+    pub point_count: u32,
+    pub face_count: u32,
+    pub components: u32,
+    pub deformed: bool,
+    pub bounds_min: [f64; 3],
+    pub bounds_max: [f64; 3],
+}
+
+/// `ovrig_sculpt_hit_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ovrig_sculpt_hit_t {
+    pub face: u32,
+    pub point: u32,
+    pub position: [f64; 3],
+    pub normal: [f64; 3],
+    pub distance: f64,
+}
+
+/// `ovrig_sculpt_reach_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_sculpt_reach_t {
+    pub points: *const u32,
+    pub distances: *const f32,
+    pub count: u32,
+    pub rim: *const f32,
+    pub rim_count: u32,
+}
+
+/// `ovrig_skin_rows_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_skin_rows_t {
+    pub point_count: u32,
+    pub slots: u32,
+    pub influences: *const i32,
+    pub weights: *const f32,
+}
+
+/// `ovrig_brush_t`. `kind` and `distance` are C enums: int-sized.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_brush_t {
+    pub kind: i32,
+    pub distance: i32,
+    pub radius: f32,
+    pub strength: f32,
+    pub hardness: f32,
+    pub curve: *const f32,
+    pub curve_count: u32,
+    pub spacing: f32,
+    pub dabs_per_second: f32,
+    pub pressure_to_radius: f32,
+    pub pressure_to_strength: f32,
+    pub tilt_to_stretch: f32,
+    pub front_faces_only: bool,
+    pub invert: bool,
+    pub iterations: u32,
+    pub preserve_volume: bool,
+    pub plane_offset: f32,
+    pub value: f32,
+    pub end_value: f32,
+    pub accumulate: bool,
+    pub normalise: bool,
+    pub all_influences: bool,
+    pub locked: *const u32,
+    pub locked_count: u32,
+    pub mirror: u32,
+}
+
+/// `ovrig_sculpt_mirror_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_sculpt_mirror_t {
+    pub paired: u32,
+    pub seam: u32,
+    pub unmatched: u32,
+    pub influence_count: u32,
+    pub influences: *const u32,
+}
+
+/// `ovrig_skin_share_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ovrig_skin_share_t {
+    pub influence: u32,
+    pub points: u32,
+    pub mean: f32,
+    pub most: f32,
+}
+
+/// `ovrig_brush_sample_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ovrig_brush_sample_t {
+    pub position: [f64; 3],
+    pub normal: [f64; 3],
+    pub view: [f64; 3],
+    pub tilt: [f64; 3],
+    pub pressure: f32,
+    pub amount: f32,
+    pub time: f64,
+}
+
+/// `ovrig_sculpt_change_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_sculpt_change_t {
+    pub indices: *const u32,
+    pub values: *const f32,
+    pub count: u32,
+}
+
+/// `ovrig_stroke_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_stroke_t {
+    pub target: ovrig_sculpt_desc_t,
+    pub point_count: u32,
+    pub indices: *const u32,
+    pub before: *const f32,
+    pub after: *const f32,
+    pub count: u32,
+    pub normalise: bool,
+    pub dabs: u32,
+    pub reached: u32,
+    pub masked: u32,
+    pub locked: u32,
+    pub unnormalized: u32,
+    pub seconds: f64,
+    pub slots: u32,
+    pub row_influences_before: *const i32,
+    pub row_weights_before: *const f32,
+    pub row_influences_after: *const i32,
+    pub row_weights_after: *const f32,
+    pub locks: *const u32,
+    pub lock_count: u32,
+    pub pose: u64,
+    pub own: *const ovrig_shape_deltas_t,
+    pub own_count: u32,
+}
+
+/// `ovrig_sculpt_result_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_sculpt_result_t {
+    pub touched: u32,
+    pub skipped: u32,
+    pub rebased: u32,
+    pub max_error: f64,
+    pub reason: ovrig_str_t,
+    pub unreached: *const u32,
+    pub unreached_count: u32,
+    pub spill: f64,
+}
+
+/// `ovrig_refused_shape_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_refused_shape_t {
+    pub sample: ovrig_path_id_t,
+    pub reason: ovrig_str_t,
+}
+
+/// `ovrig_sculpt_pose_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_sculpt_pose_t {
+    pub effect: f32,
+    pub singular_count: u32,
+    pub singular: *const u32,
+    pub limited: *const u32,
+    pub limited_count: u32,
+    pub part_count: u32,
+    pub parts: *const f32,
+    pub refused: *const ovrig_refused_shape_t,
+    pub refused_count: u32,
+    pub seconds: f64,
+}
+
+/// `ovrig_shape_sample_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_shape_sample_t {
+    pub prim: ovrig_path_id_t,
+    pub activation: f32,
+}
+
+/// `ovrig_shape_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_shape_t {
+    pub prim: ovrig_path_id_t,
+    pub weight_attr: ovrig_path_id_t,
+    pub driver: ovrig_path_id_t,
+    pub combined: *const ovrig_path_id_t,
+    pub samples: *const ovrig_shape_sample_t,
+    pub combined_count: u32,
+    pub sample_count: u32,
+    pub weight: f32,
+    pub on: bool,
+    pub interpolator: ovrig_path_id_t,
+    pub partner: ovrig_path_id_t,
+}
+
+/// `ovrig_control_value_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_control_value_t {
+    pub attribute: ovrig_path_id_t,
+    pub value: f64,
+}
+
+/// `ovrig_refused_control_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_refused_control_t {
+    pub attribute: ovrig_path_id_t,
+    pub reason: ovrig_str_t,
+}
+
+/// `ovrig_pose_goal_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_pose_goal_t {
+    pub values: *const ovrig_control_value_t,
+    pub refused: *const ovrig_refused_control_t,
+    pub value_count: u32,
+    pub refused_count: u32,
+    pub weight: f32,
+    pub recorded_weight: f32,
+}
+
+/// `ovrig_shape_op_t`.
+pub type ovrig_shape_op_t = i32;
+/// An empty shape.
+pub const OVRIG_SHAPE_CREATE: ovrig_shape_op_t = 0;
+/// One a new pose drives.
+pub const OVRIG_SHAPE_CREATE_AT_POSE: ovrig_shape_op_t = 1;
+/// A sample between.
+pub const OVRIG_SHAPE_IN_BETWEEN: ovrig_shape_op_t = 2;
+/// Another name.
+pub const OVRIG_SHAPE_RENAME: ovrig_shape_op_t = 3;
+/// A copy.
+pub const OVRIG_SHAPE_DUPLICATE: ovrig_shape_op_t = 4;
+/// Takes a shape or a sample away.
+pub const OVRIG_SHAPE_REMOVE: ovrig_shape_op_t = 5;
+/// A weight made of others.
+pub const OVRIG_SHAPE_COMBINE: ovrig_shape_op_t = 6;
+/// Across the mesh.
+pub const OVRIG_SHAPE_MIRROR: ovrig_shape_op_t = 7;
+/// The controls to a pose.
+pub const OVRIG_SHAPE_GO_TO_POSE: ovrig_shape_op_t = 8;
+/// Offsets given.
+pub const OVRIG_SHAPE_PASTE: ovrig_shape_op_t = 9;
+/// The smallest dropped.
+pub const OVRIG_SHAPE_PRUNE: ovrig_shape_op_t = 10;
+/// Offsets longer or shorter.
+pub const OVRIG_SHAPE_SCALE: ovrig_shape_op_t = 11;
+/// On or off.
+pub const OVRIG_SHAPE_TURN: ovrig_shape_op_t = 12;
+
+/// `ovrig_shape_edit_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_shape_edit_t {
+    pub op: ovrig_shape_op_t,
+    pub prim: ovrig_path_id_t,
+    pub other: ovrig_path_id_t,
+    pub name: ovrig_str_t,
+    pub shapes: *const ovrig_path_id_t,
+    pub shape_count: u32,
+    pub axis: u32,
+    pub amount: f32,
+    pub flag: bool,
+    pub from_positive: bool,
+    pub to: *const ovrig_path_id_t,
+    pub names: *const ovrig_str_t,
+    pub deltas: *const ovrig_shape_deltas_t,
+    pub points: *const u32,
+    pub point_count: u32,
+}
+
+/// `ovrig_shape_deltas_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_shape_deltas_t {
+    pub points: *const u32,
+    pub offsets: *const f32,
+    pub count: u32,
+}
+
+/// `ovrig_shape_item_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_shape_item_t {
+    pub of: ovrig_path_id_t,
+    pub prim: ovrig_path_id_t,
+    pub shared: ovrig_path_id_t,
+    pub reason: ovrig_str_t,
+    pub touched: u32,
+    pub unmatched_count: u32,
+    pub unmatched: *const u32,
+}
+
+/// `ovrig_shape_result_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_shape_result_t {
+    pub reason: ovrig_str_t,
+    pub prim: ovrig_path_id_t,
+    pub pose: ovrig_path_id_t,
+    pub most_changed: ovrig_path_id_t,
+    pub largest_change: f32,
+    pub weight: f32,
+    pub item_count: u32,
+    pub items: *const ovrig_shape_item_t,
+}
+
+/// `ovrig_skin_clip_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_skin_clip_t {
+    pub influences: *const u32,
+    pub influence_count: u32,
+    pub mesh_points: u32,
+    pub points: *const u32,
+    pub weights: *const f32,
+    pub point_count: u32,
+}
+
+/// `ovrig_skin_op_t`.
+pub type ovrig_skin_op_t = i32;
+/// All their weight away.
+pub const OVRIG_SKIN_REMOVE: ovrig_skin_op_t = 0;
+/// The smallest dropped.
+pub const OVRIG_SKIN_PRUNE: ovrig_skin_op_t = 1;
+/// Evened out.
+pub const OVRIG_SKIN_SMOOTH: ovrig_skin_op_t = 2;
+/// Across the mesh.
+pub const OVRIG_SKIN_MIRROR: ovrig_skin_op_t = 3;
+/// Weights given.
+pub const OVRIG_SKIN_PASTE: ovrig_skin_op_t = 4;
+
+/// `ovrig_skin_edit_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_skin_edit_t {
+    pub op: ovrig_skin_op_t,
+    pub amount: f32,
+    pub mover: ovrig_path_id_t,
+    pub influences: *const u32,
+    pub locked: *const u32,
+    pub influence_count: u32,
+    pub locked_count: u32,
+    pub iterations: u32,
+    pub axis: u32,
+    pub from_positive: bool,
+    pub clip: *const ovrig_skin_clip_t,
+}
+
+/// `ovrig_skin_item_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_skin_item_t {
+    pub influence: u32,
+    pub touched: u32,
+    pub reason: ovrig_str_t,
+}
+
+/// `ovrig_skin_result_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_skin_result_t {
+    pub reason: ovrig_str_t,
+    pub items: *const ovrig_skin_item_t,
+    pub item_count: u32,
+    pub touched: u32,
+    pub unreached: *const u32,
+    pub unreached_count: u32,
+}
+
+/// `ovrig_firing_shape_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ovrig_firing_shape_t {
+    pub shape: ovrig_path_id_t,
+    pub pose: ovrig_path_id_t,
+    pub weight: f32,
+    pub offset: f32,
 }
 
 /// `ovrig_subset_element_t`.
@@ -872,6 +1360,50 @@ pub struct ovrig_subset_t {
     pub problem: ovrig_str_t,
     pub index_count: u32,
     pub reserved: u32,
+}
+
+/// An input of a material that a picture gives (`ovrig_map_t`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_map_t {
+    pub file: ovrig_str_t,
+    pub st: ovrig_str_t,
+    pub space: u32,
+    pub channel: u32,
+    pub wrap: [u32; 2],
+    pub scale: [f32; 4],
+    pub bias: [f32; 4],
+    pub place: [f32; 6],
+}
+
+/// A picture that has been read (`ovrig_picture_t`).
+#[repr(C)]
+pub struct ovrig_picture_t {
+    _private: [u8; 0],
+}
+
+/// What a material bound to a mesh says of its look (`ovrig_material_t`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_material_t {
+    pub prim: ovrig_path_id_t,
+    pub colour_from: ovrig_path_id_t,
+    pub opacity_from: ovrig_path_id_t,
+    pub colour: [f32; 3],
+    pub opacity: f32,
+    pub has_colour: bool,
+    pub varies: bool,
+    pub is_eye: bool,
+    pub iris: [f32; 2],
+    pub pupil: [f32; 2],
+    pub threshold: f32,
+    pub roughness: f32,
+    pub metallic: f32,
+    pub reserved: u32,
+    pub colour_map: ovrig_map_t,
+    pub opacity_map: ovrig_map_t,
+    pub roughness_map: ovrig_map_t,
+    pub metallic_map: ovrig_map_t,
 }
 
 /// `ovrig_subset_op_t`.
@@ -1811,6 +2343,17 @@ extern "C" {
         matrices: *const f64,
         count: u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_render_write_values(
+        renderer: *mut ovrig_renderer_t,
+        values: *const ovrig_value_write_t,
+        count: u32,
+        out_shown: *mut bool,
+    ) -> ovrig_status_t;
+    pub fn ovrig_render_release_values(
+        renderer: *mut ovrig_renderer_t,
+        values: *const ovrig_value_write_t,
+        count: u32,
+    ) -> ovrig_status_t;
     pub fn ovrig_render_notify_edits(
         renderer: *mut ovrig_renderer_t,
         paths: *const ovrig_str_t,
@@ -2039,6 +2582,7 @@ extern "C" {
     ) -> ovrig_status_t;
     pub fn ovrig_scene_close(scene: *mut ovrig_scene_t);
     pub fn ovrig_scene_last_error() -> ovrig_str_t;
+    pub fn ovrig_scene_end_process(code: i32);
     pub fn ovrig_scene_path_id(
         scene: *mut ovrig_scene_t,
         path: ovrig_str_t,
@@ -2068,6 +2612,10 @@ extern "C" {
         out: *mut ovrig_pose_packet_t,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_release_pose(scene: *mut ovrig_scene_t, packet: *const ovrig_pose_packet_t);
+    pub fn ovrig_scene_bad_rig(
+        scene: *mut ovrig_scene_t,
+        out_rig: *mut ovrig_bad_rig_t,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_pose_at(
         scene: *mut ovrig_scene_t,
         time: f64,
@@ -2094,6 +2642,11 @@ extern "C" {
         capacity: u32,
         out_count: *mut u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_lend(
+        scene: *mut ovrig_scene_t,
+        lent: bool,
+        out_breaches: *mut u64,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_set_overrides(
         scene: *mut ovrig_scene_t,
         overrides: *const ovrig_value_override_t,
@@ -2112,6 +2665,27 @@ extern "C" {
         end: f64,
         budget_ms: f64,
         out_warmed: *mut u64,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_warm_due(scene: *mut ovrig_scene_t, out_due: *mut u8) -> ovrig_status_t;
+    pub fn ovrig_scene_ready_edits(scene: *mut ovrig_scene_t) -> ovrig_status_t;
+    pub fn ovrig_scene_prepare_warm(scene: *mut ovrig_scene_t) -> ovrig_status_t;
+    pub fn ovrig_scene_warm_cost(scene: *mut ovrig_scene_t, out_ms: *mut f64) -> ovrig_status_t;
+    pub fn ovrig_scene_evaluate_later(scene: *mut ovrig_scene_t) -> ovrig_status_t;
+    pub fn ovrig_scene_hold_next(
+        scene: *mut ovrig_scene_t,
+        overrides: *const ovrig_value_override_t,
+        count: u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_compile(scene: *mut ovrig_scene_t, out_started: *mut bool)
+        -> ovrig_status_t;
+    pub fn ovrig_scene_compile_state(
+        scene: *const ovrig_scene_t,
+        out_state: *mut ovrig_compile_state_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_compiled(
+        scene: *mut ovrig_scene_t,
+        out_taken_back: *mut u32,
+        out_reason: *mut ovrig_str_t,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_control_frame(
         scene: *mut ovrig_scene_t,
@@ -2160,6 +2734,12 @@ extern "C" {
         capacity: u32,
         out_count: *mut u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_controls_drawn(
+        scene: *mut ovrig_scene_t,
+        controls: *const ovrig_path_id_t,
+        count: u32,
+        out_drawn: *mut u8,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_controls_visible(
         scene: *mut ovrig_scene_t,
         scope: ovrig_path_id_t,
@@ -2201,6 +2781,14 @@ extern "C" {
         capacity: u32,
         out_count: *mut u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_wires_stamp(
+        scene: *mut ovrig_scene_t,
+        out_stamp: *mut u64,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_layout_stamp(
+        scene: *mut ovrig_scene_t,
+        out_stamp: *mut u64,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_guide_lines(
         scene: *mut ovrig_scene_t,
         out_lines: *mut ovrig_guide_line_t,
@@ -2224,6 +2812,12 @@ extern "C" {
         origin: *const f64,
         direction: *const f64,
         out_hit: *mut ovrig_touch_hit_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_touch_trees(
+        scene: *mut ovrig_scene_t,
+        out_meshes: *mut u32,
+        out_ready: *mut u32,
+        out_built: *mut u64,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_mesh_cast(
         scene: *mut ovrig_scene_t,
@@ -2260,6 +2854,222 @@ extern "C" {
         rim_capacity: u32,
         out_rim_count: *mut u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_sculpt_open(
+        scene: *mut ovrig_scene_t,
+        desc: *const ovrig_sculpt_desc_t,
+        out_sculpt: *mut *mut ovrig_sculpt_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_sculpt_sync(
+        scene: *mut ovrig_scene_t,
+        sculpt: *mut ovrig_sculpt_t,
+        out_changed: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_sculpt_result(
+        scene: *mut ovrig_scene_t,
+        out_result: *mut ovrig_sculpt_result_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_shapes_ahead(
+        scene: *mut ovrig_scene_t,
+        mesh: ovrig_path_id_t,
+        out_standing: *mut *mut ovrig_standing_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_shapes_copy(
+        scene: *mut ovrig_scene_t,
+        of: ovrig_path_id_t,
+        milliseconds: f64,
+        out_state: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_sculpt_ahead(
+        scene: *mut ovrig_scene_t,
+        mesh: ovrig_path_id_t,
+        out_standing: *mut *mut ovrig_standing_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_shapes_ready(
+        scene: *mut ovrig_scene_t,
+        out_ready: *mut bool,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_shapes_done(
+        scene: *mut ovrig_scene_t,
+        out_standing: *mut *mut ovrig_standing_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_shapes_off(
+        scene: *mut ovrig_scene_t,
+        shapes: *const ovrig_path_id_t,
+        count: u32,
+        out_overrides: *mut ovrig_value_override_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_shape_movers(
+        scene: *mut ovrig_scene_t,
+        mesh: ovrig_path_id_t,
+        out_movers: *mut ovrig_path_id_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_shapes(
+        scene: *mut ovrig_scene_t,
+        mover: ovrig_path_id_t,
+        out_shapes: *mut ovrig_shape_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_firing(
+        scene: *mut ovrig_scene_t,
+        mesh: ovrig_path_id_t,
+        points: *const u32,
+        point_count: u32,
+        out_shapes: *mut ovrig_firing_shape_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_pose_goal(
+        scene: *mut ovrig_scene_t,
+        pose: ovrig_path_id_t,
+        amount: f32,
+        out_goal: *mut ovrig_pose_goal_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_pose_weights(
+        scene: *mut ovrig_scene_t,
+        pose: ovrig_path_id_t,
+        out_weights: *mut f32,
+        count: u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_pose_known(
+        scene: *mut ovrig_scene_t,
+        pose: ovrig_path_id_t,
+        out_known: *mut bool,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_shape_deltas(
+        scene: *mut ovrig_scene_t,
+        sample: ovrig_path_id_t,
+        out_deltas: *mut ovrig_shape_deltas_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_shape_result(
+        scene: *mut ovrig_scene_t,
+        out_result: *mut ovrig_shape_result_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_shape(
+        edit: *mut ovrig_edit_t,
+        shape: *const ovrig_shape_edit_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_skin(
+        edit: *mut ovrig_edit_t,
+        skin: *const ovrig_skin_edit_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_skin_result(
+        scene: *mut ovrig_scene_t,
+        out_result: *mut ovrig_skin_result_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_skin_clip(
+        scene: *mut ovrig_scene_t,
+        mover: ovrig_path_id_t,
+        influences: *const u32,
+        count: u32,
+        out_clip: *mut ovrig_skin_clip_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_standing(
+        sculpt: *const ovrig_sculpt_t,
+        out_standing: *mut *mut ovrig_standing_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_stands(
+        sculpt: *const ovrig_sculpt_t,
+        out_stands: *mut bool,
+    ) -> ovrig_status_t;
+    pub fn ovrig_standing_find(standing: *mut ovrig_standing_t) -> ovrig_status_t;
+    pub fn ovrig_standing_close(standing: *mut ovrig_standing_t);
+    pub fn ovrig_sculpt_pose(
+        sculpt: *const ovrig_sculpt_t,
+        out_pose: *mut ovrig_sculpt_pose_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_close(sculpt: *mut ovrig_sculpt_t);
+    pub fn ovrig_sculpt_prepare(sculpt: *mut ovrig_sculpt_t) -> ovrig_status_t;
+    pub fn ovrig_sculpt_info(
+        sculpt: *const ovrig_sculpt_t,
+        out_info: *mut ovrig_sculpt_info_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_values(
+        sculpt: *mut ovrig_sculpt_t,
+        out_values: *mut *const f32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_skin(
+        sculpt: *const ovrig_sculpt_t,
+        out_rows: *mut ovrig_skin_rows_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_aim(
+        sculpt: *mut ovrig_sculpt_t,
+        influences: *const u32,
+        count: u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_shares(
+        sculpt: *mut ovrig_sculpt_t,
+        points: *const u32,
+        count: u32,
+        out_shares: *mut *const ovrig_skin_share_t,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_neighbours(
+        sculpt: *mut ovrig_sculpt_t,
+        influences: *const u32,
+        count: u32,
+        least: f32,
+        out_shares: *mut *const ovrig_skin_share_t,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_scaled(
+        sculpt: *mut ovrig_sculpt_t,
+        factor: f32,
+        points: *const u32,
+        point_count: u32,
+        out_change: *mut ovrig_sculpt_change_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_cast(
+        sculpt: *const ovrig_sculpt_t,
+        origin: *const f64,
+        direction: *const f64,
+        out_hit: *mut ovrig_sculpt_hit_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_reach(
+        sculpt: *mut ovrig_sculpt_t,
+        position: *const f64,
+        face: u32,
+        radius: f64,
+        distance: i32,
+        out_reach: *mut ovrig_sculpt_reach_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_mirror(
+        sculpt: *mut ovrig_sculpt_t,
+        mirror: u32,
+        out_mirror: *mut ovrig_sculpt_mirror_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_begin(
+        sculpt: *mut ovrig_sculpt_t,
+        brush: *const ovrig_brush_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_dab(
+        sculpt: *mut ovrig_sculpt_t,
+        samples: *const ovrig_brush_sample_t,
+        count: u32,
+        out_change: *mut ovrig_sculpt_change_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_end(
+        sculpt: *mut ovrig_sculpt_t,
+        out_stroke: *mut ovrig_stroke_t,
+        out_change: *mut ovrig_sculpt_change_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_cancel(
+        sculpt: *mut ovrig_sculpt_t,
+        out_change: *mut ovrig_sculpt_change_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_hold(
+        sculpt: *mut ovrig_sculpt_t,
+        points: *const u32,
+        values: *const f64,
+        count: u32,
+        out_change: *mut ovrig_sculpt_change_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_keep(sculpt: *mut ovrig_sculpt_t) -> ovrig_status_t;
     pub fn ovrig_scene_points_from(
         scene: *mut ovrig_scene_t,
         mesh: ovrig_path_id_t,
@@ -2325,6 +3135,39 @@ extern "C" {
         capacity: u32,
         out_count: *mut u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_mesh_materials(
+        scene: *mut ovrig_scene_t,
+        mesh: ovrig_path_id_t,
+        out_materials: *mut ovrig_material_t,
+        capacity: u32,
+        out_count: *mut u32,
+        out_face_materials: *mut u32,
+        face_capacity: u32,
+        out_faces: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_mesh_st(
+        scene: *mut ovrig_scene_t,
+        mesh: ovrig_path_id_t,
+        name: ovrig_str_t,
+        out_st: *mut f32,
+        capacity: u32,
+        out_count: *mut u32,
+        out_varies: *mut bool,
+    ) -> ovrig_status_t;
+    pub fn ovrig_picture_read(
+        file: ovrig_str_t,
+        space: u32,
+        most: u32,
+        out_picture: *mut *mut ovrig_picture_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_picture_texels(
+        picture: *const ovrig_picture_t,
+        out_texels: *mut *const u8,
+        out_width: *mut u32,
+        out_height: *mut u32,
+        out_srgb: *mut bool,
+    ) -> ovrig_status_t;
+    pub fn ovrig_picture_free(picture: *mut ovrig_picture_t);
     pub fn ovrig_scene_subset_indices(
         scene: *mut ovrig_scene_t,
         subset: ovrig_path_id_t,
@@ -2609,6 +3452,7 @@ extern "C" {
         paths: *const ovrig_str_t,
         count: u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_revert_layers(scene: *mut ovrig_scene_t, check: bool) -> ovrig_status_t;
     pub fn ovrig_scene_root_assets(
         scene: *mut ovrig_scene_t,
         out_assets: *mut ovrig_root_assets_t,
@@ -2655,6 +3499,22 @@ extern "C" {
         edit: *mut ovrig_edit_t,
         attribute: ovrig_path_id_t,
         value: ovrig_str_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_set_texts(
+        edit: *mut ovrig_edit_t,
+        attribute: ovrig_path_id_t,
+        time: f64,
+        values: *const ovrig_str_t,
+        count: u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_set_elements(
+        edit: *mut ovrig_edit_t,
+        attribute: ovrig_path_id_t,
+        time: f64,
+        elements: *const u32,
+        count: u32,
+        values: *const f64,
+        value_count: u32,
     ) -> ovrig_status_t;
     pub fn ovrig_edit_set_targets(
         edit: *mut ovrig_edit_t,
@@ -2719,6 +3579,28 @@ extern "C" {
         count: u32,
         normalise: bool,
     ) -> ovrig_status_t;
+    pub fn ovrig_edit_sculpt(
+        edit: *mut ovrig_edit_t,
+        stroke: *const ovrig_stroke_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_trial(
+        sculpt: *const ovrig_sculpt_t,
+        stroke: *const ovrig_stroke_t,
+        n: u32,
+        out_trial: *mut *mut ovrig_trial_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_trial_find(trial: *mut ovrig_trial_t) -> ovrig_status_t;
+    pub fn ovrig_trial_close(trial: *mut ovrig_trial_t);
+    pub fn ovrig_edit_run(
+        edit: *mut ovrig_edit_t,
+        labels: *const ovrig_str_t,
+        count: u32,
+        undone: u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_run_refused(
+        scene: *mut ovrig_scene_t,
+        out_stroke: *mut u32,
+    ) -> ovrig_status_t;
     pub fn ovrig_edit_subset(
         edit: *mut ovrig_edit_t,
         mesh: ovrig_path_id_t,
@@ -2773,6 +3655,52 @@ extern "C" {
         scene: *mut ovrig_scene_t,
         property: ovrig_path_id_t,
         out_paths: *mut ovrig_path_id_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_value_info(
+        scene: *mut ovrig_scene_t,
+        attribute: ovrig_path_id_t,
+        out_info: *mut ovrig_value_info_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_value_texts(
+        scene: *mut ovrig_scene_t,
+        attribute: ovrig_path_id_t,
+        out_texts: *mut ovrig_str_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_value_choices(
+        scene: *mut ovrig_scene_t,
+        attribute: ovrig_path_id_t,
+        out_choices: *mut ovrig_str_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_value_triples(
+        scene: *mut ovrig_scene_t,
+        attribute: ovrig_path_id_t,
+        out_xyz: *mut f32,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_prim_world(
+        scene: *mut ovrig_scene_t,
+        prim: ovrig_path_id_t,
+        held: *const ovrig_value_override_t,
+        count: u32,
+        out_matrix: *mut f64,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_drawn_meshes(
+        scene: *mut ovrig_scene_t,
+        out_meshes: *mut ovrig_path_id_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_placed_prims(
+        scene: *mut ovrig_scene_t,
+        prim: ovrig_path_id_t,
+        out_prims: *mut ovrig_path_id_t,
         capacity: u32,
         out_count: *mut u32,
     ) -> ovrig_status_t;
@@ -2959,7 +3887,9 @@ mod tests {
             4 + 6 * 4 + 32 + 12
         );
         assert_eq!(std::mem::size_of::<ovrig_pose_packet_t>(), 72);
+        assert_eq!(std::mem::size_of::<ovrig_bad_rig_t>(), 48);
         assert_eq!(std::mem::size_of::<ovrig_render_desc_t>(), 48);
+        assert_eq!(std::mem::size_of::<ovrig_value_write_t>(), 72);
         assert_eq!(std::mem::size_of::<ovrig_native_window_t>(), 24);
         assert_eq!(std::mem::size_of::<ovrig_present_desc_t>(), 48);
         assert_eq!(std::mem::size_of::<ovrig_present_params_t>(), 16);
@@ -2967,6 +3897,7 @@ mod tests {
             std::mem::size_of::<ovrig_control_frame_t>(),
             8 * (32 + 13) + 8
         );
+        assert_eq!(std::mem::size_of::<ovrig_value_info_t>(), 32);
         assert_eq!(std::mem::size_of::<ovrig_mover_info_t>(), 40);
         assert_eq!(std::mem::size_of::<ovrig_limb_t>(), 376);
         assert_eq!(std::mem::size_of::<ovrig_space_switch_t>(), 96);
@@ -2994,6 +3925,32 @@ mod tests {
         assert_eq!(std::mem::size_of::<ovrig_subset_t>(), 88);
         assert_eq!(std::mem::size_of::<ovrig_weight_node_t>(), 136);
         assert_eq!(std::mem::size_of::<ovrig_skin_layout_t>(), 16);
+        assert_eq!(std::mem::size_of::<ovrig_sculpt_desc_t>(), 56);
+        assert_eq!(std::mem::size_of::<ovrig_sculpt_info_t>(), 72);
+        assert_eq!(std::mem::size_of::<ovrig_sculpt_hit_t>(), 64);
+        assert_eq!(std::mem::size_of::<ovrig_sculpt_reach_t>(), 40);
+        assert_eq!(std::mem::size_of::<ovrig_brush_t>(), 104);
+        assert_eq!(std::mem::size_of::<ovrig_sculpt_mirror_t>(), 24);
+        assert_eq!(std::mem::size_of::<ovrig_skin_rows_t>(), 24);
+        assert_eq!(std::mem::size_of::<ovrig_brush_sample_t>(), 112);
+        assert_eq!(std::mem::size_of::<ovrig_sculpt_change_t>(), 24);
+        assert_eq!(std::mem::size_of::<ovrig_stroke_t>(), 208);
+        assert_eq!(std::mem::size_of::<ovrig_sculpt_result_t>(), 64);
+        assert_eq!(std::mem::size_of::<ovrig_sculpt_pose_t>(), 64);
+        assert_eq!(std::mem::size_of::<ovrig_shape_sample_t>(), 16);
+        assert_eq!(std::mem::size_of::<ovrig_shape_t>(), 72);
+        assert_eq!(std::mem::size_of::<ovrig_firing_shape_t>(), 24);
+        assert_eq!(std::mem::size_of::<ovrig_refused_control_t>(), 24);
+        assert_eq!(std::mem::size_of::<ovrig_pose_goal_t>(), 32);
+        assert_eq!(std::mem::size_of::<ovrig_shape_edit_t>(), 104);
+        assert_eq!(std::mem::size_of::<ovrig_shape_result_t>(), 64);
+        assert_eq!(std::mem::size_of::<ovrig_shape_item_t>(), 56);
+        assert_eq!(std::mem::size_of::<ovrig_refused_shape_t>(), 24);
+        assert_eq!(std::mem::size_of::<ovrig_skin_share_t>(), 16);
+        assert_eq!(std::mem::size_of::<ovrig_skin_clip_t>(), 40);
+        assert_eq!(std::mem::size_of::<ovrig_skin_edit_t>(), 64);
+        assert_eq!(std::mem::size_of::<ovrig_skin_item_t>(), 24);
+        assert_eq!(std::mem::size_of::<ovrig_skin_result_t>(), 48);
         assert_eq!(std::mem::size_of::<ovrig_operator_type_t>(), 56);
         assert_eq!(std::mem::size_of::<ovrig_touch_region_t>(), 80);
         assert_eq!(std::mem::size_of::<ovrig_touch_mesh_t>(), 56);

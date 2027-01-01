@@ -1,0 +1,371 @@
+# The speed of what is done to the offsets of all the shapes in hand, one, five
+# and twenty of them, on a whole character: from the press to the first answer
+# and to the right picture, with the undo and the redo of each.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --no-vsync --script checks/speed_shapes.script
+#
+# Timed alone, on a machine that does nothing else: tools/speed_gate.py runs
+# the speed_* scripts one after another and prints their table. Nothing is
+# saved.
+
+wait 60
+workspace rig.rig
+wait 30
+select L_UpArm
+wait 10
+command gizmo.rotate
+wait 4
+press 0.5997 0.3855
+move 0.6036 0.3302
+move 0.5988 0.2892
+move 0.5880 0.2532
+release 0.5880 0.2532
+wait 30
+scroll 0.535 0.27 9
+wait 60
+menu 0.55 0.24
+wait 10
+tap menu wedge:studio.sculpt
+wait 10
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt state=ready
+until tool studio pose=known
+wait 120
+live on
+# 1 shape in hand.
+command studio.shape.select shoulder_l_up_45
+until tool studio many=1 landing=no !state=opening
+took shapes_open_1
+expect took 100
+wait 90
+lap
+command studio.shape.clear
+until tool studio undo=2 landing=no
+took shapes_clear_1
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took shapes_clear_1.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took shapes_clear_1.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+command studio.shape.scale 1.2
+until tool studio undo=2 landing=no
+took shapes_scale_1
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took shapes_scale_1.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took shapes_scale_1.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+command studio.shape.mirror
+until tool studio undo=2 landing=no
+took shapes_mirror_1
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took shapes_mirror_1.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took shapes_mirror_1.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+command studio.shape.prune
+until tool studio undo=2 landing=no
+took shapes_prune_1
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took shapes_prune_1.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took shapes_prune_1.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+command studio.shape.copy
+wait 1
+until scene here
+took shapes_copy_1
+expect took 100
+wait 30
+command studio.shape.paste_add
+until tool studio undo=2 landing=no
+took shapes_paste_1
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took shapes_paste_1.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took shapes_paste_1.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+lap shapes_1
+expect answer 33
+expect ours 16 33
+
+# 5 shapes in hand.
+command studio.shape.select shoulder_l_up_45 elbow_l_forward_90 thigh_l_forward_90 wrist_l_up_90 knee_l_back_90
+until tool studio many=5 landing=no !state=opening
+took shapes_open_5
+expect took 100
+wait 90
+lap
+command studio.shape.clear
+until tool studio undo=2 landing=no
+took shapes_clear_5
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took shapes_clear_5.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took shapes_clear_5.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+command studio.shape.scale 1.2
+until tool studio undo=2 landing=no
+took shapes_scale_5
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took shapes_scale_5.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took shapes_scale_5.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+command studio.shape.mirror
+until tool studio undo=2 landing=no
+took shapes_mirror_5
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took shapes_mirror_5.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took shapes_mirror_5.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+command studio.shape.prune
+until tool studio undo=2 landing=no
+took shapes_prune_5
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took shapes_prune_5.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took shapes_prune_5.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+command studio.shape.copy
+wait 1
+until scene here
+took shapes_copy_5
+expect took 100
+wait 30
+command studio.shape.paste_add
+until tool studio undo=2 landing=no
+took shapes_paste_5
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took shapes_paste_5.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took shapes_paste_5.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+lap shapes_5
+expect answer 33
+expect ours 16 33
+
+# 20 shapes in hand.
+command studio.shape.select shoulder_l_up_45 elbow_l_forward_90 thigh_l_forward_90 wrist_l_up_90 knee_l_back_90 ankle_l_down_90 ankle_l_in_55 ankle_l_out_55 ankle_l_up_55 clavicle_l_back_50 clavicle_l_down_25 clavicle_l_forward_50 clavicle_l_up_50 elbow_l_forward_150 knee_l_back_130 knee_l_forward_40 shoulder_l_back_135 shoulder_l_down_135 shoulder_l_down_90 shoulder_l_forward_135
+until tool studio many=20 landing=no !state=opening
+took shapes_open_20
+expect took 100
+wait 90
+lap
+command studio.shape.clear
+until tool studio undo=2 landing=no
+took shapes_clear_20
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took shapes_clear_20.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took shapes_clear_20.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+command studio.shape.scale 1.2
+until tool studio undo=2 landing=no
+took shapes_scale_20
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took shapes_scale_20.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took shapes_scale_20.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+command studio.shape.mirror
+until tool studio undo=2 landing=no
+took shapes_mirror_20
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took shapes_mirror_20.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took shapes_mirror_20.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+command studio.shape.prune
+until tool studio undo=2 landing=no
+took shapes_prune_20
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took shapes_prune_20.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took shapes_prune_20.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+command studio.shape.copy
+wait 1
+until scene here
+took shapes_copy_20
+expect took 100
+wait 30
+command studio.shape.paste_add
+until tool studio undo=2 landing=no
+took shapes_paste_20
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took shapes_paste_20.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took shapes_paste_20.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+lap shapes_20
+expect answer 33
+expect ours 16 33
+

@@ -6,29 +6,49 @@
 //! [`PosePacket`] per generation. [`NullScene`] is an in-memory stand-in with
 //! a small rig, so every crate above can be tested without USD or a GPU.
 
-use ovrig_core::{Command, Commit, Session, TextReply, TextRequest, Transaction};
+use null_sculpt::NullSculpt;
+use ovrig_core::{
+    Command, Commit, Held, LeftOut, Session, Stamps, Step, Switch, TextReply, TextRequest,
+    Transaction,
+};
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
-    AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
-    ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource, Deformer, Error,
-    ExecKind, ExecOp, FileLayer, FrameState, Generation, GuideLine, Interp, Key, LayerInfo,
-    LayerText, Limb, Matrix4, MeshHit, MeshTopology, MoverInfo, NewArc, OperatorCaps, OperatorType,
-    Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind, PickerPanel, Pose,
+    other_side, AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, BadRig, Change, ChangeKind,
+    Channel, ChannelKind, ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo,
+    CurveSource, Deformer, Error, ExecKind, ExecOp, FileLayer, FiringShape, FrameState, Generation,
+    GuideLine, Interp, Key, LayerInfo, LayerText, Limb, Matrix4, MeshHit, MeshMaterials,
+    MeshTopology, MoverInfo, NewArc, OperatorCaps, OperatorType, Opinion, OpinionKind, PathId,
+    Picker, PickerButton, PickerButtonKind, PickerPanel, Picture, PictureFile, Pose, PoseGoal,
     PoseInterpolator, PoseReader, PoseType, PrimInfo, ProfileOp, ProfileReport, ProfileScope,
-    PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout, SpaceSwitch, StackArc,
-    StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach, TextError, TextLayer,
-    TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueSource, Vec2, WeightEdit,
-    WeightKind, WeightNode,
+    PropertyInfo, Result, Rgba, RigRole, RootAssets, SculptNews, SculptResult, SculptStroke,
+    SculptTarget, Shape, ShapeDeltas, ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinClip,
+    SkinEdit, SkinItem, SkinLayout, SkinResult, SpaceSwitch, StackArc, StackOpinion, Status,
+    Subset, SubsetEdit, SubsetElement, SurfaceReach, TextError, TextLayer, TimeRange, TouchFace,
+    TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, ValueType, Vec2, WeightEdit,
+    WeightKind, WeightNode, IDENTITY,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 #[cfg(feature = "native")]
 mod native;
+mod nothing;
+mod null_sculpt;
+mod recall;
 mod sampled;
+mod sculpt;
 #[cfg(feature = "native")]
-pub use native::NativeScene;
+pub use native::{end_process, NativeScene, TouchTrees};
+pub use nothing::Nothing;
+pub use recall::{Asked, Away, Left, Memo, Recording};
+pub use sculpt::{InHand, Sculpt, Trial};
 
-pub use ovrig_types::PosePacket;
+pub use ovrig_types::{PosePacket, SkinRows};
+
+/// The reading of a picture ([`Scene::picture`]); `None` for a file that is
+/// not there or holds none.
+pub type PictureJob = Box<dyn FnOnce() -> Option<Picture> + Send>;
 
 /// `avars:tx`, `avars:ty`, `avars:tz`.
 pub const AVAR_T: [&str; 3] = ["avars:tx", "avars:ty", "avars:tz"];
@@ -131,6 +151,19 @@ fn guide_collapsed(scales: [Option<f64>; 3]) -> bool {
     scales.iter().all(|scale| *scale == Some(0.0))
 }
 
+/// How far a copy of a rig is, for `Scene::shapes_copy`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapesCopy {
+    /// Nothing given has shapes, nor waits for a copy.
+    None,
+    /// Ask again in the next frame.
+    Coming,
+    /// The rig changes too often, or cannot be copied.
+    Refused,
+    /// It is there, or a shape has the rig open.
+    Made,
+}
+
 /// The scene interface. All edits go through [`Scene::apply`], one
 /// transaction per undo step.
 pub trait Scene {
@@ -144,6 +177,20 @@ pub trait Scene {
     fn set_time(&mut self, time: f64) -> Result<()>;
     /// The newest evaluated pose, if a newer one than the last taken exists.
     fn take_pose(&mut self) -> Option<PosePacket>;
+    /// Reads what a stage's first picture shows, on the thread that opened
+    /// it: the controls' wires, and the poses the correctives are read at.
+    fn read_first(&mut self) {
+        self.guide_lines();
+        for of in self.pose_interpolators() {
+            self.interpolator_poses(of.interpolator);
+            self.pose_readers(of.interpolator);
+        }
+    }
+    /// The first rig that is not in the newest pose, as it did not evaluate,
+    /// or with none the first that left a skin out.
+    fn bad_rig(&mut self) -> Option<BadRig> {
+        None
+    }
     /// The pose at another time, with the overrides in force. The current
     /// time and its pose are untouched, and the packet's generation is 0.
     fn pose_at(&mut self, _time: f64) -> Option<PosePacket> {
@@ -162,6 +209,15 @@ pub trait Scene {
     fn ghost_layer(&mut self, _tints: &[Rgba]) -> Option<(String, Vec<PathId>)> {
         None
     }
+    /// Lends the rigs' evaluator to the calling thread (`lent`), or takes
+    /// it back (`ovrig_scene_lend`). A scene is with one thread at a time;
+    /// while it is lent, an evaluation another thread asks for is counted.
+    /// Returns how many there have been, which is to be none.
+    fn lend(&mut self, lent: bool) -> u64 {
+        let _ = lent;
+        0
+    }
+
     /// Whether [`Scene::set_overrides`] values are in force, so the pose is
     /// a preview of an edit and not what the stage holds.
     fn overriding(&self) -> bool {
@@ -178,6 +234,33 @@ pub trait Scene {
     fn set_edit_target(&mut self, layer: u32) -> Result<()>;
     /// Applies a transaction as one undo step.
     fn apply(&mut self, transaction: &Transaction) -> Result<()>;
+    /// Applies strokes that were made one after the other on one shape
+    /// ([`Step::Run`]): all of them as one change with an undo step each, or
+    /// none, and then says which it was that would not go, if it was one. The
+    /// last `undone` are steps to put back, and not on the stage.
+    fn apply_run(
+        &mut self,
+        transaction: &Transaction,
+        labels: &[String],
+        undone: usize,
+    ) -> std::result::Result<(), (Option<usize>, Error)> {
+        for (n, command) in transaction.commands.iter().enumerate() {
+            let one = Transaction {
+                label: labels.get(n).cloned().unwrap_or_default(),
+                commands: vec![command.clone()],
+            };
+            if let Err(error) = self.apply(&one) {
+                for _ in 0..n {
+                    let _ = self.undo();
+                }
+                return Err((Some(n), error));
+            }
+        }
+        for _ in 0..undone {
+            self.undo().map_err(|error| (None, error))?;
+        }
+        Ok(())
+    }
     /// Undoes one step.
     fn undo(&mut self) -> Result<()>;
     /// Redoes one step.
@@ -190,10 +273,49 @@ pub trait Scene {
     fn authored(&self) -> u64 {
         0
     }
+    /// Has the edits, undos and redos from here to the next
+    /// [`Scene::settle`] only write to the stage: that evaluates the rigs
+    /// with all of them at once.
+    fn evaluate_later(&mut self) {}
+    /// Holds these from when the rigs evaluate with what was written since
+    /// [`Scene::evaluate_later`], in place of what is held now: no pose has
+    /// the one without the other. An attribute that is not there by then is
+    /// left out.
+    fn hold_next(&mut self, values: &[(PathId, f64)]) -> Result<()> {
+        let each = values.iter().map(|(id, value)| (*id, vec![*value]));
+        self.set_overrides(&each.collect::<Vec<_>>())
+    }
+    /// Begins the compile the edits since [`Scene::evaluate_later`] need, if
+    /// they do. [`Scene::settle`] does so itself: this is for who wants the
+    /// pose before what that reads.
+    fn compile(&mut self) {}
+    /// Whether a rig is being compiled again after an edit, on a thread of
+    /// its own that the last [`Scene::settle`] began. The scene can be used
+    /// meanwhile and waits for nothing: it lists the stage as it is now, has
+    /// no new pose, keeps overrides for when it is done, and is
+    /// [`Status::Pending`] where it would have to evaluate. What writes to
+    /// the stage does wait, so an edit is for [`Scene::compiled`] first.
+    fn compiling(&self) -> bool {
+        false
+    }
+    /// Whether that is done, so that [`Scene::compiled`] will not wait.
+    fn compile_done(&self) -> bool {
+        false
+    }
+    /// Ends a compile and evaluates the pose, away from the thread that
+    /// draws. Says what was taken back since it was last asked because the
+    /// rigs did not evaluate with it.
+    fn compiled(&mut self) -> Option<TakenBack> {
+        None
+    }
     /// Does now the reading an edit has made stale (the pose, the touch
     /// meshes, what the panels list), so the next frame does not. Called
-    /// where a commit lands, away from the thread that draws.
-    fn settle(&mut self) {}
+    /// where a commit lands, away from the thread that draws. It is asked
+    /// between one read and the next whether to `stop`: a hand that has come
+    /// down wants the scene back more than a warm one.
+    fn settle(&mut self, stop: &dyn Fn() -> bool) {
+        let _ = stop;
+    }
     /// Change notices since the last poll.
     fn poll_changes(&mut self) -> Vec<Change>;
     /// Cache state per frame for the timeline's cache strip.
@@ -204,6 +326,20 @@ pub trait Scene {
     /// Answers how many frames the workers have delivered so far.
     fn warm(&mut self, _range: TimeRange, _budget_ms: f64) -> u64 {
         0
+    }
+    /// Whether warming waits for [`Scene::prepare_warm`]: there are frames
+    /// to warm, and the stage has changed since the rigs were prepared.
+    fn warm_due(&self) -> bool {
+        false
+    }
+    /// Takes a step in readying the rigs for the workers as the stage now
+    /// stands; [`Scene::warm_due`] says whether there is another. One can take
+    /// half a second, so it is not for the thread that draws.
+    fn prepare_warm(&mut self) {}
+
+    /// About how long that will take in all, in milliseconds.
+    fn warm_cost(&self) -> f64 {
+        0.0
     }
 
     /// A control's frame and channel values at the current time, for the
@@ -340,6 +476,12 @@ pub trait Scene {
         !guide_collapsed(scales)
     }
 
+    /// [`Scene::control_drawn`] of each of these, which is much less than
+    /// asking one by one.
+    fn controls_drawn(&mut self, controls: &[PathId]) -> Vec<bool> {
+        controls.iter().map(|c| self.control_drawn(*c)).collect()
+    }
+
     /// A control's or joint's pose channels: its rig-namespace attributes
     /// an animator poses, less config channels and anything a mover writes.
     /// With `authored_only`, just those with a value authored, which is what
@@ -429,6 +571,14 @@ pub trait Scene {
     /// many name nothing.
     fn root_assets(&mut self) -> RootAssets {
         RootAssets::default()
+    }
+
+    /// Puts every layer with unsaved edits back to what is in its file, in
+    /// every stage that shares it. Fails with nothing changed when a file
+    /// cannot be read; with `check_only` finding that out is all it does.
+    fn revert_layers(&mut self, check_only: bool) -> Result<()> {
+        let _ = check_only;
+        Ok(())
     }
 
     /// Writes a copy of the root layer, unsaved edits included, to the
@@ -622,6 +772,58 @@ pub trait Scene {
         Vec::new()
     }
 
+    /// How an attribute's value is laid out at the scene's time, and the
+    /// range its limits metadata gives it (`ovrig_scene_value_info`). Its
+    /// numbers are [`Scene::attribute_value`]'s, element after element.
+    fn value_info(&mut self, attribute: PathId) -> Option<ValueInfo> {
+        let _ = attribute;
+        None
+    }
+
+    /// The text of a string, token or asset attribute, or of each entry of
+    /// an array of them. `None` for any other type.
+    fn value_texts(&mut self, attribute: PathId) -> Option<Vec<String>> {
+        let _ = attribute;
+        None
+    }
+
+    /// What an attribute's text can be picked from: a token's allowed
+    /// tokens, or the files beside the one an asset names. Empty when
+    /// anything goes.
+    fn value_choices(&mut self, attribute: PathId) -> Vec<String> {
+        let _ = attribute;
+        Vec::new()
+    }
+
+    /// An array of three-float elements as authored, xyz after xyz: a
+    /// mesh's `points`, without a detour through doubles.
+    fn value_triples(&mut self, attribute: PathId) -> Option<Vec<f32>> {
+        let _ = attribute;
+        None
+    }
+
+    /// A prim's local-to-world matrix at the scene's time, with the
+    /// attributes in `held` reading those numbers: where a transform op
+    /// being dragged would put it.
+    fn prim_world(&mut self, prim: PathId, held: &[(PathId, Vec<f64>)]) -> Option<Matrix4> {
+        let _ = (prim, held);
+        None
+    }
+
+    /// The meshes the stage draws at the scene's time. [`Scene::mesh_points`]
+    /// and [`Scene::mesh_topology`] answer for each.
+    fn drawn_meshes(&mut self) -> Vec<PathId> {
+        Vec::new()
+    }
+
+    /// The drawn prims a prim's own transform places: gprims, instancers and
+    /// lights at and under it, without those under a prim that resets the
+    /// transform stack.
+    fn placed_prims(&mut self, prim: PathId) -> Vec<PathId> {
+        let _ = prim;
+        Vec::new()
+    }
+
     /// The properties a prim's type and applied schemas declare, in the
     /// order its definition lists them (`ovrig_scene_schema_properties`).
     fn schema_properties(&mut self, prim: PathId) -> Vec<PathId> {
@@ -732,6 +934,155 @@ pub trait Scene {
         None
     }
 
+    /// Takes a target in hand for the brushes (`ovrig_scene_sculpt_open`):
+    /// what it returns has yet to be prepared ([`InHand`]) and after that
+    /// needs no scene. The error says why it cannot be: no such prim, a
+    /// weight that is computed. What only shows when it is prepared, such as
+    /// a shape that is off in the pose shown, [`InHand::refused`] says.
+    fn sculpt_open(&mut self, target: &SculptTarget) -> Result<Box<dyn Sculpt>> {
+        let _ = target;
+        Err(Error::new(
+            Status::Unavailable,
+            "this scene has no mesh to give",
+        ))
+    }
+
+    /// Has a mesh in hand take what the stage and the pose now say
+    /// (`ovrig_scene_sculpt_sync`): after an undo, another time, an edit by
+    /// other means. Refused with `Status::Pending` during a stroke, and
+    /// for a target that is gone or has other faces, or a shape that is in
+    /// another pose: that is to be opened anew.
+    fn sculpt_sync(&mut self, sculpt: &mut dyn Sculpt) -> Result<SculptNews> {
+        let _ = sculpt;
+        Err(Error::new(
+            Status::Unavailable,
+            "this scene has no mesh to give",
+        ))
+    }
+
+    /// How the last [`Command::Sculpt`] landed.
+    fn sculpt_result(&mut self) -> Option<SculptResult> {
+        None
+    }
+
+    /// What to hold ([`Scene::set_overrides`]) for the pose shown to be the
+    /// one turning `shapes` off will make, before the rig is compiled for it.
+    /// They are for this pose: ask again at another, for all of them at once
+    /// and with none of them held, and let go of them with the edit
+    /// (`Commit::release`). [`Status::Pending`] while a rig is compiled. That
+    /// evaluates the rig, so ask for it when the hand acts and not each frame.
+    fn shapes_off(&mut self, shapes: &[PathId]) -> Result<Vec<(PathId, Vec<f64>)>> {
+        let _ = shapes;
+        Err(Error::new(Status::Unavailable, "no shapes to turn off"))
+    }
+
+    /// The blend shape movers of a mesh, the one that runs first at the front
+    /// (`ovrig_scene_shape_movers`).
+    fn shape_movers(&mut self, mesh: PathId) -> Vec<PathId> {
+        let _ = mesh;
+        Vec::new()
+    }
+
+    /// The first of them, which new shapes go in.
+    fn shape_mover(&mut self, mesh: PathId) -> Option<PathId> {
+        self.shape_movers(mesh).first().copied()
+    }
+
+    /// What there is to do for a mesh's shapes to be sculpted at once, seconds
+    /// of it the first time, on a thread of its own
+    /// (`ovrig_scene_shapes_ahead`). Edits wait for as long. `None` for
+    /// nothing, which is cheap to be told.
+    fn shapes_ahead(&mut self, mesh: PathId) -> Option<Box<dyn FnOnce() + Send>> {
+        let _ = mesh;
+        None
+    }
+
+    /// Copies the compiled rig of a mesh's shapes for so many milliseconds
+    /// (`ovrig_scene_shapes_copy`), of the mesh or what moves it by them. For
+    /// each frame the scene is there for: a shape taken in hand waits for it
+    /// and has its rig copied first, with nothing given too.
+    fn shapes_copy(&mut self, of: Option<PathId>, milliseconds: f64) -> ShapesCopy {
+        let _ = (of, milliseconds);
+        ShapesCopy::None
+    }
+
+    /// What there is to do for a mesh to be opened for a brush at once,
+    /// milliseconds of it, on a thread of its own
+    /// (`ovrig_scene_sculpt_ahead`). `None` for nothing.
+    fn sculpt_ahead(&mut self, mesh: PathId) -> Option<Box<dyn FnOnce() + Send>> {
+        let _ = mesh;
+        None
+    }
+
+    /// Whether a mesh's shapes can be asked for without a wait: not while
+    /// what [`Scene::sculpt_ahead`] gave lists them, some milliseconds
+    /// (`ovrig_scene_shapes_ready`). Ask again a frame later.
+    fn shapes_ready(&mut self) -> bool {
+        true
+    }
+
+    /// Lets go of what [`Scene::shapes_ahead`] keeps, and gives the freeing of it, for a thread
+    /// of its own (`ovrig_scene_shapes_done`). `None` while a mesh in hand
+    /// needs it and when there is nothing.
+    fn shapes_done(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
+
+    /// A blend shape mover's shapes, in its order (`ovrig_scene_shapes`),
+    /// with their weights in the pose shown. Cheap to ask for each pose.
+    fn shapes(&mut self, mover: PathId) -> Vec<Shape> {
+        let _ = mover;
+        Vec::new()
+    }
+
+    /// What the last [`Command::Shape`] did, or why it did not
+    /// (`ovrig_scene_shape_result`).
+    fn shape_result(&mut self) -> Option<ShapeResult> {
+        None
+    }
+
+    /// The offsets a blend shape's sample has (`ovrig_scene_shape_deltas`),
+    /// to keep and paste.
+    fn shape_deltas(&mut self, sample: PathId) -> Option<ShapeDeltas> {
+        let _ = sample;
+        None
+    }
+
+    /// The weight a pose has at [`POSE_STEPS`] even steps of
+    /// [`Scene::pose_goal`]'s way (`ovrig_scene_pose_weights`). Found by
+    /// [`Switch::FindPose`] too.
+    fn pose_weights(&mut self, pose: PathId) -> Result<Vec<f32>> {
+        let _ = pose;
+        Err(Error::new(Status::Unavailable, "this scene has no poses"))
+    }
+
+    /// Whether [`Scene::pose_goal`] and [`Scene::pose_weights`] would answer
+    /// at once and as before (`ovrig_scene_pose_known`): an edit of shapes
+    /// does not change the way to a pose.
+    fn pose_known(&mut self, pose: PathId) -> bool {
+        let _ = pose;
+        false
+    }
+
+    /// The controls `amount` of the way, 0 to 1, from their neutral values
+    /// to a `RigExecPose`, for [`Scene::set_overrides`] to show
+    /// (`ovrig_scene_pose_goal`). The first question about a pose evaluates
+    /// the rig a few times, to find where the pose is really reached, so
+    /// have [`Switch::FindPose`] ask it away from the thread that draws. The
+    /// next ones do not, until the stage, the time or an override of
+    /// anything but the pose's controls changes.
+    fn pose_goal(&mut self, pose: PathId, amount: f64) -> Result<PoseGoal> {
+        let _ = (pose, amount);
+        Err(Error::new(Status::Unavailable, "this scene has no poses"))
+    }
+
+    /// The shapes that are on for a mesh in the pose shown, heaviest first:
+    /// with points, those that move one of them (`ovrig_scene_firing`).
+    fn firing(&mut self, mesh: PathId, points: &[u32]) -> Vec<FiringShape> {
+        let _ = (mesh, points);
+        Vec::new()
+    }
+
     /// What a brush of `radius` reaches on a posed mesh from `center`, a
     /// world point on its face `face` (a [`MeshHit`]'s): each point within
     /// the radius and its distance along the surface as the newest pose
@@ -777,6 +1128,29 @@ pub trait Scene {
     /// A mesh's faces. `None` for a prim that is no mesh.
     fn mesh_topology(&mut self, mesh: PathId) -> Option<MeshTopology> {
         let _ = mesh;
+        None
+    }
+
+    /// The materials bound to a mesh and its `materialBind` subsets at the
+    /// scene's time, and which of them each face has.
+    fn mesh_materials(&mut self, mesh: PathId) -> MeshMaterials {
+        let _ = mesh;
+        MeshMaterials::default()
+    }
+
+    /// A mesh's texture coordinates by a primvar's name, one for each corner
+    /// of each face in turn, and whether they may be others at another time.
+    /// Empty when it has none that fit.
+    fn mesh_st(&mut self, mesh: PathId, name: &str) -> (Vec<[f32; 2]>, bool) {
+        let _ = (mesh, name);
+        Default::default()
+    }
+
+    /// The reading of a material's picture, no side of it longer than `most`,
+    /// to be done on a thread nothing waits for: it needs no scene and takes
+    /// as long as the file does.
+    fn picture(&self, file: &PictureFile, most: usize) -> Option<PictureJob> {
+        let _ = (file, most);
         None
     }
 
@@ -848,6 +1222,19 @@ pub trait Scene {
     /// on it.
     fn skin_weights(&mut self, mover: PathId, influence: u32) -> Option<Vec<f32>> {
         let _ = (mover, influence);
+        None
+    }
+
+    /// The weights some influences have on a skin mover's mesh
+    /// (`ovrig_scene_skin_clip`), to keep and paste.
+    fn skin_clip(&mut self, mover: PathId, influences: &[u32]) -> Option<SkinClip> {
+        let _ = (mover, influences);
+        None
+    }
+
+    /// What the last [`Command::Skin`] did, or why it did not
+    /// (`ovrig_scene_skin_result`).
+    fn skin_result(&mut self) -> Option<SkinResult> {
         None
     }
 
@@ -976,10 +1363,143 @@ pub trait Scene {
     }
 }
 
-/// Applies commits in order and settles the scene after them. Each gives
-/// its label and how it went; one that fails does not stop the rest.
-pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>) -> Vec<(String, Result<()>)> {
-    let landed = commits
+/// What became of one commit.
+#[derive(Clone, Debug)]
+pub struct Landed {
+    /// What it was to do.
+    pub step: Step,
+    /// Its transaction's label.
+    pub label: String,
+    /// Whether the stage took it.
+    pub result: Result<()>,
+    /// The strokes of a run it would not take, with the others taken.
+    pub left: Vec<LeftOut>,
+    /// The run, where none of it was.
+    pub back: Option<Transaction>,
+}
+
+/// What the steps come to that there are for an undo to take back, where some
+/// were refused: an undo of one that never was takes nothing back, and not
+/// the step before in its place.
+#[derive(Debug, Default)]
+pub struct Stack {
+    done: Vec<bool>,
+    undone: Vec<bool>,
+}
+
+impl Stack {
+    /// `gone` steps were there last and are not any more.
+    pub fn new(gone: usize) -> Stack {
+        Stack {
+            done: vec![false; gone],
+            undone: Vec::new(),
+        }
+    }
+
+    /// Whether a step has anything to do.
+    pub fn there(&self, step: &Step) -> bool {
+        let last = match step {
+            Step::Undo => self.done.last(),
+            Step::Redo => self.undone.last(),
+            _ => None,
+        };
+        last.copied().unwrap_or(true)
+    }
+
+    /// A step was done, or refused. Of a run these strokes were left out.
+    pub fn step(&mut self, step: &Step, taken: bool, left: &[LeftOut]) {
+        match step {
+            Step::Edit => {
+                self.undone.clear();
+                self.done.push(taken);
+            }
+            Step::Run { labels, undone, .. } => {
+                let done = labels.len() - undone;
+                let there = |n: usize| taken && left.iter().all(|one| one.n != n);
+                self.done.extend((0..done).map(there));
+                // The next to put back is the last.
+                self.undone = (done..labels.len()).rev().map(there).collect();
+            }
+            Step::Undo => {
+                let there = self.done.pop().unwrap_or(true);
+                self.undone.push(there);
+            }
+            Step::Redo => {
+                let there = self.undone.pop().unwrap_or(true);
+                self.done.push(there);
+            }
+            Step::Switch(_) => {}
+        }
+    }
+}
+
+/// The last steps the scene took, taken back because the rigs did not
+/// evaluate with them. They are in neither its undo nor its redo steps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakenBack {
+    /// How many steps, the last ones first.
+    pub steps: u32,
+    /// Why.
+    pub why: String,
+}
+
+/// Applies a run without the strokes that the stage will not take for
+/// themselves, which go to `left`. An error is of all of it, which
+/// `transaction` then has, and `left` nothing.
+fn land_run(
+    scene: &mut dyn Scene,
+    transaction: &mut Transaction,
+    labels: &[String],
+    undone: usize,
+    left: &mut Vec<LeftOut>,
+) -> Result<()> {
+    // Each that is still with them, by its place in the run.
+    let mut with: Vec<usize> = (0..labels.len()).collect();
+    let done = labels.len() - undone;
+    while !with.is_empty() {
+        let names: Vec<String> = with.iter().map(|n| labels[*n].clone()).collect();
+        let back = with.iter().filter(|n| **n >= done).count();
+        let error = match scene.apply_run(transaction, &names, back) {
+            Ok(()) => break,
+            Err((Some(at), error)) if at < with.len() => {
+                let n = with.remove(at);
+                if let Command::Sculpt(stroke) = transaction.commands.remove(at) {
+                    let why = error.message;
+                    left.push(LeftOut { n, stroke, why });
+                }
+                continue;
+            }
+            Err((_, error)) => error,
+        };
+        left.sort_by_key(|one| one.n);
+        for one in left.drain(..) {
+            let stroke = Command::Sculpt(one.stroke);
+            transaction.commands.insert(one.n, stroke);
+        }
+        return Err(error);
+    }
+    left.sort_by_key(|one| one.n);
+    Ok(())
+}
+
+/// Applies commits in order and settles the scene after them, for as long as
+/// nothing wants it back (`stop`). One that fails does not stop the rest. The
+/// scene may still be compiling after it ([`Scene::compiling`]).
+///
+/// The pose they make goes to `shown` as soon as it is there, before the
+/// scene reads all else that they changed. Without it the scene keeps it for
+/// who asks next.
+pub fn land(
+    scene: &mut dyn Scene,
+    commits: Vec<Commit>,
+    stop: &dyn Fn() -> bool,
+    shown: Option<&dyn Fn(PosePacket)>,
+) -> Vec<Landed> {
+    scene.evaluate_later();
+    // What the last step that says so is to hold, and what the last edit made.
+    let (mut holds, mut made) = (None, Vec::new());
+    let mut stack = Stack::default();
+    let mut landed: Vec<Landed> = commits
         .into_iter()
         .map(|commit| {
             let released = if commit.release {
@@ -994,12 +1514,123 @@ pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>) -> Vec<(String, Result<
             } else {
                 Ok(())
             };
-            let result = released.and_then(|()| scene.apply(&commit.transaction));
-            (commit.transaction.label, result)
+            let mut commit = commit;
+            let mut left = Vec::new();
+            let there = stack.there(&commit.step);
+            let result = released.and_then(|()| match &commit.step {
+                _ if !there => Err(Error::new(Status::NotFound, "the step was refused")),
+                Step::Edit => scene.apply(&commit.transaction),
+                Step::Run { labels, undone, .. } => {
+                    land_run(scene, &mut commit.transaction, labels, *undone, &mut left)
+                }
+                Step::Undo => scene.undo(),
+                Step::Redo => scene.redo(),
+                Step::Switch(switch) => match switch {
+                    Switch::Deformers(to) => scene.set_deformers_enabled(to),
+                    Switch::ResetDeformers => scene.reset_deformers(),
+                    Switch::Mute(layer, muted) => scene.set_layer_muted(*layer, *muted),
+                    Switch::Controls(scope, shown) => scene.set_controls_visible(*scope, *shown),
+                    Switch::FindPose(pose) => {
+                        // Refused again, with the reason, when it is asked for.
+                        let _ = scene.pose_weights(*pose);
+                        Ok(())
+                    }
+                },
+            });
+            if let (Ok(()), Some(now)) = (&result, commit.holds) {
+                if commit.step == Step::Edit {
+                    made = made_shapes(scene);
+                }
+                holds = Some(now);
+            }
+            stack.step(&commit.step, result.is_ok(), &left);
+            let label = commit.transaction.label.clone();
+            let strokes = matches!(commit.step, Step::Run { .. }) && result.is_err();
+            Landed {
+                left,
+                back: strokes.then_some(commit.transaction),
+                step: commit.step,
+                label,
+                result,
+            }
         })
         .collect();
-    scene.settle();
+    if let Some(holds) = holds {
+        if made.is_empty() {
+            // It was made before these.
+            made = made_shapes(scene);
+        }
+        let values = held_values(scene, &holds, &made);
+        // Without it the tool holds them once it draws again.
+        let _ = scene.hold_next(&values);
+    }
+    let show = |scene: &mut dyn Scene| {
+        if let Some(shown) = shown {
+            scene.take_pose().into_iter().for_each(shown);
+        }
+    };
+    if shown.is_some() {
+        scene.compile();
+        if !scene.compiling() {
+            show(scene);
+        }
+    }
+    scene.settle(stop);
+    // Most edits of shapes a rig takes up without a compile, and is done
+    // with by the time the lists are read.
+    let soon = scene.compile_done();
+    if soon || !scene.compiling() {
+        if let Some(back) = scene.compiled() {
+            refuse(&mut landed, &back);
+        }
+    }
+    if soon {
+        show(scene);
+        scene.settle(stop);
+    }
     landed
+}
+
+/// The shapes the last edit of shapes made.
+pub fn made_shapes(scene: &mut dyn Scene) -> Vec<PathId> {
+    let result = scene.shape_result().unwrap_or_default();
+    match result.items.len() {
+        0 | 1 => result.prim.into_iter().collect(),
+        _ => result.items.iter().filter_map(|item| item.prim).collect(),
+    }
+}
+
+/// The attributes to hold, and what at.
+fn held_values(
+    scene: &mut dyn Scene,
+    holds: &[(Held, f64)],
+    made: &[PathId],
+) -> Vec<(PathId, f64)> {
+    let mut weight = |shape: &PathId| {
+        let path = scene.path_text(*shape).ok()?;
+        scene.path_id(&format!("{path}.inputs:weight")).ok()
+    };
+    let mut values = Vec::new();
+    for (held, value) in holds {
+        match held {
+            Held::Value(attribute) => values.push((*attribute, *value)),
+            Held::Shape(shape) => values.extend(weight(shape).map(|id| (id, *value))),
+            Held::Made => values.extend(made.iter().filter_map(&mut weight).map(|id| (id, *value))),
+        }
+    }
+    values
+}
+
+/// Has the last edits that landed be the ones that were taken back.
+fn refuse(landed: &mut [Landed], back: &TakenBack) {
+    let made =
+        |one: &&mut Landed| one.result.is_ok() && matches!(one.step, Step::Edit | Step::Redo);
+    for one in (landed.iter_mut().rev())
+        .filter(made)
+        .take(back.steps as usize)
+    {
+        one.result = Err(Error::new(Status::InvalidArgument, back.why.clone()));
+    }
 }
 
 /// Carries out what the text editor asked and settles the scene after an
@@ -1013,9 +1644,26 @@ pub fn answer_text(scene: &mut dyn Scene, request: &TextRequest) -> TextReply {
         ),
         TextRequest::Apply { layer, text, label } => {
             let applied = scene.apply_layer_text(layer, text, label);
-            scene.settle();
+            scene.settle(&|| false);
             TextReply::Applied(applied)
         }
+    }
+}
+
+/// Notes which files the stage has once a save of `layers` is over, also one
+/// that got no further than some of them.
+pub fn stamp_saved(scene: &mut dyn Scene, stamps: &mut Stamps, layers: &[String]) {
+    for file in scene.file_layers() {
+        if !file.dirty && layers.contains(&file.path) {
+            stamps.written(&file.path);
+        }
+    }
+}
+
+/// Notes which file the root layer has gone to.
+pub fn stamp_adopted(scene: &mut dyn Scene, stamps: &mut Stamps) {
+    if let Some(root) = scene.file_layers().iter().find(|l| l.root) {
+        stamps.written(&root.path);
     }
 }
 
@@ -1044,10 +1692,26 @@ pub fn answer_text_here(scene: &mut dyn Scene, session: &mut Session) {
 /// tools run without the app, which lands them on a thread of their own.
 pub fn land_here(scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
     let mut first = Ok(());
-    for (label, result) in land(scene, std::mem::take(&mut session.outbox)) {
-        match result {
-            Ok(()) => session.history.record(label),
-            Err(error) => first = first.and(Err(error)),
+    let mut all = land(scene, std::mem::take(&mut session.outbox), &|| false, None);
+    if scene.compiling() {
+        if let Some(back) = scene.compiled() {
+            refuse(&mut all, &back);
+        }
+        scene.settle(&|| false);
+    }
+    for landed in all {
+        match landed.result {
+            Ok(()) => {
+                let step = session.left_out(landed.step, &landed.label, landed.left);
+                session.stepped(step, landed.label);
+            }
+            Err(error) => {
+                if let Some(transaction) = landed.back {
+                    session.run_refused(&landed.step, transaction, &error.message);
+                }
+                session.turned_down(&landed.step, &landed.label, &error.message);
+                first = first.and(Err(error));
+            }
         }
     }
     first
@@ -1067,72 +1731,8 @@ pub struct LiveJoin {
     pub without_curves: bool,
 }
 
-/// What stands where the scene was while a commit has it: it knows
-/// nothing and refuses every edit. The app draws no frame from it and
-/// holds input until the scene is back.
-#[derive(Clone, Copy, Debug)]
-pub struct Away {
-    range: TimeRange,
-}
-
-impl Away {
-    /// A stand-in for a scene with this frame range.
-    pub fn new(range: TimeRange) -> Away {
-        Away { range }
-    }
-
-    fn refused<T>() -> Result<T> {
-        Err(Error::new(
-            Status::Unavailable,
-            "the scene is away with a commit",
-        ))
-    }
-}
-
-impl Scene for Away {
-    fn path_id(&mut self, _path: &str) -> Result<PathId> {
-        Away::refused()
-    }
-    fn path_text(&self, _id: PathId) -> Result<String> {
-        Away::refused()
-    }
-    fn time_range(&self) -> TimeRange {
-        self.range
-    }
-    fn set_time(&mut self, _time: f64) -> Result<()> {
-        Away::refused()
-    }
-    fn take_pose(&mut self) -> Option<PosePacket> {
-        None
-    }
-    fn rigs(&self) -> Vec<PathId> {
-        Vec::new()
-    }
-    fn movers(&self, _rig: PathId) -> Vec<MoverInfo> {
-        Vec::new()
-    }
-    fn layers(&self) -> Vec<String> {
-        Vec::new()
-    }
-    fn set_edit_target(&mut self, _layer: u32) -> Result<()> {
-        Away::refused()
-    }
-    fn apply(&mut self, _transaction: &Transaction) -> Result<()> {
-        Away::refused()
-    }
-    fn undo(&mut self) -> Result<()> {
-        Away::refused()
-    }
-    fn redo(&mut self) -> Result<()> {
-        Away::refused()
-    }
-    fn poll_changes(&mut self) -> Vec<Change> {
-        Vec::new()
-    }
-    fn frame_states(&self, _range: TimeRange) -> Vec<FrameState> {
-        Vec::new()
-    }
-}
+/// How many weights [`Scene::pose_weights`] answers, both ends included.
+pub const POSE_STEPS: usize = 17;
 
 /// Half the side of a demo touch box.
 const TOUCH_HALF: f64 = 0.3;
@@ -1276,6 +1876,15 @@ fn arm_order(arm: ArcArm) -> usize {
     }
 }
 
+impl NullScene {
+    /// Counts a pose, if values were put up since the last one.
+    fn pose_now(&mut self) {
+        if std::mem::take(&mut self.unposed) {
+            self.posed.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
 /// An in-memory scene: one rig with a few movers in two spaces, values held
 /// in a map, undo by snapshot. Behaves like the native scene at the API.
 #[derive(Debug)]
@@ -1292,12 +1901,30 @@ pub struct NullScene {
     prims: Vec<(String, String)>,
     targets: HashMap<PathId, Vec<PathId>>,
     declared: Vec<(PathId, String)>,
+    /// The text of declared token, string and asset attributes.
+    texts: HashMap<PathId, Vec<String>>,
+    /// What a declared attribute is picked from, and its limits.
+    choices: HashMap<PathId, Vec<String>>,
+    limits: HashMap<PathId, (f64, f64)>,
+    /// Those a rig refuses a value past.
+    strict: HashSet<PathId>,
+    /// Meshes a test added, each with its topology; its points are its
+    /// `points` attribute's.
+    solids: Vec<(PathId, MeshTopology)>,
+    /// The materials a test bound to them, their coordinates and what is in
+    /// the files.
+    materials: HashMap<PathId, MeshMaterials>,
+    coordinates: HashMap<(PathId, String), Vec<[f32; 2]>>,
+    pictures: HashMap<PictureFile, Picture>,
     inactive: Vec<PathId>,
     orders: HashMap<String, Vec<String>>,
     edit_target: u32,
     muted: Vec<bool>,
     /// The demo layers with unsaved edits.
     unsaved: Vec<bool>,
+    /// Whether the root layer has unsaved edits that every scene given this
+    /// has as well, as stages on one file do.
+    pub shared: Option<Arc<AtomicBool>>,
     /// The live layer joined, by its address.
     live: Option<String>,
     /// Whether the session joined takes keys and curve edits.
@@ -1315,6 +1942,40 @@ pub struct NullScene {
     overrides: HashMap<PathId, Vec<f64>>,
     /// The curve edits being previewed ([`Scene::preview_curves`]).
     pub curve_previews: Vec<(PathId, CurveEdit)>,
+    /// Whether [`Scene::warm_due`]: a test says so, and
+    /// [`Scene::prepare_warm`] is what ends it.
+    pub unprepared: bool,
+    /// The thread that first asked for the guide lines, which is the one
+    /// that builds them.
+    pub guides_built_by: std::sync::Arc<std::sync::OnceLock<std::thread::ThreadId>>,
+    /// The time it was at when the guide lines were first asked for, if it
+    /// had been given one.
+    pub opened_at: std::sync::Arc<std::sync::OnceLock<Option<f64>>>,
+    timed: bool,
+    /// The thread that first asked for an interpolator's poses.
+    pub poses_read_by: std::sync::Arc<std::sync::OnceLock<std::thread::ThreadId>>,
+    /// [`Scene::warm_cost`], as a test has it.
+    pub warm_cost: f64,
+    /// How often the rig was posed for values a drag put up: once when a
+    /// pose is taken, and once for each read of a published value that
+    /// comes after new values and before a pose, as the native scene has
+    /// to evaluate for such a read.
+    pub posed: Arc<std::sync::atomic::AtomicU64>,
+    unposed: bool,
+    /// Has edits compile until a test says it is done, and what then keeps
+    /// the rig from evaluating with the last of them.
+    pub compiles: Option<Arc<AtomicBool>>,
+    /// Refuses every stroke while this is set, for tests.
+    pub refuses: Option<Arc<AtomicBool>>,
+    /// Refuses to undo and redo while this is set, for tests.
+    pub locked: Option<Arc<AtomicBool>>,
+    /// See [`NullScene::compiles`].
+    pub breaks: Option<String>,
+    /// By how much a new pose changes the weight of another one, at most.
+    pub throws_off: f32,
+    compiling: bool,
+    /// [`Scene::evaluate_later`] was called with this many writes made.
+    evaluates_later: Option<u64>,
     cache: HashMap<i64, FrameState>,
     pickers: Vec<Picker>,
     hidden: bool,
@@ -1334,13 +1995,132 @@ pub struct NullScene {
     profiles: HashMap<PathId, ProfileReport>,
     profile_serial: u64,
     drawn: Option<(math::Vec3, math::Vec3)>,
-    mesh_under: Option<MeshHit>,
+    /// Shared with the meshes in hand, which see the same under a ray.
+    mesh_under: null_sculpt::Under,
+    slow_sculpt: std::time::Duration,
+    shapes_follow: bool,
+    sculpted: Option<SculptResult>,
+    /// What [`Scene::shapes_ahead`] gives has been done.
+    shapes_ready: Arc<AtomicBool>,
+    copied: u32,
+    /// The shapes are being listed, as far as it says.
+    listing: Arc<AtomicBool>,
+    shaped: Option<ShapeResult>,
+    skinned: Option<SkinResult>,
+    demo_shapes: HashMap<PathId, DemoShape>,
+    /// What strokes have given a blend shape's sample, by point.
+    shape_moves: HashMap<PathId, HashMap<u32, [f32; 3]>>,
     /// Points of the demo meshes that have no mirror image.
     unmirrored: Vec<u32>,
     weights: Vec<DemoWeight>,
     skins: HashMap<PathId, DemoSkin>,
     subsets: Vec<DemoSubset>,
     family_types: Vec<(PathId, String, String)>,
+}
+
+impl DemoSkin {
+    /// A slot for each influence a point, which any row fits in.
+    fn whole(&self, many: usize) -> Vec<f32> {
+        let mut whole = vec![0.0; DEMO_POINTS * many];
+        for (slot, (i, w)) in self.indices.iter().zip(&self.weights).enumerate() {
+            whole[slot / self.size * many + *i as usize] += w;
+        }
+        whole
+    }
+
+    /// That in as few slots as hold every row, and no fewer than there were.
+    fn packed(&self, whole: &[f32], many: usize) -> DemoSkin {
+        let fullest = (whole.chunks(many))
+            .map(|row| row.iter().filter(|w| **w > 0.0).count())
+            .max();
+        let size = self.size.max(fullest.unwrap_or(0));
+        let mut packed = DemoSkin {
+            size,
+            indices: vec![0; DEMO_POINTS * size],
+            weights: vec![0.0; DEMO_POINTS * size],
+        };
+        for (point, row) in whole.chunks(many).enumerate() {
+            let held = row.iter().enumerate().filter(|(_, w)| **w > 0.0);
+            for (k, (influence, weight)) in held.enumerate() {
+                packed.indices[point * size + k] = influence as u32;
+                packed.weights[point * size + k] = *weight;
+            }
+        }
+        packed
+    }
+}
+
+/// Whether an edit is of a point: of all where it names none.
+fn among(points: &[u32], point: u32) -> bool {
+    points.is_empty() || points.contains(&point)
+}
+
+fn gone() -> Error {
+    Error::new(Status::NotFound, "no such shape")
+}
+
+/// How an edit of one shape or sample went.
+fn one(of: PathId, prim: PathId, touched: u32) -> ShapeItem {
+    ShapeItem {
+        of,
+        prim: Some(prim),
+        touched,
+        ..ShapeItem::default()
+    }
+}
+
+/// Finds each shape the one for the other side, by its name.
+pub(crate) fn pair_up(shapes: &mut [Shape]) {
+    let named: HashMap<String, PathId> = (shapes.iter())
+        .map(|shape| (shape.name.clone(), shape.prim))
+        .collect();
+    for shape in shapes {
+        shape.partner = other_side(&shape.name).and_then(|name| named.get(&name).copied());
+    }
+}
+
+/// What influences are to have at a point of the table as it is.
+type GiveRow<'a> = &'a dyn Fn(&[f32], usize) -> Vec<(usize, f32)>;
+
+/// Gives a row's influences the weights in `to`. The ones in `kept` stay, and
+/// the others take up the difference; where there are none, what is given is
+/// all there is. Returns whether that could be done.
+fn settle(row: &mut [f32], to: &[(usize, f32)], kept: &dyn Fn(usize) -> bool) -> bool {
+    let given = |i: usize| to.iter().any(|(j, _)| *j == i);
+    let part = |row: &[f32], of: &dyn Fn(usize) -> bool| -> f32 {
+        (0..row.len()).filter(|i| of(*i)).map(|i| row[i]).sum()
+    };
+    let left = (1.0 - part(row, kept)).max(0.0);
+    let others = part(row, &|i| !kept(i) && !given(i));
+    let sum: f32 = to.iter().map(|(_, w)| w).sum();
+    if others <= 1e-6 && sum <= 1e-6 {
+        return false;
+    }
+    let share = if others <= 1e-6 || sum > left {
+        left / sum.max(1e-6)
+    } else {
+        1.0
+    };
+    for (i, w) in row.iter_mut().enumerate() {
+        if !kept(i) && !given(i) && others > 1e-6 {
+            *w *= (left - sum * share) / others;
+        }
+    }
+    for (i, w) in to {
+        row[*i] = w * share;
+    }
+    true
+}
+
+/// What a demo blend shape is, where an edit has made it other than one that
+/// has a sample at 1 and is driven by the demo pose that names it.
+#[derive(Clone, Debug, Default)]
+struct DemoShape {
+    samples: Vec<(PathId, f32)>,
+    driver: Option<PathId>,
+    combined: Vec<PathId>,
+    minimum: bool,
+    off: bool,
 }
 
 /// How many points every demo mesh has, in a row along x a unit apart.
@@ -1572,6 +2352,7 @@ struct Snapshot {
     arcs: Vec<(PathId, CompositionArc)>,
     targets: HashMap<PathId, Vec<PathId>>,
     declared: Vec<(PathId, String)>,
+    texts: HashMap<PathId, Vec<String>>,
     inactive: Vec<PathId>,
     orders: HashMap<String, Vec<String>>,
     anim_layers: Vec<DemoAnimLayer>,
@@ -1579,6 +2360,8 @@ struct Snapshot {
     deformers: Vec<Deformer>,
     weights: Vec<DemoWeight>,
     skins: HashMap<PathId, DemoSkin>,
+    demo_shapes: HashMap<PathId, DemoShape>,
+    shape_moves: HashMap<PathId, HashMap<u32, [f32; 3]>>,
     subsets: Vec<DemoSubset>,
     family_types: Vec<(PathId, String, String)>,
     range: (f64, f64),
@@ -1620,6 +2403,17 @@ fn time_key(time: f64) -> u64 {
 }
 
 impl NullScene {
+    /// As a layer that takes no edits has it.
+    fn unlocked(&self) -> Result<()> {
+        match &self.locked {
+            Some(locked) if locked.load(Ordering::Relaxed) => Err(Error::new(
+                Status::Error,
+                "a layer does not take /Body.points, so \"Stroke\" was left as it was",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// The demo rig: `/Rig` with a root, a spine in rig space and an arm IK
     /// solver whose movers evaluate in the clavicle's space.
     pub fn new() -> NullScene {
@@ -1636,11 +2430,20 @@ impl NullScene {
             prims: Vec::new(),
             targets: HashMap::new(),
             declared: Vec::new(),
+            texts: HashMap::new(),
+            choices: HashMap::new(),
+            limits: HashMap::new(),
+            strict: HashSet::new(),
+            solids: Vec::new(),
+            materials: HashMap::new(),
+            coordinates: HashMap::new(),
+            pictures: HashMap::new(),
             inactive: Vec::new(),
             orders: HashMap::new(),
             edit_target: 0,
             muted: vec![false; DEMO_LAYERS.len()],
             unsaved: vec![false; DEMO_LAYERS.len()],
+            shared: None,
             live: None,
             live_curves: true,
             files: None,
@@ -1653,6 +2456,21 @@ impl NullScene {
             movers: Vec::new(),
             overrides: HashMap::new(),
             curve_previews: Vec::new(),
+            unprepared: false,
+            guides_built_by: Default::default(),
+            opened_at: Default::default(),
+            timed: false,
+            poses_read_by: Default::default(),
+            warm_cost: 0.0,
+            posed: Arc::default(),
+            unposed: false,
+            compiles: None,
+            refuses: None,
+            locked: None,
+            breaks: None,
+            throws_off: 0.0,
+            compiling: false,
+            evaluates_later: None,
             cache: HashMap::new(),
             pickers: Vec::new(),
             hidden: false,
@@ -1672,7 +2490,17 @@ impl NullScene {
             profiles: HashMap::new(),
             profile_serial: 0,
             drawn: None,
-            mesh_under: None,
+            mesh_under: Default::default(),
+            slow_sculpt: Default::default(),
+            shapes_follow: false,
+            sculpted: None,
+            shapes_ready: Arc::default(),
+            copied: 0,
+            listing: Arc::default(),
+            shaped: None,
+            skinned: None,
+            demo_shapes: HashMap::new(),
+            shape_moves: HashMap::new(),
             unmirrored: Vec::new(),
             weights: Vec::new(),
             skins: HashMap::new(),
@@ -2155,10 +2983,35 @@ impl NullScene {
         deformers
     }
 
+    /// Has a shape without a weight of its own be on by how far its pose is,
+    /// for a test that needs the mesh to be other in another pose.
+    pub fn set_shapes_follow(&mut self, follow: bool) {
+        self.shapes_follow = follow;
+    }
+
+    /// Has the shapes said to be on their way for as long as this is set, for
+    /// a test to choose a brush meanwhile.
+    pub fn set_listing(&mut self, listing: Arc<AtomicBool>) {
+        self.listing = listing;
+    }
+
+    /// Has a mesh take this long to be made ready for a brush, for a test
+    /// to draw on it meanwhile.
+    pub fn set_slow_sculpt(&mut self, slow: std::time::Duration) {
+        self.slow_sculpt = slow;
+    }
+
+    /// What [`Scene::mesh_cast`] answers, for a test to change it later.
+    pub fn mesh_under(&self) -> Arc<std::sync::Mutex<Option<MeshHit>>> {
+        self.mesh_under.clone()
+    }
+
     /// Says what [`Scene::mesh_cast`] answers, for a test to put a mesh
     /// under the pointer.
     pub fn set_mesh_under(&mut self, hit: Option<MeshHit>) {
-        self.mesh_under = hit;
+        if let Ok(mut under) = self.mesh_under.lock() {
+            *under = hit;
+        }
     }
 
     /// Leaves these points of every demo mesh with no mirror image.
@@ -2447,14 +3300,19 @@ impl NullScene {
         id
     }
 
-    /// Keeps the demo layers as files in `directory`, written now, so a
-    /// storage can stat, list and fetch them and a save changes them.
+    /// Keeps the demo layers as files in `directory`, so a storage can stat,
+    /// list and fetch them and a save changes them. Those not there yet are
+    /// written now.
     pub fn keep_files(&mut self, directory: &std::path::Path) -> Result<()> {
         self.files = Some(directory.to_path_buf());
         self.root_file = None;
         for i in 0..DEMO_LAYERS.len() {
             let path = self.layer_file(i);
-            self.write_layer(&path)?;
+            if std::path::Path::new(&path).exists() {
+                self.saves += 1; // the next text is another all the same
+            } else {
+                self.write_layer(&path)?;
+            }
         }
         Ok(())
     }
@@ -2474,10 +3332,10 @@ impl NullScene {
     }
 
     /// Writes a stand-in for a layer's text; each write differs, so the
-    /// file's etag moves. Without [`NullScene::keep_files`] nothing is
-    /// written.
+    /// file's etag moves. Without [`NullScene::keep_files`] the demo's own
+    /// layers have no files, and nothing is written for them.
     fn write_layer(&mut self, path: &str) -> Result<()> {
-        if self.files.is_none() {
+        if self.files.is_none() && path.starts_with("/demo/") {
             return Ok(());
         }
         self.saves += 1;
@@ -2495,6 +3353,9 @@ impl NullScene {
     fn touch_layer(&mut self) {
         if self.live.is_none() {
             self.unsaved[self.edit_target as usize] = true;
+            if let Some(shared) = &self.shared {
+                shared.store(true, Ordering::Relaxed);
+            }
         }
     }
 
@@ -2506,6 +3367,7 @@ impl NullScene {
             arcs: self.arcs.clone(),
             targets: self.targets.clone(),
             declared: self.declared.clone(),
+            texts: self.texts.clone(),
             inactive: self.inactive.clone(),
             orders: self.orders.clone(),
             anim_layers: self.anim_layers.clone(),
@@ -2513,6 +3375,8 @@ impl NullScene {
             deformers: self.deformers.clone(),
             weights: self.weights.clone(),
             skins: self.skins.clone(),
+            demo_shapes: self.demo_shapes.clone(),
+            shape_moves: self.shape_moves.clone(),
             subsets: self.subsets.clone(),
             family_types: self.family_types.clone(),
             range: (self.range.start, self.range.end),
@@ -2533,6 +3397,7 @@ impl NullScene {
         self.arcs = snapshot.arcs;
         self.targets = snapshot.targets;
         self.declared = snapshot.declared;
+        self.texts = snapshot.texts;
         self.inactive = snapshot.inactive;
         self.orders = snapshot.orders;
         self.anim_layers = snapshot.anim_layers;
@@ -2540,6 +3405,8 @@ impl NullScene {
         self.deformers = snapshot.deformers;
         self.weights = snapshot.weights;
         self.skins = snapshot.skins;
+        self.demo_shapes = snapshot.demo_shapes;
+        self.shape_moves = snapshot.shape_moves;
         self.subsets = snapshot.subsets;
         self.family_types = snapshot.family_types;
         (self.range.start, self.range.end) = snapshot.range;
@@ -2559,32 +3426,103 @@ impl NullScene {
             .map(Vec::as_slice)
     }
 
-    /// The value an attribute evaluates to now: a preview, else the key at
-    /// or before the current time, else the default (NaN time).
-    fn current(&self, attribute: PathId) -> Option<f64> {
+    /// The numbers an attribute evaluates to now: a preview, else the key
+    /// at or before the current time, else the default (NaN time).
+    fn numbers(&self, attribute: PathId) -> Option<&Vec<f64>> {
         if let Some(values) = self.overrides.get(&attribute) {
-            return values.first().copied();
+            return Some(values);
         }
-        let mut best: Option<(f64, f64)> = None;
+        let mut best: Option<(f64, &Vec<f64>)> = None;
         let mut default = None;
         for ((id, key), values) in &self.values {
-            if *id != attribute {
+            if *id != attribute || values.is_empty() {
                 continue;
             }
             let t = f64::from_bits(*key);
-            let Some(v) = values.first().copied() else {
-                continue;
-            };
             if t.is_nan() {
-                default = Some(v);
+                default = Some(values);
             } else if t <= self.time {
                 match best {
                     Some((bt, _)) if bt >= t => {}
-                    _ => best = Some((t, v)),
+                    _ => best = Some((t, values)),
                 }
             }
         }
         best.map(|(_, v)| v).or(default)
+    }
+
+    /// The first of an attribute's [`NullScene::numbers`].
+    fn current(&self, attribute: PathId) -> Option<f64> {
+        self.numbers(attribute)?.first().copied()
+    }
+
+    /// Declares an attribute that holds numbers, for a test to edit: a
+    /// whole array's, element after element.
+    pub fn declare_numbers(&mut self, path: &str, type_name: &str, values: Vec<f64>) -> PathId {
+        let id = self.intern(path);
+        self.declared.push((id, type_name.to_string()));
+        self.values.insert((id, time_key(f64::NAN)), values);
+        id
+    }
+
+    /// Declares an attribute that holds text, and what it is picked from.
+    pub fn declare_texts(
+        &mut self,
+        path: &str,
+        type_name: &str,
+        texts: &[&str],
+        choices: &[&str],
+    ) -> PathId {
+        let id = self.intern(path);
+        let owned = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        self.declared.push((id, type_name.to_string()));
+        self.texts.insert(id, owned(texts));
+        self.choices.insert(id, owned(choices));
+        id
+    }
+
+    /// Has the rig refuse a value past an attribute's limits.
+    pub fn be_strict(&mut self, attribute: PathId) {
+        self.strict.insert(attribute);
+    }
+
+    /// Gives an attribute limits, as its metadata would.
+    pub fn limit(&mut self, attribute: PathId, low: f64, high: f64) {
+        self.limits.insert(attribute, (low, high));
+    }
+
+    /// Adds a mesh the stage draws, at the origin: its points are what its
+    /// `points` attribute holds, so an edit of them moves it.
+    pub fn add_solid(&mut self, path: &str, points: &[f32], topology: MeshTopology) -> PathId {
+        let mesh = self.intern(path);
+        self.prims.push((path.to_string(), "Mesh".to_string()));
+        self.declare_numbers(
+            &format!("{path}.points"),
+            "point3f[]",
+            points.iter().map(|v| f64::from(*v)).collect(),
+        );
+        self.solids.push((mesh, topology));
+        mesh
+    }
+
+    /// Binds materials to a mesh. A colour comes from the attribute that is
+    /// said to hold it, so an edit of that changes it.
+    pub fn bind_materials(&mut self, mesh: PathId, materials: MeshMaterials) {
+        self.materials.insert(mesh, materials);
+    }
+
+    /// Gives a mesh texture coordinates, one a corner.
+    pub fn place_texture(&mut self, mesh: PathId, name: &str, st: Vec<[f32; 2]>) {
+        self.coordinates.insert((mesh, name.into()), st);
+    }
+
+    /// Puts a picture where a material finds it.
+    pub fn add_picture(&mut self, file: PictureFile, picture: Picture) {
+        self.pictures.insert(file, picture);
+    }
+
+    fn solid(&self, mesh: PathId) -> Option<&MeshTopology> {
+        self.solids.iter().find(|(m, _)| *m == mesh).map(|(_, t)| t)
     }
 
     /// An attribute's keys, earliest first: its timed values.
@@ -2869,6 +3807,7 @@ impl Scene for NullScene {
 
     fn set_time(&mut self, time: f64) -> Result<()> {
         let time = self.range.clamp(time);
+        self.timed = true;
         if time != self.time {
             self.time = time;
             self.pending = true;
@@ -2877,10 +3816,11 @@ impl Scene for NullScene {
     }
 
     fn take_pose(&mut self) -> Option<PosePacket> {
-        if !self.pending {
+        if !self.pending || self.compiling {
             return None;
         }
         self.pending = false;
+        self.pose_now();
         self.generation += 1;
         self.cache
             .insert(self.time.round() as i64, FrameState::Cached);
@@ -2930,7 +3870,8 @@ impl Scene for NullScene {
                     .next()
                     .unwrap_or("")
                     .to_string(),
-                dirty: self.unsaved[i],
+                dirty: self.unsaved[i]
+                    || i == 0 && (self.shared.as_ref()).is_some_and(|s| s.load(Ordering::Relaxed)),
                 root: i == 0,
                 writable: true,
             })
@@ -2945,8 +3886,23 @@ impl Scene for NullScene {
                     format!("{path} is not a layer of the stage"),
                 ));
             };
-            if std::mem::take(&mut self.unsaved[i]) {
+            if self.unsaved[i] {
                 self.write_layer(path)?;
+                self.unsaved[i] = false;
+            }
+        }
+        Ok(())
+    }
+
+    fn revert_layers(&mut self, check_only: bool) -> Result<()> {
+        if self.files.is_some() && !std::path::Path::new(&self.layer_file(0)).exists() {
+            let why = format!("{} cannot be read", self.layer_file(0));
+            return Err(Error::new(Status::Error, why));
+        }
+        if !check_only {
+            self.unsaved.fill(false);
+            if let Some(shared) = &self.shared {
+                shared.store(false, Ordering::Relaxed);
             }
         }
         Ok(())
@@ -3089,6 +4045,54 @@ impl Scene for NullScene {
         Ok(())
     }
 
+    fn warm_due(&self) -> bool {
+        self.unprepared
+    }
+
+    fn prepare_warm(&mut self) {
+        self.unprepared = false;
+    }
+
+    fn warm_cost(&self) -> f64 {
+        self.warm_cost
+    }
+
+    fn evaluate_later(&mut self) {
+        self.evaluates_later = Some(self.writes);
+    }
+
+    fn compiling(&self) -> bool {
+        self.compiling
+    }
+
+    fn compile_done(&self) -> bool {
+        let done = |d: &Arc<AtomicBool>| d.load(Ordering::Relaxed);
+        self.compiling && self.compiles.as_ref().is_none_or(done)
+    }
+
+    fn compiled(&mut self) -> Option<TakenBack> {
+        while self.compiling && !self.compile_done() {
+            std::thread::yield_now();
+        }
+        if !std::mem::take(&mut self.compiling) {
+            return None;
+        }
+        self.pending = true;
+        let why = self.breaks.take()?;
+        let (_, before) = self.undo.pop()?;
+        self.restore(before);
+        Some(TakenBack { steps: 1, why })
+    }
+
+    fn settle(&mut self, _stop: &dyn Fn() -> bool) {
+        self.compile();
+    }
+
+    fn compile(&mut self) {
+        let wrote = |since| since < self.writes;
+        self.compiling |= self.evaluates_later.take().is_some_and(wrote) && self.compiles.is_some();
+    }
+
     fn authored(&self) -> u64 {
         self.writes
     }
@@ -3122,6 +4126,47 @@ impl Scene for NullScene {
                     self.values
                         .insert((*attribute, time_key(*time)), values.clone());
                     self.value_layers.insert(*attribute, self.edit_target);
+                    changes.push(Change {
+                        kind: ChangeKind::Values,
+                        prim: *attribute,
+                    });
+                }
+                Command::SetElements {
+                    attribute,
+                    time,
+                    elements,
+                    values,
+                } => {
+                    let stride = values.len() / elements.len().max(1);
+                    let mut whole = self.numbers(*attribute).cloned().unwrap_or_default();
+                    let fits = stride > 0
+                        && stride * elements.len() == values.len()
+                        && elements
+                            .iter()
+                            .all(|e| (*e as usize + 1) * stride <= whole.len());
+                    if !fits {
+                        self.restore_silently(before);
+                        return Err(Error::new(Status::InvalidArgument, "no such elements"));
+                    }
+                    for (element, numbers) in elements.iter().zip(values.chunks(stride)) {
+                        let at = *element as usize * stride;
+                        whole[at..at + stride].copy_from_slice(numbers);
+                    }
+                    self.values.insert((*attribute, time_key(*time)), whole);
+                    self.value_layers.insert(*attribute, self.edit_target);
+                    changes.push(Change {
+                        kind: ChangeKind::Values,
+                        prim: *attribute,
+                    });
+                }
+                Command::SetTexts {
+                    attribute, texts, ..
+                } => {
+                    if !self.texts.contains_key(attribute) {
+                        self.restore_silently(before);
+                        return Err(Error::new(Status::InvalidArgument, "takes no text"));
+                    }
+                    self.texts.insert(*attribute, texts.clone());
                     changes.push(Change {
                         kind: ChangeKind::Values,
                         prim: *attribute,
@@ -3316,6 +4361,68 @@ impl Scene for NullScene {
                         prim: *mover,
                     });
                 }
+                Command::Sculpt(stroke) => {
+                    let landed = self.land_stroke(stroke);
+                    self.sculpted = Some(match &landed {
+                        Ok(result) => result.clone(),
+                        Err(error) => SculptResult {
+                            reason: error.message.clone(),
+                            ..SculptResult::default()
+                        },
+                    });
+                    if let Err(error) = landed {
+                        self.restore_silently(before);
+                        return Err(error);
+                    }
+                    let (kind, prim) = match &stroke.target {
+                        SculptTarget::Points { mesh, .. } | SculptTarget::Shape { mesh, .. } => {
+                            (ChangeKind::Values, mesh)
+                        }
+                        SculptTarget::Weights { mover, .. }
+                        | SculptTarget::Influence { mover, .. } => (ChangeKind::Structure, mover),
+                    };
+                    let prim = *prim;
+                    changes.push(Change { kind, prim });
+                }
+                Command::Skin {
+                    mover,
+                    influences,
+                    locked,
+                    edit,
+                } => match self.edit_influences(*mover, influences, locked, edit) {
+                    Ok(result) => {
+                        changes.push(Change {
+                            kind: ChangeKind::Structure,
+                            prim: *mover,
+                        });
+                        self.skinned = Some(result);
+                    }
+                    Err(error) => {
+                        self.skinned = Some(SkinResult {
+                            reason: error.message.clone(),
+                            ..SkinResult::default()
+                        });
+                        self.restore_silently(before);
+                        return Err(error);
+                    }
+                },
+                Command::Shape(edit) => match self.edit_shape(edit) {
+                    Ok(result) => {
+                        changes.push(Change {
+                            kind: ChangeKind::Structure,
+                            prim: result.prim.unwrap_or(PathId::INVALID),
+                        });
+                        self.shaped = Some(result);
+                    }
+                    Err(error) => {
+                        self.shaped = Some(ShapeResult {
+                            reason: error.message.clone(),
+                            ..ShapeResult::default()
+                        });
+                        self.restore_silently(before);
+                        return Err(error);
+                    }
+                },
                 Command::Subset { mesh, name, edit } => {
                     if let Err(error) = self.edit_subset(*mesh, name, edit) {
                         self.restore_silently(before);
@@ -3389,6 +4496,7 @@ impl Scene for NullScene {
     }
 
     fn undo(&mut self) -> Result<()> {
+        self.unlocked()?;
         let (label, snapshot) = self
             .undo
             .pop()
@@ -3402,6 +4510,7 @@ impl Scene for NullScene {
     }
 
     fn redo(&mut self) -> Result<()> {
+        self.unlocked()?;
         let (label, snapshot) = self
             .redo
             .pop()
@@ -3469,6 +4578,7 @@ impl Scene for NullScene {
         }
         self.overrides = values.iter().cloned().collect();
         self.pending = true;
+        self.unposed = true;
         Ok(())
     }
 
@@ -3478,7 +4588,7 @@ impl Scene for NullScene {
     }
 
     fn attribute_value(&self, attribute: PathId) -> Option<Vec<f64>> {
-        self.current(attribute).map(|v| vec![v])
+        self.numbers(attribute).cloned()
     }
 
     fn curve(&self, attribute: PathId) -> Option<CurveInfo> {
@@ -3903,7 +5013,10 @@ impl Scene for NullScene {
                 let value = self.current(id);
                 let declared = self.declared.iter().find(|(a, _)| *a == id);
                 let links = self.targets.get(&id).map_or(0, |t| t.len() as u32);
-                let relationship = links > 0 && value.is_none() && declared.is_none();
+                let texts = self.texts.get(&id);
+                let relationship = links > 0 && value.is_none() && declared.is_none()
+                    || declared.is_some_and(|(_, t)| t == "rel");
+                let read = ValueType::parse(declared.map_or("double", |(_, t)| t.as_str()));
                 PropertyInfo {
                     path: id,
                     name,
@@ -3912,7 +5025,11 @@ impl Scene for NullScene {
                     } else {
                         declared.map_or_else(|| "double".to_string(), |(_, t)| t.clone())
                     },
-                    value: match self.values.get(&(id, time_key(f64::NAN))) {
+                    value: match self.numbers(id) {
+                        Some(all) if read.array => {
+                            format!("[{} values]", all.len() / read.stride.max(1))
+                        }
+                        _ if texts.is_some() => texts.map_or(String::new(), |t| t.join(", ")),
                         // A tuple prints as the stage prints one.
                         Some(tuple) if tuple.len() > 1 => {
                             let parts: Vec<String> = tuple.iter().map(|v| format!("{v}")).collect();
@@ -3921,6 +5038,7 @@ impl Scene for NullScene {
                         _ => value.map(|v| format!("{v}")).unwrap_or_default(),
                     },
                     source: match (value, keys.is_empty()) {
+                        (None, _) if texts.is_some() => ValueSource::Default,
                         (None, _) => ValueSource::None,
                         (Some(_), true) => ValueSource::Default,
                         (Some(_), false) => ValueSource::Samples,
@@ -3929,7 +5047,11 @@ impl Scene for NullScene {
                     custom: false,
                     authored: true,
                     links,
-                    components: u32::from(!relationship),
+                    components: match self.numbers(id).map_or(1, Vec::len) {
+                        _ if relationship || read.array || texts.is_some() => 0,
+                        many if many <= 4 => many as u32,
+                        _ => 0,
+                    },
                 }
             })
             .collect()
@@ -3937,6 +5059,76 @@ impl Scene for NullScene {
 
     fn property_links(&mut self, property: PathId) -> Vec<PathId> {
         self.targets.get(&property).cloned().unwrap_or_default()
+    }
+
+    fn value_info(&mut self, attribute: PathId) -> Option<ValueInfo> {
+        let (_, name) = self.declared.iter().find(|(id, _)| *id == attribute)?;
+        let read = ValueType::parse(name);
+        let numbers = self.numbers(attribute).map_or(0, Vec::len);
+        let limits = self.limits.get(&attribute);
+        Some(ValueInfo {
+            stride: read.stride as u32,
+            length: match self.texts.get(&attribute) {
+                Some(texts) => texts.len() as u32,
+                None => (numbers / read.stride.max(1)) as u32,
+            },
+            array: read.array,
+            low: limits.map(|l| l.0),
+            high: limits.map(|l| l.1),
+            strict: self.strict.contains(&attribute),
+        })
+    }
+
+    fn value_texts(&mut self, attribute: PathId) -> Option<Vec<String>> {
+        self.texts.get(&attribute).cloned()
+    }
+
+    fn value_choices(&mut self, attribute: PathId) -> Vec<String> {
+        self.choices.get(&attribute).cloned().unwrap_or_default()
+    }
+
+    fn value_triples(&mut self, attribute: PathId) -> Option<Vec<f32>> {
+        let (_, name) = self.declared.iter().find(|(id, _)| *id == attribute)?;
+        let read = ValueType::parse(name);
+        if !read.array || read.stride != 3 {
+            return None;
+        }
+        Some(self.numbers(attribute)?.iter().map(|v| *v as f32).collect())
+    }
+
+    fn prim_world(&mut self, prim: PathId, held: &[(PathId, Vec<f64>)]) -> Option<Matrix4> {
+        // The null stage's prims have one op between them: a translate.
+        let path = self.path_text(prim).ok()?;
+        let op = self.ids.get(&format!("{path}.xformOp:translate"));
+        let at = op.and_then(|op| {
+            held.iter()
+                .find(|(id, _)| id == op)
+                .map(|(_, v)| v.clone())
+                .or_else(|| self.numbers(*op).cloned())
+        });
+        Some(match at.as_deref() {
+            Some([x, y, z]) => math::translate([*x, *y, *z]),
+            _ => IDENTITY,
+        })
+    }
+
+    fn drawn_meshes(&mut self) -> Vec<PathId> {
+        self.solids.iter().map(|(mesh, _)| *mesh).collect()
+    }
+
+    fn placed_prims(&mut self, prim: PathId) -> Vec<PathId> {
+        let Ok(root) = self.path_text(prim) else {
+            return Vec::new();
+        };
+        self.drawn_meshes()
+            .into_iter()
+            .filter(|mesh| {
+                self.path_text(*mesh).is_ok_and(|path| {
+                    path.strip_prefix(&root)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                })
+            })
+            .collect()
     }
 
     fn prim_types(&mut self) -> Vec<String> {
@@ -4051,6 +5243,8 @@ impl Scene for NullScene {
     }
 
     fn guide_lines(&mut self) -> Vec<GuideLine> {
+        let _ = self.guides_built_by.set(std::thread::current().id());
+        let _ = self.opened_at.set(self.timed.then_some(self.time));
         // Each control a circle five across in its XZ plane.
         self.movers
             .iter()
@@ -4131,7 +5325,216 @@ impl Scene for NullScene {
     }
 
     fn mesh_cast(&mut self, _origin: math::Vec3, _direction: math::Vec3) -> Option<MeshHit> {
-        self.mesh_under
+        self.mesh_under.lock().ok().and_then(|under| *under)
+    }
+
+    fn sculpt_open(&mut self, target: &SculptTarget) -> Result<Box<dyn Sculpt>> {
+        self.take_in_hand(target)
+            .map(|sculpt| Box::new(sculpt) as Box<dyn Sculpt>)
+    }
+
+    fn sculpt_sync(&mut self, sculpt: &mut dyn Sculpt) -> Result<SculptNews> {
+        let Some(own) = sculpt.as_any().downcast_mut::<NullSculpt>() else {
+            return Err(Error::new(Status::InvalidArgument, "not this scene's"));
+        };
+        if own.stroking() {
+            return Err(Error::new(Status::Pending, "a stroke is under way"));
+        }
+        let fresh = self.take_in_hand(&own.target)?;
+        if fresh.pose != own.pose {
+            return Err(Error::new(Status::NotFound, "the rig is in another pose"));
+        }
+        if fresh.topology != own.topology || fresh.places.len() != own.places.len() {
+            return Err(Error::new(Status::NotFound, "the mesh has other faces"));
+        }
+        let moved = fresh.places != own.places || fresh.at != own.at;
+        let values = fresh.field != own.field || own.field.is_empty() && moved;
+        own.take(fresh);
+        Ok(SculptNews { moved, values })
+    }
+
+    fn sculpt_result(&mut self) -> Option<SculptResult> {
+        self.sculpted.clone()
+    }
+
+    fn shapes_off(&mut self, shapes: &[PathId]) -> Result<Vec<(PathId, Vec<f64>)>> {
+        if self.compiling {
+            return Err(Error::new(Status::Pending, "the rig is being compiled"));
+        }
+        let movers: Vec<PathId> = self.deformers.iter().map(|d| d.mover).collect();
+        let all: Vec<Shape> = movers.iter().flat_map(|m| self.shapes(*m)).collect();
+        let off = (all.iter()).filter(|s| s.on && shapes.contains(&s.prim));
+        Ok(off.map(|s| (s.weight_attr, vec![0.0])).collect())
+    }
+
+    fn shape_movers(&mut self, mesh: PathId) -> Vec<PathId> {
+        self.deformers
+            .iter()
+            .filter(|d| d.mesh == mesh && d.type_name == "RigExecBlendShapeMover")
+            .map(|d| d.mover)
+            .collect()
+    }
+
+    /// It has nothing to compile, and says whether it was asked to.
+    fn shapes_ahead(&mut self, mesh: PathId) -> Option<Box<dyn FnOnce() + Send>> {
+        let ready = self.shapes_ready.clone();
+        if self.shape_mover(mesh).is_none() || ready.load(Ordering::Relaxed) {
+            return None;
+        }
+        Some(Box::new(move || ready.store(true, Ordering::Relaxed)))
+    }
+
+    /// It takes three calls.
+    fn shapes_copy(&mut self, of: Option<PathId>, _milliseconds: f64) -> ShapesCopy {
+        let shaped = |d: &&Deformer| of == Some(d.mesh) || of == Some(d.mover);
+        let movers = self.deformers.iter().filter(shaped);
+        if !(movers.into_iter()).any(|d| d.type_name == "RigExecBlendShapeMover") {
+            return ShapesCopy::None;
+        }
+        self.copied += 1;
+        if self.copied < 3 {
+            ShapesCopy::Coming
+        } else {
+            ShapesCopy::Made
+        }
+    }
+
+    fn shapes_ready(&mut self) -> bool {
+        !self.listing.load(Ordering::Relaxed)
+    }
+
+    fn shapes_done(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        let ready = self.shapes_ready.clone();
+        (ready.load(Ordering::Relaxed)).then(|| -> Box<dyn FnOnce() + Send> {
+            Box::new(move || ready.store(false, Ordering::Relaxed))
+        })
+    }
+
+    /// The demo's: each has one sample, and is all on where nothing says
+    /// otherwise. What a stroke gives one shows in a mesh in hand alone.
+    fn shapes(&mut self, mover: PathId) -> Vec<Shape> {
+        let inputs = self.path_text(mover).unwrap_or_default() + ".rigExec:blendInputs";
+        let inputs = self.intern(&inputs);
+        let shapes = self.targets.get(&inputs).cloned().unwrap_or_default();
+        let mut found = Vec::new();
+        for prim in shapes {
+            let path = self.path_text(prim).unwrap_or_default();
+            let demo = self.demo_shape(prim);
+            let holds = |d: &&DemoInterpolator| d.poses.iter().any(|p| Some(p.pose) == demo.driver);
+            found.push(Shape {
+                interpolator: (self.interpolators.iter().find(holds)).map(|d| d.interpolator),
+                partner: None,
+                on: !demo.off,
+                prim,
+                name: path.rsplit('/').next().unwrap_or_default().into(),
+                weight: self.shape_weight(prim),
+                weight_attr: self.intern(&format!("{path}.inputs:weight")),
+                driver: demo.driver,
+                combined: demo.combined,
+                samples: (demo.samples.into_iter())
+                    .map(|(prim, activation)| ShapeSample { prim, activation })
+                    .collect(),
+            });
+        }
+        pair_up(&mut found);
+        found
+    }
+
+    fn shape_result(&mut self) -> Option<ShapeResult> {
+        self.shaped.clone()
+    }
+
+    fn skin_result(&mut self) -> Option<SkinResult> {
+        self.skinned.clone()
+    }
+
+    fn skin_clip(&mut self, mover: PathId, influences: &[u32]) -> Option<SkinClip> {
+        let of: Option<Vec<Vec<f32>>> = (influences.iter())
+            .map(|i| self.skin_weights(mover, *i))
+            .collect();
+        let of = of.filter(|of| !of.is_empty())?;
+        let held = |p: &u32| of.iter().any(|of| of[*p as usize] > 0.0);
+        let points: Vec<u32> = (0..DEMO_POINTS as u32).filter(held).collect();
+        let row = |p: &u32| of.iter().map(|of| of[*p as usize]).collect::<Vec<f32>>();
+        Some(SkinClip {
+            influences: influences.to_vec(),
+            point_count: DEMO_POINTS as u32,
+            weights: points.iter().flat_map(row).collect(),
+            points,
+        })
+    }
+
+    fn shape_deltas(&mut self, sample: PathId) -> Option<ShapeDeltas> {
+        let moves = self.shape_moves.get(&sample).cloned().unwrap_or_default();
+        let mut moves: Vec<_> = moves.into_iter().collect();
+        moves.sort_by_key(|(point, _)| *point);
+        let (points, offsets) = moves.into_iter().unzip();
+        Some(ShapeDeltas { points, offsets })
+    }
+
+    fn pose_weights(&mut self, pose: PathId) -> Result<Vec<f32>> {
+        self.pose_goal(pose, 0.0)?;
+        let places = self.interpolators.iter().find_map(|demo| {
+            let at = demo.poses.iter().position(|p| p.pose == pose)?;
+            Some(at as f32)
+        });
+        let at = places.unwrap_or(1.0);
+        let step = |i: usize| i as f32 / (POSE_STEPS - 1) as f32;
+        Ok((0..POSE_STEPS)
+            .map(|i| (1.0 - (at * step(i) - at).abs()).max(0.0))
+            .collect())
+    }
+
+    /// The demo's poses go by one control, which is all the way there at the
+    /// last of them.
+    fn pose_goal(&mut self, pose: PathId, amount: f64) -> Result<PoseGoal> {
+        let found = self.interpolators.iter().find_map(|demo| {
+            let at = demo.poses.iter().position(|p| p.pose == pose)?;
+            let far = demo.scale * at as f64 / (demo.poses.len() - 1) as f64;
+            Some((demo.avar, far))
+        });
+        let Some(((control, avar), far)) = found else {
+            return Err(Error::new(
+                Status::Unavailable,
+                "the pose does not say how it is reached",
+            ));
+        };
+        let attribute = self.intern(&format!("{control}.{avar}"));
+        Ok(PoseGoal {
+            values: vec![(attribute, far * amount)],
+            refused: Vec::new(),
+            weight: 1.0,
+            recorded_weight: 1.0,
+        })
+    }
+
+    fn firing(&mut self, mesh: PathId, points: &[u32]) -> Vec<FiringShape> {
+        let shapes = match self.shape_mover(mesh) {
+            Some(mover) => self.shapes(mover),
+            None => Vec::new(),
+        };
+        let moves = &self.shape_moves;
+        let mut firing: Vec<FiringShape> = shapes
+            .iter()
+            .filter(|shape| shape.weight > 0.0)
+            .filter_map(|shape| {
+                let of = moves.get(&shape.samples[0].prim);
+                let far = of
+                    .into_iter()
+                    .flatten()
+                    .filter(|(i, _)| points.is_empty() || points.contains(i))
+                    .map(|(_, by)| shape.weight * by.iter().map(|v| v * v).sum::<f32>().sqrt());
+                let offset = far.fold(0.0, f32::max);
+                (points.is_empty() || offset > 0.0).then_some(FiringShape {
+                    shape: shape.prim,
+                    weight: shape.weight,
+                    pose: shape.driver,
+                    offset,
+                })
+            })
+            .collect();
+        firing.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+        firing
     }
 
     fn weight_tree(&mut self, mover: PathId) -> Vec<WeightNode> {
@@ -4234,13 +5637,63 @@ impl Scene for NullScene {
     }
 
     fn mesh_points(&mut self, mesh: PathId) -> Vec<[f32; 3]> {
+        if self.solid(mesh).is_some() {
+            let world = self.prim_world(mesh, &[]).unwrap_or(IDENTITY);
+            let path = self.path_text(mesh).unwrap_or_default();
+            let points = self
+                .ids
+                .get(&format!("{path}.points"))
+                .and_then(|id| self.numbers(*id));
+            return points.map_or(Vec::new(), |all| {
+                all.as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|p| math::transform_point(&world, [p[0], p[1], p[2]]).map(|v| v as f32))
+                    .collect()
+            });
+        }
         if !self.is_demo_mesh(mesh) {
             return Vec::new();
         }
-        (0..DEMO_POINTS).map(|i| [i as f32, 0.0, 0.0]).collect()
+        let path = self.path_text(mesh).unwrap_or_default();
+        let own = self.ids.get(&format!("{path}.points")).copied();
+        let own = own.and_then(|points| self.numbers(points));
+        match own {
+            Some(own) if own.len() == DEMO_POINTS * 3 => {
+                let own = own.as_chunks::<3>().0.iter();
+                own.map(|at| at.map(|v| v as f32)).collect()
+            }
+            _ => (0..DEMO_POINTS).map(|i| [i as f32, 0.0, 0.0]).collect(),
+        }
+    }
+
+    fn mesh_materials(&mut self, mesh: PathId) -> MeshMaterials {
+        let mut bound = self.materials.get(&mesh).cloned().unwrap_or_default();
+        for material in &mut bound.materials {
+            if let Some([r, g, b]) = self.numbers(material.colour_from).map(Vec::as_slice) {
+                material.colour = Some([*r, *g, *b].map(|v| v as f32));
+            }
+        }
+        bound
+    }
+
+    fn mesh_st(&mut self, mesh: PathId, name: &str) -> (Vec<[f32; 2]>, bool) {
+        let key = (mesh, name.to_string());
+        (
+            self.coordinates.get(&key).cloned().unwrap_or_default(),
+            false,
+        )
+    }
+
+    fn picture(&self, file: &PictureFile, _most: usize) -> Option<PictureJob> {
+        let picture = self.pictures.get(file).cloned();
+        Some(Box::new(move || picture))
     }
 
     fn mesh_topology(&mut self, mesh: PathId) -> Option<MeshTopology> {
+        if let Some(topology) = self.solid(mesh) {
+            return Some(topology.clone());
+        }
         self.is_demo_mesh(mesh).then(|| MeshTopology {
             counts: vec![3; DEMO_FACES],
             indices: (0..DEMO_FACES as u32)
@@ -4612,6 +6065,7 @@ impl Scene for NullScene {
     }
 
     fn interpolator_poses(&mut self, interpolator: PathId) -> Vec<Pose> {
+        let _ = self.poses_read_by.set(std::thread::current().id());
         let Some(demo) = self
             .interpolators
             .iter()
@@ -4770,6 +6224,7 @@ impl Scene for NullScene {
     }
 
     fn published_values(&mut self, property: PathId) -> Option<Vec<f64>> {
+        self.pose_now();
         if let Some(values) = self.published.get(&property) {
             return Some(values.clone());
         }
@@ -4852,6 +6307,7 @@ impl NullScene {
         self.arcs = snapshot.arcs;
         self.targets = snapshot.targets;
         self.declared = snapshot.declared;
+        self.texts = snapshot.texts;
         self.inactive = snapshot.inactive;
         self.orders = snapshot.orders;
         self.anim_layers = snapshot.anim_layers;
@@ -4859,6 +6315,8 @@ impl NullScene {
         self.deformers = snapshot.deformers;
         self.weights = snapshot.weights;
         self.skins = snapshot.skins;
+        self.demo_shapes = snapshot.demo_shapes;
+        self.shape_moves = snapshot.shape_moves;
         (self.range.start, self.range.end) = snapshot.range;
     }
 
@@ -4957,6 +6415,734 @@ impl NullScene {
         }
         self.skins.insert(mover, skin);
         Ok(())
+    }
+
+    /// A target as the brushes' stand-in has it.
+    fn take_in_hand(&mut self, target: &SculptTarget) -> Result<NullSculpt> {
+        let none = |what: &str| Error::new(Status::NotFound, what);
+        let mesh = match target {
+            SculptTarget::Points { mesh, .. } | SculptTarget::Shape { mesh, .. } => *mesh,
+            SculptTarget::Weights { mover, .. } | SculptTarget::Influence { mover, .. } => self
+                .deformers
+                .iter()
+                .find(|d| d.mover == *mover)
+                .map(|d| d.mesh)
+                .ok_or_else(|| none("not a mover of points"))?,
+        };
+        let path = self.path_text(mesh)?;
+        let solid = self.solid(mesh).is_some();
+        let there = !solid || self.prims.iter().any(|(p, _)| *p == path);
+        let topology = there
+            .then(|| self.mesh_topology(mesh))
+            .flatten()
+            .ok_or_else(|| none("no such mesh"))?;
+        let world = self.prim_world(mesh, &[]).unwrap_or(IDENTITY);
+        let places: Vec<f32> = if solid {
+            let points = self.intern(&format!("{path}.points"));
+            self.value_triples(points)
+                .ok_or_else(|| none("no points"))?
+        } else {
+            self.mesh_points(mesh).into_iter().flatten().collect()
+        };
+        let mut sculpt = NullSculpt::new(
+            target.clone(),
+            mesh,
+            topology,
+            places,
+            math::translation(&world),
+        );
+        sculpt.slow = self.slow_sculpt;
+        sculpt.refuses = self.refuses.clone();
+        if !solid {
+            sculpt.under = Some(self.mesh_under.clone());
+        }
+        match target {
+            SculptTarget::Weights { mover, node } => {
+                sculpt.field = self
+                    .weight_field(*mover, Some(*node))
+                    .ok_or_else(|| none("no values to paint"))?;
+            }
+            SculptTarget::Influence { mover, influences } => {
+                let many = self.skin_influences(*mover).len() as u32;
+                if influences.is_empty() || influences.iter().any(|i| *i >= many) {
+                    return Err(none("no such influence"));
+                }
+                let skin = self.skin(*mover);
+                sculpt.skin = Some(null_sculpt::Table {
+                    slots: skin.size,
+                    many,
+                    influences: skin.indices.iter().map(|i| *i as i32).collect(),
+                    weights: skin.weights,
+                });
+                sculpt.take_influences();
+            }
+            SculptTarget::Shape { samples, .. } => {
+                let mover = self.shape_mover(mesh);
+                let shapes = mover.map_or_else(Vec::new, |mover| self.shapes(mover));
+                sculpt.base = sculpt.places.clone();
+                let mut parts = Vec::new();
+                for sample in samples {
+                    let holds = |shape: &&Shape| shape.samples.iter().any(|s| s.prim == *sample);
+                    let shape = (shapes.iter().find(holds))
+                        .ok_or_else(|| none("no blend shape's sample"))?;
+                    for (i, by) in self.shape_moves.get(sample).into_iter().flatten() {
+                        for (k, by) in by.iter().enumerate() {
+                            sculpt.places[*i as usize * 3 + k] += by * shape.weight;
+                        }
+                    }
+                    parts.push(shape.weight);
+                    let own = self.shape_moves.get(sample).cloned();
+                    sculpt.own.push(own.unwrap_or_default());
+                }
+                if parts.is_empty() {
+                    return Err(none("no blend shape's sample"));
+                }
+                sculpt.parts = Some(parts);
+                let mut held: Vec<_> = self.overrides.clone().into_iter().collect();
+                held.sort_by_key(|(attribute, _)| attribute.0);
+                sculpt.pose = (self.time, held);
+            }
+            SculptTarget::Points { .. } => {}
+        }
+        Ok(sculpt)
+    }
+
+    fn demo_shape(&mut self, shape: PathId) -> DemoShape {
+        if let Some(demo) = self.demo_shapes.get(&shape) {
+            return demo.clone();
+        }
+        let path = self.path_text(shape).unwrap_or_default();
+        let drives = |pose: &&Pose| pose.target == shape;
+        DemoShape {
+            samples: vec![(self.intern(&format!("{path}/Full")), 1.0)],
+            driver: (self.interpolators.iter())
+                .find_map(|d| d.poses.iter().find(drives))
+                .map(|pose| pose.pose),
+            ..DemoShape::default()
+        }
+    }
+
+    /// All on where nothing says otherwise.
+    fn shape_weight(&mut self, shape: PathId) -> f32 {
+        let path = self.path_text(shape).unwrap_or_default();
+        let attribute = self.intern(&format!("{path}.inputs:weight"));
+        let demo = self.demo_shape(shape);
+        if demo.off && !self.overrides.contains_key(&attribute) {
+            return 0.0;
+        }
+        if !demo.combined.is_empty() && !self.overrides.contains_key(&attribute) {
+            let parts = demo.combined.iter().map(|part| self.shape_weight(*part));
+            return match demo.minimum {
+                true => parts.fold(1.0, f32::min),
+                false => parts.product(),
+            };
+        }
+        let value = self.numbers(attribute).and_then(|v| v.first().copied());
+        if let Some(value) = value {
+            return value as f32;
+        }
+        if !self.shapes_follow {
+            return 1.0;
+        }
+        let poses = self.interpolators.iter().flat_map(|d| &d.poses);
+        let pose = demo
+            .driver
+            .and_then(|of| poses.into_iter().find(|p| p.pose == of));
+        let weight = pose.map(|p| p.weight);
+        weight.and_then(|w| self.demo_weight(w)).unwrap_or(1.0) as f32
+    }
+
+    /// Edits the demo's shapes, by the plainest means.
+    fn edit_shape(&mut self, edit: &ShapeEdit) -> Result<ShapeResult> {
+        let refused = |why: &str| Err(Error::new(Status::InvalidArgument, why));
+        let mut result = ShapeResult::default();
+        let inputs = |scene: &mut NullScene, mover: PathId| {
+            let path = scene.path_text(mover).unwrap_or_default();
+            scene.intern(&format!("{path}.rigExec:blendInputs"))
+        };
+        match edit {
+            ShapeEdit::Create { mesh, name, .. } | ShapeEdit::CreateAtPose { mesh, name, .. } => {
+                let mover = self.shape_mover(*mesh).ok_or_else(gone)?;
+                let at = self.path_text(mover)?;
+                let shape = self.intern(&format!("{at}/{name}"));
+                let input = inputs(self, mover);
+                let list = self.targets.entry(input).or_default();
+                if name.is_empty() || list.contains(&shape) {
+                    return refused("a shape needs a name of its own");
+                }
+                list.push(shape);
+                let mut demo = self.demo_shape(shape);
+                let posed = matches!(edit, ShapeEdit::CreateAtPose { .. });
+                if posed {
+                    demo.driver = Some(self.intern(&format!("/Rig/Poses/{name}")));
+                    result.most_changed = Some(self.intern("/Rig/Poses/Arm_up"));
+                    result.largest_change = self.throws_off;
+                }
+                if let ShapeEdit::Create {
+                    shapes, minimum, ..
+                } = edit
+                {
+                    demo.combined.clone_from(shapes);
+                    demo.minimum = *minimum;
+                }
+                result.pose = demo.driver;
+                self.demo_shapes.insert(shape, demo);
+                let weight = self.intern(&format!("{at}/{name}.inputs:weight"));
+                self.values.insert(
+                    (weight, time_key(f64::NAN)),
+                    vec![f64::from(u8::from(posed))],
+                );
+                result.prim = Some(shape);
+            }
+            ShapeEdit::InBetween { shape, activation } => {
+                let mut demo = self.demo_shape(*shape);
+                if demo.samples.iter().any(|(_, at)| at == activation) {
+                    return refused("the shape has a sample there");
+                }
+                let path = self.path_text(*shape)?;
+                let sample = self.intern(&format!("{path}/At{}", (activation * 100.0) as i32));
+                let full = self.shape_moves.get(&demo.samples[0].0).cloned();
+                let mut moves = full.unwrap_or_default();
+                moves.values_mut().flatten().for_each(|v| *v *= activation);
+                self.shape_moves.insert(sample, moves);
+                demo.samples.push((sample, *activation));
+                demo.samples.sort_by(|a, b| a.1.total_cmp(&b.1));
+                self.demo_shapes.insert(*shape, demo);
+                result.prim = Some(sample);
+            }
+            ShapeEdit::Rename { shape, name } => {
+                result.prim = Some(self.name_shape(*shape, name, false)?);
+            }
+            ShapeEdit::Duplicate { shapes } => {
+                let made = |scene: &mut NullScene, (shape, name): &(PathId, String)| {
+                    let copy = scene.name_shape(*shape, name, true)?;
+                    Ok(one(*shape, copy, 0))
+                };
+                result.items = self.each(shapes, |(shape, _)| *shape, made)?;
+            }
+            ShapeEdit::Turn { shapes, on } => {
+                let turned = |scene: &mut NullScene, shape: &PathId| {
+                    if scene.list_of(*shape).is_none() {
+                        return Err(gone());
+                    }
+                    let mut demo = scene.demo_shape(*shape);
+                    demo.off = !on;
+                    scene.demo_shapes.insert(*shape, demo);
+                    Ok(one(*shape, *shape, 0))
+                };
+                result.items = self.each(shapes, |shape| *shape, turned)?;
+            }
+            ShapeEdit::Remove { prims } => {
+                let removed = |scene: &mut NullScene, prim: &PathId| {
+                    let used = |(shape, demo): (&PathId, &DemoShape)| {
+                        demo.combined.contains(prim) && !prims.contains(shape)
+                    };
+                    if scene.demo_shapes.iter().any(used) {
+                        return Err(Error::new(
+                            Status::InvalidArgument,
+                            "another shape reads it",
+                        ));
+                    }
+                    if let Some(input) = scene.list_of(*prim) {
+                        let list = scene.targets.entry(input).or_default();
+                        list.retain(|p| p != prim);
+                        scene.demo_shapes.remove(prim);
+                    } else {
+                        let holds = |demo: &&mut DemoShape| {
+                            demo.samples.len() > 1 && demo.samples.iter().any(|(s, _)| s == prim)
+                        };
+                        let mut demos = scene.demo_shapes.values_mut();
+                        let demo = demos.find(holds).ok_or_else(gone)?;
+                        demo.samples.retain(|(sample, _)| sample != prim);
+                    }
+                    Ok(ShapeItem {
+                        of: *prim,
+                        ..ShapeItem::default()
+                    })
+                };
+                result.items = self.each(prims, |prim| *prim, removed)?;
+            }
+            ShapeEdit::Combine {
+                shape,
+                shapes,
+                minimum,
+            } => {
+                if shapes.len() < 2 || shapes.contains(shape) {
+                    return refused("a combination is of two other shapes or more");
+                }
+                let mut demo = self.demo_shape(*shape);
+                demo.combined.clone_from(shapes);
+                demo.minimum = *minimum;
+                demo.driver = None;
+                self.demo_shapes.insert(*shape, demo);
+                result.prim = Some(*shape);
+            }
+            ShapeEdit::Mirror {
+                samples,
+                axis,
+                flip,
+                from_positive,
+            } => {
+                if *axis != 0 {
+                    return refused("the mesh is not symmetric across it");
+                }
+                let mirrored = |scene: &mut NullScene, (sample, to): &(PathId, Option<PathId>)| {
+                    let from = scene.shape_moves.get(sample).cloned().unwrap_or_default();
+                    let to = to.unwrap_or(*sample);
+                    let last = DEMO_POINTS as u32 - 1;
+                    let touched = scene.edit_moves(to, |moves| {
+                        for i in 0..=last {
+                            if *flip || (i > last / 2) == *from_positive {
+                                match from.get(&i) {
+                                    Some([x, y, z]) => moves.insert(last - i, [-x, *y, *z]),
+                                    None => moves.remove(&(last - i)),
+                                };
+                            }
+                        }
+                    });
+                    Ok(one(*sample, to, touched))
+                };
+                result.items = self.each(samples, |(sample, _)| *sample, mirrored)?;
+            }
+            ShapeEdit::Paste {
+                samples,
+                add,
+                points,
+            } => {
+                let pasted =
+                    |scene: &mut NullScene, (sample, deltas): &(PathId, Arc<ShapeDeltas>)| {
+                        let touched = scene.edit_moves(*sample, |moves| {
+                            if !add {
+                                moves.retain(|point, _| !among(points, *point));
+                            }
+                            let given = deltas.points.iter().zip(&deltas.offsets);
+                            for (point, offset) in given.filter(|(p, _)| among(points, **p)) {
+                                let at = moves.entry(*point).or_default();
+                                (0..3).for_each(|i| at[i] += offset[i]);
+                            }
+                        });
+                        Ok(one(*sample, *sample, touched))
+                    };
+                result.items = self.each(samples, |(sample, _)| *sample, pasted)?;
+            }
+            ShapeEdit::Clear { samples, points } => {
+                result.items = self.each_moves(samples, |moves| {
+                    moves.retain(|point, _| !among(points, *point));
+                })?;
+            }
+            ShapeEdit::Scale {
+                samples,
+                factor,
+                points,
+            } => {
+                result.items = self.each_moves(samples, |moves| {
+                    let of = moves.iter_mut().filter(|(point, _)| among(points, **point));
+                    of.flat_map(|(_, d)| d).for_each(|v| *v *= factor);
+                })?;
+            }
+            ShapeEdit::Prune { samples, tolerance } => {
+                result.items = self.each_moves(samples, |moves| {
+                    moves.retain(|_, d| d.iter().map(|v| v * v).sum::<f32>().sqrt() > *tolerance);
+                })?;
+            }
+            ShapeEdit::GoToPose { pose, amount } => {
+                let goal = self.pose_goal(*pose, *amount)?;
+                for (attribute, value) in goal.values {
+                    self.values
+                        .insert((attribute, time_key(f64::NAN)), vec![value]);
+                }
+                result.prim = Some(*pose);
+                result.weight = goal.weight;
+            }
+        }
+        result.prim = (result.prim).or_else(|| result.items.iter().find_map(|item| item.prim));
+        Ok(result)
+    }
+
+    /// Does an edit to each of several, the rest where one refuses. An error
+    /// is that all did.
+    fn each<T>(
+        &mut self,
+        of: &[T],
+        name: impl Fn(&T) -> PathId,
+        mut edit: impl FnMut(&mut NullScene, &T) -> Result<ShapeItem>,
+    ) -> Result<Vec<ShapeItem>> {
+        let mut last = Error::new(Status::InvalidArgument, "nothing to edit");
+        let mut done = false;
+        let mut items = Vec::new();
+        for one in of {
+            items.push(match edit(self, one) {
+                Ok(item) => {
+                    done = true;
+                    item
+                }
+                Err(error) => {
+                    last = error;
+                    ShapeItem {
+                        of: name(one),
+                        reason: last.message.clone(),
+                        ..ShapeItem::default()
+                    }
+                }
+            });
+        }
+        if done {
+            Ok(items)
+        } else {
+            Err(last)
+        }
+    }
+
+    /// Edits a sample's offsets, and says how many points it then moves.
+    fn edit_moves(
+        &mut self,
+        sample: PathId,
+        edit: impl FnOnce(&mut HashMap<u32, [f32; 3]>),
+    ) -> u32 {
+        let moves = self.shape_moves.entry(sample).or_default();
+        edit(moves);
+        moves.len() as u32
+    }
+
+    fn each_moves(
+        &mut self,
+        samples: &[PathId],
+        edit: impl Fn(&mut HashMap<u32, [f32; 3]>),
+    ) -> Result<Vec<ShapeItem>> {
+        let edited = |scene: &mut NullScene, sample: &PathId| {
+            Ok(one(*sample, *sample, scene.edit_moves(*sample, &edit)))
+        };
+        self.each(samples, |sample| *sample, edited)
+    }
+
+    /// The mover's list a shape is in.
+    fn list_of(&self, shape: PathId) -> Option<PathId> {
+        let mut lists = self.targets.iter();
+        let found = lists.find(|(_, list)| list.contains(&shape));
+        found.map(|(input, _)| *input)
+    }
+
+    /// Gives a shape another name, or a copy of it one.
+    fn name_shape(&mut self, shape: PathId, name: &str, copy: bool) -> Result<PathId> {
+        let input = self.list_of(shape).ok_or_else(gone)?;
+        let path = self.path_text(shape)?;
+        let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let next = self.intern(&format!("{parent}/{name}"));
+        let mut demo = self.demo_shape(shape);
+        let list = self.targets.entry(input).or_default();
+        if name.is_empty() || list.contains(&next) {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                "a shape needs a name of its own",
+            ));
+        }
+        if copy {
+            list.push(next);
+            demo.driver = None;
+            demo.combined.clear();
+            let weight = self.intern(&format!("{parent}/{name}.inputs:weight"));
+            self.values.insert((weight, time_key(f64::NAN)), vec![0.0]);
+        } else {
+            let of = |p: &&mut PathId| **p == shape;
+            list.iter_mut().filter(of).for_each(|p| *p = next);
+            let demos = self.demo_shapes.values_mut();
+            let parts = demos.flat_map(|demo| &mut demo.combined);
+            parts.filter(of).for_each(|p| *p = next);
+        }
+        for (sample, at) in &mut demo.samples {
+            let to = self.intern(&format!("{parent}/{name}/At{}", (*at * 100.0) as i32));
+            let moves = self.shape_moves.get(sample).cloned();
+            self.shape_moves.insert(to, moves.unwrap_or_default());
+            *sample = to;
+        }
+        self.demo_shapes.insert(next, demo);
+        Ok(next)
+    }
+
+    /// Edits what some influences of a demo skin have, by the plainest means:
+    /// a point's neighbours are those beside it in the row.
+    fn edit_influences(
+        &mut self,
+        mover: PathId,
+        influences: &[u32],
+        locked: &[u32],
+        edit: &SkinEdit,
+    ) -> Result<SkinResult> {
+        let refused = |why: &str| Err(Error::new(Status::InvalidArgument, why));
+        let many = self.skin_influences(mover).len();
+        if influences.is_empty() || influences.iter().any(|i| *i as usize >= many) {
+            return refused("the skin has no such influence");
+        }
+        let kept = |i: usize| locked.contains(&(i as u32));
+        // What an influence's edit is written to.
+        let onto = |i: u32| match edit {
+            SkinEdit::Mirror { .. } => many - 1 - i as usize,
+            _ => i as usize,
+        };
+        let free: Vec<(usize, usize)> = (influences.iter().enumerate())
+            .map(|(k, i)| (k, onto(*i)))
+            .filter(|(_, to)| !kept(*to))
+            .collect();
+        if free.is_empty() {
+            return refused("it is locked");
+        }
+        let skin = self.skin(mover);
+        let was = skin.whole(many);
+        let mut now = was.clone();
+        let last = DEMO_POINTS - 1;
+        let mut unreached = Vec::new();
+        // Has each point's row given what the edit says of it.
+        let mut pass = |now: &mut Vec<f32>, to: GiveRow<'_>| {
+            let from = now.clone();
+            for (point, row) in now.chunks_mut(many).enumerate() {
+                let to = to(&from, point);
+                if !to.is_empty() && !settle(row, &to, &kept) {
+                    unreached.push(point as u32);
+                }
+            }
+        };
+        match edit {
+            SkinEdit::Remove => pass(&mut now, &|from, point| {
+                let had = |(_, i): &&(usize, usize)| from[point * many + i] > 0.0;
+                free.iter().filter(had).map(|(_, i)| (*i, 0.0)).collect()
+            }),
+            SkinEdit::Prune { tolerance } => pass(&mut now, &|from, point| {
+                let small = |i: usize| {
+                    let w = from[point * many + i];
+                    w > 0.0 && w < *tolerance
+                };
+                let small = free.iter().filter(|(_, i)| small(*i));
+                small.map(|(_, i)| (*i, 0.0)).collect()
+            }),
+            SkinEdit::Smooth {
+                strength,
+                iterations,
+            } => {
+                for _ in 0..*iterations {
+                    pass(&mut now, &|from, point| {
+                        let beside = [point.saturating_sub(1), (point + 1).min(last)];
+                        (free.iter())
+                            .map(|(_, i)| {
+                                let at = |p: usize| from[p * many + i];
+                                let about = (at(beside[0]) + at(beside[1])) / 2.0;
+                                (*i, at(point) + (about - at(point)) * strength)
+                            })
+                            .collect()
+                    });
+                }
+            }
+            SkinEdit::Mirror { axis, .. } if *axis != 0 => {
+                return refused("the mesh is not symmetric across it");
+            }
+            SkinEdit::Mirror { from_positive, .. } => pass(&mut now, &|from, point| {
+                let across = last - point;
+                (free.iter())
+                    .map(|(k, to)| (influences[*k] as usize, *to))
+                    .filter(|(of, to)| of != to || (across > last / 2) == *from_positive)
+                    .map(|(of, to)| (to, from[across * many + of]))
+                    .collect()
+            }),
+            SkinEdit::Paste { clip } => {
+                if clip.point_count as usize != DEMO_POINTS || clip.influences.is_empty() {
+                    return refused("the weights copied are of other points");
+                }
+                pass(&mut now, &|from, point| {
+                    let at = clip.points.iter().position(|p| *p as usize == point);
+                    let row = at.map(|at| clip.weights.chunks(clip.influences.len()).nth(at));
+                    let row = row.flatten().unwrap_or_default();
+                    if clip.influences.len() == influences.len() {
+                        let of = |k: usize| row.get(k).copied().unwrap_or_default();
+                        return free.iter().map(|(k, i)| (*i, of(*k))).collect();
+                    }
+                    let had = |i: &usize| from[point * many + i];
+                    let sum: f32 = free.iter().map(|(_, i)| had(i)).sum();
+                    let share = |i: &usize| match sum > 1e-6 {
+                        true => had(i) / sum,
+                        false => 1.0 / free.len() as f32,
+                    };
+                    let total: f32 = row.iter().sum();
+                    free.iter().map(|(_, i)| (*i, total * share(i))).collect()
+                });
+            }
+        }
+        unreached.dedup();
+        if matches!(edit, SkinEdit::Remove) {
+            // Where nothing else is, what the nearest point has steps in.
+            let stands = now.clone();
+            unreached.retain(|point| {
+                let point = *point as usize;
+                let others = |p: usize| -> Vec<(usize, f32)> {
+                    (0..many)
+                        .filter(|i| !kept(*i) && !free.iter().any(|(_, mine)| mine == i))
+                        .map(|i| (i, stands[p * many + i]))
+                        .filter(|(_, w)| *w > 0.0)
+                        .collect()
+                };
+                let mut near: Vec<usize> = (0..DEMO_POINTS).collect();
+                near.sort_by_key(|p| p.abs_diff(point));
+                let Some(from) = near.into_iter().map(others).find(|of| !of.is_empty()) else {
+                    return true;
+                };
+                let gone = free.iter().map(|(_, i)| (*i, 0.0));
+                let to: Vec<(usize, f32)> = from.into_iter().chain(gone).collect();
+                !settle(&mut now[point * many..][..many], &to, &kept)
+            });
+        }
+        let differs = |of: &dyn Fn(usize) -> std::ops::Range<usize>| {
+            let changed = |p: &usize| now[of(*p)] != was[of(*p)];
+            (0..DEMO_POINTS).filter(changed).count() as u32
+        };
+        let items = influences.iter().map(|i| {
+            let to = onto(*i);
+            SkinItem {
+                influence: *i,
+                reason: if kept(to) {
+                    "it is locked".into()
+                } else {
+                    String::new()
+                },
+                touched: differs(&|p| p * many + to..p * many + to + 1),
+            }
+        });
+        let result = SkinResult {
+            reason: String::new(),
+            items: items.collect(),
+            touched: differs(&|p| p * many..(p + 1) * many),
+            unreached,
+        };
+        self.skins.insert(mover, skin.packed(&now, many));
+        Ok(result)
+    }
+
+    /// Lands a stroke as the native scene does: over what it began from,
+    /// or by what it added.
+    fn land_stroke(&mut self, stroke: &SculptStroke) -> Result<SculptResult> {
+        let refuses = self.refuses.as_ref();
+        if refuses.is_some_and(|no| no.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(Error::new(Status::Unavailable, "the layer is locked"));
+        }
+        let now = self.take_in_hand(&stroke.target)?;
+        let effect = now.effect();
+        let parts = if now.field.is_empty() { 3 } else { 1 };
+        let mut whole = match now.field.is_empty() {
+            true => now.places,
+            false => now.field,
+        };
+        let fits = whole.len() == stroke.point_count as usize * parts
+            && !stroke.points.is_empty()
+            && stroke.points.iter().all(|i| *i < stroke.point_count)
+            && stroke.before.len() == stroke.points.len() * parts
+            && stroke.after.len() == stroke.before.len();
+        if !fits {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                "the mesh has other points than the stroke was made on",
+            ));
+        }
+        let mut result = SculptResult {
+            touched: stroke.points.len() as u32,
+            ..SculptResult::default()
+        };
+        for (n, i) in stroke.points.iter().enumerate() {
+            let mut rebased = false;
+            for k in 0..parts {
+                let (at, k) = (*i as usize * parts + k, n * parts + k);
+                let (before, after) = (stroke.before[k], stroke.after[k]);
+                let same = whole[at] == before;
+                rebased |= !same;
+                whole[at] = if same {
+                    after
+                } else {
+                    whole[at] + (after - before)
+                };
+            }
+            result.rebased += u32::from(rebased);
+        }
+        match &stroke.target {
+            SculptTarget::Weights { mover, node } => {
+                self.edit_weight(*mover, Some(*node), &WeightEdit::Values(whole))?;
+            }
+            SculptTarget::Influence { mover, .. } if stroke.rows.is_some() => {
+                result.rebased = self.land_rows(*mover, stroke);
+            }
+            SculptTarget::Influence { mover, influences } => {
+                let points: Vec<(u32, f32)> = stroke
+                    .points
+                    .iter()
+                    .map(|i| (*i, whole[*i as usize]))
+                    .collect();
+                self.edit_skin(*mover, influences[0], &points, stroke.normalise)?;
+            }
+            SculptTarget::Points { mesh, time } => {
+                let path = format!("{}.points", self.path_text(*mesh)?);
+                let attribute = self.intern(&path);
+                let whole = whole.into_iter().map(f64::from).collect();
+                self.values.insert((attribute, time_key(*time)), whole);
+                self.value_layers.insert(attribute, self.edit_target);
+            }
+            SculptTarget::Shape { samples, .. } => {
+                if effect < null_sculpt::LEAST {
+                    return Err(Error::new(
+                        Status::Unavailable,
+                        "the shape is off in this pose",
+                    ));
+                }
+                for (sample, own) in samples.iter().zip(&stroke.own) {
+                    let moves = self.shape_moves.entry(*sample).or_default();
+                    for (i, by) in own.points.iter().zip(&own.offsets) {
+                        let at = moves.entry(*i).or_default();
+                        (0..3).for_each(|k| at[k] += by[k]);
+                    }
+                }
+                for sample in samples.iter().filter(|_| stroke.own.is_empty()) {
+                    let moves = self.shape_moves.entry(*sample).or_default();
+                    let by = stroke.before.chunks(3).zip(stroke.after.chunks(3));
+                    for (i, (before, after)) in stroke.points.iter().zip(by) {
+                        let at = moves.entry(*i).or_default();
+                        for k in 0..3 {
+                            at[k] += (after[k] - before[k]) / effect;
+                        }
+                    }
+                }
+                result.rebased = 0;
+            }
+        }
+        Ok(result)
+    }
+
+    /// Puts a stroke's rows in a demo skin: as they are where the skin still
+    /// has what the stroke began from, and by what it added elsewhere.
+    /// Answers how many it was elsewhere.
+    fn land_rows(&mut self, mover: PathId, stroke: &SculptStroke) -> u32 {
+        let Some(rows) = &stroke.rows else {
+            return 0;
+        };
+        let many = self.skin_influences(mover).len();
+        let skin = self.skin(mover);
+        let mut whole = skin.whole(many);
+        let mut rebased = 0;
+        let slots = rows.slots as usize;
+        for (n, point) in stroke.points.iter().enumerate() {
+            let spread = |(influences, weights): &(Vec<i32>, Vec<f32>)| {
+                let mut row = vec![0.0; many];
+                for k in n * slots..(n + 1) * slots {
+                    row[influences[k] as usize] += weights[k];
+                }
+                row
+            };
+            let (before, after) = (spread(&rows.before), spread(&rows.after));
+            let now = &mut whole[*point as usize * many..][..many];
+            if *now == *before {
+                now.copy_from_slice(&after);
+                continue;
+            }
+            rebased += 1;
+            for (k, weight) in now.iter_mut().enumerate() {
+                *weight = (*weight + (after[k] - before[k])).clamp(0.0, 1.0);
+            }
+        }
+        self.skins.insert(mover, skin.packed(&whole, many));
+        rebased
     }
 
     /// Whether a prim is one of the demo's meshes.
@@ -5180,6 +7366,12 @@ impl NullScene {
             });
             prim
         };
+        if *edit == WeightEdit::Bind {
+            return match self.deformers[deformer].type_name.as_str() {
+                "RigExecCurveMover" => Ok(()),
+                _ => Err(invalid("not a wire")),
+            };
+        }
         if let WeightEdit::Add(kind) = edit {
             let at = node.and_then(|n| self.weight(n)).cloned();
             let combine = match (&at, root.and_then(|r| self.weight(r))) {
@@ -5260,7 +7452,7 @@ impl NullScene {
             }
         };
         match edit {
-            WeightEdit::Add(_) => unreachable!("handled above"),
+            WeightEdit::Add(_) | WeightEdit::Bind => unreachable!("handled above"),
             WeightEdit::Wrap => {
                 let group = define(self, "combine", WeightKind::Combine);
                 replace(self, prim, vec![group]);
@@ -5646,6 +7838,7 @@ impl NullScene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ovrig_types::{Brush, BrushKind, BrushSample};
 
     #[test]
     fn an_added_operator_runs_last_on_its_mesh_and_undo_takes_it_away() {
@@ -5832,6 +8025,51 @@ mod tests {
             .touch_cast(math::add(moved, [0.0, 5.0, 0.0]), [0.0, -1.0, 0.0])
             .unwrap();
         assert_eq!(hit.region, region);
+    }
+
+    #[test]
+    fn the_pose_of_a_commit_is_shown_first_unless_the_rig_compiles() {
+        let mut scene = NullScene::new();
+        let tx = scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        let edit = |to: f64| {
+            vec![Commit {
+                step: Step::Edit,
+                transaction: Transaction {
+                    label: "Move".into(),
+                    commands: vec![Command::SetValues {
+                        attribute: tx,
+                        time: f64::NAN,
+                        values: vec![to],
+                    }],
+                },
+                release: false,
+                holds: None,
+            }]
+        };
+        scene.take_pose();
+        let shown = std::cell::RefCell::new(Vec::new());
+        let show = |pose: PosePacket| shown.borrow_mut().push(pose);
+
+        // Kept for who asks next, or shown and not said again.
+        land(&mut scene, edit(1.0), &|| false, None);
+        assert!(scene.take_pose().is_some());
+        land(&mut scene, edit(2.0), &|| false, Some(&show));
+        assert_eq!(shown.borrow().len(), 1);
+        assert!(scene.take_pose().is_none());
+
+        // A rig that compiles has no pose of the edit yet.
+        scene.compiles = Some(Arc::new(AtomicBool::new(false)));
+        land(&mut scene, edit(3.0), &|| false, Some(&show));
+        assert!(scene.compiling());
+        assert_eq!(shown.borrow().len(), 1);
+        scene.compiles = Some(Arc::new(AtomicBool::new(true)));
+        scene.compiled();
+        scene.take_pose();
+
+        // But if it is done with it by the time the lists are read.
+        land(&mut scene, edit(4.0), &|| false, Some(&show));
+        assert!(!scene.compiling());
+        assert_eq!(shown.borrow().len(), 2);
     }
 
     #[test]
@@ -6291,5 +8529,586 @@ mod tests {
         assert!(classes
             .iter()
             .all(|p| p.rsplit('/').next().unwrap().starts_with("_class")));
+    }
+
+    /// A sheet of `n` by `n` points a unit apart on the ground, in hand.
+    fn sheet(n: u32) -> (NullScene, PathId, InHand) {
+        let points: Vec<f32> = (0..n * n)
+            .flat_map(|i| [(i % n) as f32, 0.0, (i / n) as f32])
+            .collect();
+        let corner = |i: u32| (i / (n - 1)) * n + i % (n - 1);
+        let topology = MeshTopology {
+            counts: vec![4; ((n - 1) * (n - 1)) as usize],
+            indices: (0..(n - 1) * (n - 1))
+                .map(corner)
+                .flat_map(|a| [a, a + n, a + n + 1, a + 1])
+                .collect(),
+        };
+        let mut scene = NullScene::new();
+        let mesh = scene.add_solid("/Sheet", &points, topology);
+        let target = SculptTarget::Points {
+            mesh,
+            time: f64::NAN,
+        };
+        let sculpt = InHand::new(scene.sculpt_open(&target).unwrap());
+        (scene, mesh, sculpt)
+    }
+
+    fn sample(x: f64, y: f64, z: f64) -> BrushSample {
+        BrushSample {
+            position: [x, y, z],
+            pressure: 1.0,
+            ..BrushSample::default()
+        }
+    }
+
+    fn land_one(scene: &mut NullScene, stroke: SculptStroke) -> Result<()> {
+        scene.apply(&Transaction {
+            label: "Stroke".into(),
+            commands: vec![Command::Sculpt(stroke.into())],
+        })
+    }
+
+    #[test]
+    fn a_stroke_goes_on_while_the_scene_is_away_and_lands_over_what_is_there() {
+        let (mut scene, mesh, mut hand) = sheet(11);
+        let sculpt = hand.wait().unwrap();
+        let points = scene.path_id("/Sheet.points").unwrap();
+        let before = scene.value_triples(points).unwrap();
+        let hit = sculpt.cast([5.1, 9.0, 5.1], [0.0, -2.0, 0.0]).unwrap();
+        assert_eq!((hit.point, hit.position[1]), (60, 0.0));
+        let grab = Brush::new(BrushKind::Grab, 2.5);
+        sculpt.begin(&grab).unwrap();
+        sculpt.dab(&[sample(5.0, 0.0, 5.0)]).unwrap();
+        let stage = std::thread::spawn(move || {
+            scene
+                .apply(&Transaction {
+                    label: "Lift".into(),
+                    commands: vec![Command::SetElements {
+                        attribute: points,
+                        time: f64::NAN,
+                        elements: vec![60],
+                        values: vec![5.0, 1.0, 5.0],
+                    }],
+                })
+                .unwrap();
+            scene
+        });
+        let change = sculpt.dab(&[sample(5.0, 2.0, 5.0)]).unwrap();
+        assert!(change.points.contains(&60) && change.values.len() == change.points.len() * 3);
+        assert_eq!(sculpt.values()[60 * 3 + 1], 2.0);
+        let (stroke, _) = sculpt.end().unwrap();
+        let mut scene = stage.join().unwrap();
+        land_one(&mut scene, stroke.clone()).unwrap();
+        let result = scene.sculpt_result().unwrap();
+        assert_eq!(
+            (result.touched, result.rebased),
+            (stroke.points.len() as u32, 1)
+        );
+        assert_eq!(scene.value_triples(points).unwrap()[60 * 3 + 1], 3.0);
+        assert_eq!(
+            scene.sculpt_sync(sculpt).unwrap(),
+            SculptNews {
+                moved: true,
+                values: true
+            }
+        );
+        assert_eq!(sculpt.values()[60 * 3 + 1], 3.0);
+        scene.undo().unwrap();
+        scene.undo().unwrap();
+        assert_eq!(scene.value_triples(points).unwrap(), before);
+        // Gone from under it: the stroke is refused and says why.
+        scene
+            .apply(&Transaction {
+                label: "Delete".into(),
+                commands: vec![Command::RemovePrim { prim: mesh }],
+            })
+            .unwrap();
+        assert!(land_one(&mut scene, stroke).is_err());
+        assert!(!scene.sculpt_result().unwrap().reason.is_empty());
+    }
+
+    #[test]
+    fn a_skin_in_hand_shows_its_table_and_turns_to_another_influence() {
+        let mut scene = NullScene::new();
+        let mesh = scene.path_id("/Model/Body").unwrap();
+        scene
+            .apply(&Transaction {
+                label: "Add skin".into(),
+                commands: vec![Command::AddOperator {
+                    path: "/Rig/Deform/joints".into(),
+                    type_name: "RigExecSkinMover".into(),
+                    mesh,
+                    after: None,
+                }],
+            })
+            .unwrap();
+        let mover = scene.path_id("/Rig/Deform/joints").unwrap();
+        let target = |influence| SculptTarget::Influence {
+            mover,
+            influences: vec![influence],
+        };
+        let mut hand = InHand::new(scene.sculpt_open(&target(1)).unwrap());
+        // The demo skins blend from the one to the other along x.
+        let sculpt = hand.wait().unwrap();
+        let of = |rows: ovrig_types::SkinRows<'_>, influence| {
+            let weights = rows.of(3).filter(|(i, _)| *i == influence);
+            weights.map(|(_, w)| w).sum::<f32>()
+        };
+        assert_eq!(of(sculpt.skin().unwrap(), 1), 3.0 / 7.0);
+        sculpt.begin(&Brush::new(BrushKind::Add, 0.5)).unwrap();
+        sculpt.dab(&[sample(3.0, 0.0, 0.0)]).unwrap();
+        let rows = sculpt.skin().unwrap();
+        assert_eq!((of(rows, 1), of(rows, 0)), (1.0, 0.0));
+        assert!(sculpt.aim(&[0]).is_err(), "not during a stroke");
+        sculpt.cancel().unwrap();
+        assert_eq!(of(sculpt.skin().unwrap(), 1), 3.0 / 7.0);
+        assert!(hand.aim(&[9]).is_err());
+        hand.aim(&[0]).unwrap();
+        assert_eq!(*hand.target(), target(0));
+        let sculpt = hand.ready().unwrap();
+        assert_eq!(sculpt.values()[3], 1.0 - 3.0 / 7.0);
+        // With the other locked this one can have what that leaves, which
+        // it has: nothing changes, and nothing lands.
+        let locked = Brush {
+            locked: vec![1],
+            ..Brush::new(BrushKind::Add, 0.5)
+        };
+        sculpt.begin(&locked).unwrap();
+        sculpt.dab(&[sample(3.0, 0.0, 0.0)]).unwrap();
+        assert_eq!(sculpt.end().unwrap().0.points, []);
+        // A stroke lands as whole rows, over what is there.
+        sculpt.begin(&Brush::new(BrushKind::Add, 0.5)).unwrap();
+        sculpt.dab(&[sample(3.0, 0.0, 0.0)]).unwrap();
+        let (stroke, _) = sculpt.end().unwrap();
+        assert_eq!(stroke.rows.as_ref().unwrap().before.1.len(), 2);
+        land_one(&mut scene, stroke).unwrap();
+        assert_eq!(scene.skin_weights(mover, 0).unwrap()[3], 1.0);
+        assert_eq!(scene.skin_weights(mover, 1).unwrap()[3], 0.0);
+        assert_eq!(scene.sculpt_result().unwrap().rebased, 0);
+        // Mirrored across x, the point opposite takes the influence
+        // opposite. The other axes have nothing to mirror.
+        let mut hand = InHand::new(scene.sculpt_open(&target(0)).unwrap());
+        let sculpt = hand.wait().unwrap();
+        assert_eq!(sculpt.mirrored(0).unwrap().influences, [2]);
+        assert!(sculpt.mirrored(1).is_err());
+        let both = Brush {
+            mirror: Some(0),
+            ..Brush::new(BrushKind::Replace, 0.5)
+        };
+        sculpt.begin(&both).unwrap();
+        sculpt.dab(&[sample(1.0, 0.0, 0.0)]).unwrap();
+        assert_eq!(sculpt.values()[1], 1.0);
+        let (stroke, _) = sculpt.end().unwrap();
+        assert_eq!(stroke.points, [1, 6]);
+        land_one(&mut scene, stroke).unwrap();
+        assert_eq!(scene.skin_weights(mover, 2).unwrap()[6], 1.0);
+    }
+
+    #[test]
+    fn a_shape_is_sculpted_in_the_pose_it_is_on_in() {
+        let mut scene = NullScene::new();
+        let mesh = scene.path_id("/Model/Body").unwrap();
+        let mover = scene.shape_mover(mesh).unwrap();
+        let shape = scene.shapes(mover)[0].clone();
+        assert_eq!((shape.name.as_str(), shape.weight), ("ElbowBulge_L", 1.0));
+        assert!(shape.driver.is_some());
+        let sample_of = shape.samples[0].prim;
+        let target = SculptTarget::Shape {
+            mesh,
+            samples: vec![sample_of],
+        };
+        let mut hand = InHand::new(scene.sculpt_open(&target).unwrap());
+        let sculpt = hand.wait().unwrap();
+        assert_eq!(sculpt.pose().unwrap().effect, 1.0);
+        let was = sculpt.values().to_vec();
+        let grab = Brush::new(BrushKind::Grab, 2.5);
+        sculpt.begin(&grab).unwrap();
+        sculpt
+            .dab(&[sample(3.0, 0.0, 0.0), sample(3.0, 2.0, 0.0)])
+            .unwrap();
+        let (stroke, _) = sculpt.end().unwrap();
+        land_one(&mut scene, stroke).unwrap();
+        assert_eq!(scene.sculpt_sync(sculpt).unwrap(), SculptNews::default());
+        assert_eq!(sculpt.values()[3 * 3 + 1], 2.0);
+        assert_eq!(scene.firing(mesh, &[3])[0].offset, 2.0);
+        assert_eq!(scene.firing(mesh, &[7]), []);
+        // Erased, it is the mesh without the shape.
+        let erase = Brush {
+            hardness: 0.9,
+            ..Brush::new(BrushKind::EraseDelta, 20.0)
+        };
+        sculpt.begin(&erase).unwrap();
+        sculpt.dab(&[sample(3.0, 0.0, 0.0)]).unwrap();
+        assert_eq!(sculpt.values(), was);
+        sculpt.cancel().unwrap();
+        scene.undo().unwrap();
+        assert!(scene.sculpt_sync(sculpt).unwrap().values);
+        assert_eq!(sculpt.values(), was);
+        // Another pose is another object, and one with the shape off none.
+        let off = [(shape.weight_attr, vec![0.0])];
+        scene.set_overrides(&off).unwrap();
+        assert!(scene.sculpt_sync(sculpt).is_err());
+        let mut hand = InHand::new(scene.sculpt_open(&target).unwrap());
+        let mesh_only = hand.wait().unwrap();
+        assert!(mesh_only.pose().is_none() && mesh_only.unposed().is_some());
+        // The mesh itself has no shape to erase.
+        let target = SculptTarget::Points {
+            mesh,
+            time: f64::NAN,
+        };
+        let mut hand = InHand::new(scene.sculpt_open(&target).unwrap());
+        assert!(hand.wait().unwrap().begin(&erase).is_err());
+    }
+
+    #[test]
+    fn shapes_are_made_combined_mirrored_and_undone() {
+        let mut scene = NullScene::new();
+        let mesh = scene.path_id("/Model/Body").unwrap();
+        let mover = scene.shape_mover(mesh).unwrap();
+        let bulge = scene.shapes(mover)[0].clone();
+        let edit = |scene: &mut NullScene, edit: ShapeEdit| {
+            let landed = scene.apply(&Transaction {
+                label: "Shapes".into(),
+                commands: vec![Command::Shape(edit)],
+            });
+            let result = scene.shape_result().unwrap();
+            assert_eq!(landed.is_ok(), result.reason.is_empty());
+            result
+        };
+        let name = |name: &str| name.to_string();
+        let smile = edit(
+            &mut scene,
+            ShapeEdit::Create {
+                mesh,
+                name: name("Smile"),
+                shapes: Vec::new(),
+                minimum: false,
+            },
+        );
+        let smile = smile.prim.unwrap();
+        assert_eq!(scene.shapes(mover)[1].weight, 0.0);
+        let again = ShapeEdit::Create {
+            mesh,
+            name: name("Smile"),
+            shapes: Vec::new(),
+            minimum: false,
+        };
+        assert!(!edit(&mut scene, again).reason.is_empty());
+        let posed = ShapeEdit::CreateAtPose {
+            mesh,
+            driver: None,
+            name: name("Raise"),
+        };
+        let raise = edit(&mut scene, posed);
+        assert!(raise.pose.is_some());
+        let shapes = vec![bulge.prim, raise.prim.unwrap()];
+        let both = ShapeEdit::Combine {
+            shape: smile,
+            shapes: shapes.clone(),
+            minimum: false,
+        };
+        edit(&mut scene, both);
+        let listed = scene.shapes(mover);
+        assert_eq!((listed.len(), listed[1].weight), (3, 1.0));
+        assert_eq!(listed[1].combined, shapes);
+        let deltas = std::sync::Arc::new(ShapeDeltas {
+            points: vec![3, 5],
+            offsets: vec![[0.0, 1.0, 0.0], [0.0, 0.01, 0.0]],
+        });
+        let sample = listed[2].samples[0].prim;
+        for (add, tolerance, left) in [(false, 0.0, 2), (true, 0.1, 1)] {
+            let paste = ShapeEdit::Paste {
+                samples: vec![(sample, deltas.clone())],
+                add,
+                points: Arc::default(),
+            };
+            edit(&mut scene, paste);
+            let samples = vec![sample];
+            let prune = ShapeEdit::Prune { samples, tolerance };
+            assert_eq!(edit(&mut scene, prune).items[0].touched, left);
+        }
+        let left = scene.shape_deltas(sample).unwrap();
+        assert_eq!(left.offsets, [[0.0, 2.0, 0.0]]);
+        let half = ShapeEdit::InBetween {
+            shape: bulge.prim,
+            activation: 0.5,
+        };
+        let half = edit(&mut scene, half).prim.unwrap();
+        assert_eq!(scene.shapes(mover)[0].samples[0].prim, half);
+        for _ in 0..8 {
+            scene.undo().unwrap();
+        }
+        assert_eq!(scene.shapes(mover), std::slice::from_ref(&bulge));
+        // To a pose, as a preview and authored.
+        let pose = bulge.driver.unwrap();
+        let mut session = Session::new(TimeRange::default());
+        session.switch("Find pose", Switch::FindPose(pose));
+        land_here(&mut scene, &mut session).unwrap();
+        assert_eq!(
+            (session.switches(), session.history.undo_depth()),
+            (&[][..], 0)
+        );
+        let goal = scene.pose_goal(pose, 0.5).unwrap();
+        assert_eq!((goal.values[0].1, goal.weight), (1.0, 1.0));
+        assert_eq!(scene.pose_weights(pose).unwrap().last(), Some(&1.0));
+        edit(&mut scene, ShapeEdit::GoToPose { pose, amount: 1.0 });
+        assert_eq!(scene.attribute_value(goal.values[0].0).unwrap(), [2.0]);
+    }
+
+    #[test]
+    fn several_shapes_are_sculpted_as_one_and_edited_in_one_step() {
+        let mut scene = NullScene::new();
+        let mesh = scene.path_id("/Model/Body").unwrap();
+        let mover = scene.shape_mover(mesh).unwrap();
+        let edit = |scene: &mut NullScene, edit: ShapeEdit| {
+            let landed = scene.apply(&Transaction {
+                label: "Shapes".into(),
+                commands: vec![Command::Shape(edit)],
+            });
+            let result = scene.shape_result().unwrap();
+            assert_eq!(landed.is_ok(), result.reason.is_empty());
+            result
+        };
+        let bulge = scene.shapes(mover)[0].prim;
+        let copies = ["ElbowBulge_R", "Other", "Other"].map(|name| (bulge, name.to_string()));
+        let shapes = copies.to_vec();
+        let made = edit(&mut scene, ShapeEdit::Duplicate { shapes });
+        let said: Vec<bool> = made.items.iter().map(|i| i.reason.is_empty()).collect();
+        assert_eq!(said, [true, true, false], "the rest are done");
+        let listed = scene.shapes(mover);
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[0].partner, Some(listed[1].prim));
+        assert_eq!(listed[1].partner, Some(listed[0].prim));
+        assert_eq!(listed[2].partner, None);
+        assert!(listed[0].interpolator.is_some() && listed[1].interpolator.is_none());
+        // One all on, one half and one off: a stroke goes into each alike, and
+        // shows as it was drawn.
+        let on = [(listed[1].weight_attr, vec![0.5])];
+        scene.set_overrides(&on).unwrap();
+        let samples: Vec<PathId> = listed.iter().map(|s| s.samples[0].prim).collect();
+        let target = SculptTarget::Shape {
+            mesh,
+            samples: samples.clone(),
+        };
+        let mut hand = InHand::new(scene.sculpt_open(&target).unwrap());
+        let sculpt = hand.wait().unwrap();
+        assert_eq!(sculpt.pose().unwrap().parts, [1.0, 0.5, 0.0]);
+        sculpt.begin(&Brush::new(BrushKind::Grab, 2.5)).unwrap();
+        let path = [sample(3.0, 0.0, 0.0), sample(3.0, 3.0, 0.0)];
+        sculpt.dab(&path).unwrap();
+        let (stroke, _) = sculpt.end().unwrap();
+        land_one(&mut scene, stroke).unwrap();
+        assert_eq!(scene.sculpt_sync(sculpt).unwrap(), SculptNews::default());
+        let at = |scene: &mut NullScene, sample: PathId| {
+            let deltas = scene.shape_deltas(sample).unwrap();
+            let found = deltas.points.iter().position(|p| *p == 3);
+            found.map(|k| deltas.offsets[k][1])
+        };
+        for sample in &samples {
+            assert_eq!(at(&mut scene, *sample), Some(2.0));
+        }
+        // Scaled, it is only shown.
+        let shown = sculpt.scaled(2.0, &[]).unwrap();
+        assert_eq!(shown.values[3 * 3 + 1], 6.0);
+        sculpt.scaled(0.5, &[3]).unwrap();
+        assert_eq!(sculpt.values()[3 * 3 + 1], 1.5, "of what it is, each time");
+        sculpt.scaled(0.5, &[4]).unwrap();
+        assert_eq!(sculpt.values()[3 * 3 + 1], 3.0, "it is not one of them");
+        sculpt.scaled(1.0, &[]).unwrap();
+        assert_eq!(sculpt.values()[3 * 3 + 1], 3.0);
+        assert_eq!(at(&mut scene, samples[0]), Some(2.0));
+        // The eraser takes off each what it has.
+        let double = ShapeEdit::Scale {
+            samples: vec![samples[2]],
+            factor: 2.0,
+            points: Arc::default(),
+        };
+        edit(&mut scene, double);
+        scene.sculpt_sync(sculpt).unwrap();
+        let erase = Brush {
+            strength: 0.5,
+            hardness: 0.9,
+            ..Brush::new(BrushKind::EraseDelta, 20.0)
+        };
+        sculpt.begin(&erase).unwrap();
+        sculpt.dab(&path[..1]).unwrap();
+        let (stroke, _) = sculpt.end().unwrap();
+        assert_eq!(stroke.own.len(), 3);
+        land_one(&mut scene, stroke).unwrap();
+        for (sample, left) in samples.iter().zip([1.0, 1.0, 2.0]) {
+            assert_eq!(at(&mut scene, *sample), Some(left));
+        }
+        scene.undo().unwrap();
+        // Each act is one step.
+        let some = |points: &[u32]| ShapeEdit::Clear {
+            samples: samples.clone(),
+            points: points.into(),
+        };
+        edit(&mut scene, some(&[4]));
+        assert_eq!(at(&mut scene, samples[1]), Some(2.0), "of another point");
+        scene.undo().unwrap();
+        let clear = some(&[]);
+        let cleared = edit(&mut scene, clear);
+        assert!(cleared.items.iter().all(|i| i.touched == 0));
+        assert_eq!(at(&mut scene, samples[1]), None);
+        scene.undo().unwrap();
+        assert_eq!(at(&mut scene, samples[1]), Some(2.0));
+        let shapes: Vec<PathId> = listed.iter().map(|s| s.prim).collect();
+        let off = ShapeEdit::Turn {
+            shapes: shapes.clone(),
+            on: false,
+        };
+        edit(&mut scene, off);
+        assert!(scene.shapes(mover).iter().all(|s| !s.on));
+        assert_eq!(scene.shapes(mover)[0].weight, 0.0);
+        scene.undo().unwrap();
+        assert_eq!(scene.shapes(mover)[0].driver, listed[0].driver);
+        // A combination and its parts go together, and a part alone stays.
+        let both = ShapeEdit::Combine {
+            shape: shapes[2],
+            shapes: shapes[..2].to_vec(),
+            minimum: false,
+        };
+        edit(&mut scene, both);
+        let prims = vec![shapes[0]];
+        assert!(!edit(&mut scene, ShapeEdit::Remove { prims })
+            .reason
+            .is_empty());
+        let gone = edit(&mut scene, ShapeEdit::Remove { prims: shapes });
+        assert!(gone.items.iter().all(|i| i.reason.is_empty()));
+        assert_eq!(scene.shapes(mover), []);
+    }
+
+    #[test]
+    fn several_influences_are_painted_as_one_and_edited_in_one_step() {
+        let mut scene = NullScene::new();
+        let mesh = scene.path_id("/Model/Body").unwrap();
+        let path = "/Rig/Deform/joints";
+        scene
+            .apply(&Transaction {
+                label: "Add skin".into(),
+                commands: vec![Command::AddOperator {
+                    path: path.into(),
+                    type_name: "RigExecSkinMover".into(),
+                    mesh,
+                    after: None,
+                }],
+            })
+            .unwrap();
+        let mover = scene.path_id(path).unwrap();
+        let near = |a: &[f32], b: &[f32]| {
+            assert_eq!(a.len(), b.len());
+            let same = |(a, b): (&f32, &f32)| (a - b).abs() < 1e-5;
+            assert!(a.iter().zip(b).all(same), "{a:?} is not {b:?}");
+        };
+        let row = |scene: &mut NullScene, point: usize| -> Vec<f32> {
+            (0..3)
+                .map(|i| scene.skin_weights(mover, i).unwrap()[point])
+                .collect()
+        };
+        let edit = |scene: &mut NullScene, influences: &[u32], locked: &[u32], edit: SkinEdit| {
+            let landed = scene.apply(&Transaction {
+                label: "Joints".into(),
+                commands: vec![Command::Skin {
+                    mover,
+                    influences: influences.to_vec(),
+                    locked: locked.to_vec(),
+                    edit,
+                }],
+            });
+            let result = scene.skin_result().unwrap();
+            assert_eq!(landed.is_ok(), result.reason.is_empty());
+            result
+        };
+        // The third has nothing yet: at point 3 the first two have 4 and 3
+        // parts of 7.
+        let target = SculptTarget::Influence {
+            mover,
+            influences: vec![0, 2],
+        };
+        let mut hand = InHand::new(scene.sculpt_open(&target).unwrap());
+        let sculpt = hand.wait().unwrap();
+        near(&[sculpt.values()[3]], &[4.0 / 7.0]);
+        let shares = sculpt.shares(&[3]);
+        assert_eq!((shares.len(), shares[0].influence), (2, 0));
+        near(&[shares[0].mean, shares[1].most], &[4.0 / 7.0, 3.0 / 7.0]);
+        assert_eq!(sculpt.neighbours(&[0], 0.0)[0].influence, 1);
+        assert_eq!(sculpt.neighbours(&[2], 0.0), []);
+        let half = |value: f32| Brush {
+            value,
+            ..Brush::new(BrushKind::Replace, 0.5)
+        };
+        // None of them has any at the last point: they share it evenly.
+        sculpt.begin(&half(0.5)).unwrap();
+        sculpt.dab(&[sample(7.0, 0.0, 0.0)]).unwrap();
+        near(&[sculpt.values()[7]], &[0.5]);
+        let (stroke, _) = sculpt.end().unwrap();
+        land_one(&mut scene, stroke).unwrap();
+        near(&row(&mut scene, 7), &[0.25, 0.5, 0.25]);
+        // As they stand from then on, and one that is locked keeps its own.
+        let locked = Brush {
+            locked: vec![2],
+            ..half(0.75)
+        };
+        sculpt.begin(&locked).unwrap();
+        sculpt.dab(&[sample(7.0, 0.0, 0.0)]).unwrap();
+        let (stroke, _) = sculpt.end().unwrap();
+        land_one(&mut scene, stroke).unwrap();
+        near(&row(&mut scene, 7), &[0.5, 0.25, 0.25]);
+        // Acts on them, each one step.
+        let clip = Arc::new(scene.skin_clip(mover, &[0, 2]).unwrap());
+        let removed = edit(&mut scene, &[0, 2], &[], SkinEdit::Remove);
+        assert_eq!(removed.unreached, []);
+        assert_eq!((removed.items[0].touched, removed.items[1].touched), (8, 1));
+        near(&row(&mut scene, 7), &[0.0, 1.0, 0.0]);
+        near(&row(&mut scene, 0), &[0.0, 1.0, 0.0]);
+        edit(&mut scene, &[0, 2], &[], SkinEdit::Paste { clip });
+        near(&row(&mut scene, 7), &[0.5, 0.25, 0.25]);
+        near(&row(&mut scene, 3), &[4.0 / 7.0, 3.0 / 7.0, 0.0]);
+        scene.undo().unwrap();
+        scene.undo().unwrap();
+        let mirror = || SkinEdit::Mirror {
+            axis: 0,
+            from_positive: false,
+        };
+        edit(&mut scene, &[0], &[], mirror());
+        near(&row(&mut scene, 7)[2..], &[1.0]);
+        let some = edit(
+            &mut scene,
+            &[0, 1],
+            &[1],
+            SkinEdit::Prune { tolerance: 0.3 },
+        );
+        assert!(some.items[0].reason.is_empty() && !some.items[1].reason.is_empty());
+        let none = edit(&mut scene, &[1], &[1], SkinEdit::Remove);
+        assert_eq!(none.reason, "it is locked");
+        // With everything else locked there is nobody to take it.
+        let held = edit(&mut scene, &[0], &[1, 2], SkinEdit::Remove);
+        assert!(!held.unreached.is_empty() && held.touched == 0);
+    }
+
+    #[test]
+    fn a_mesh_in_hand_is_refused_where_there_is_none() {
+        let (mut scene, mesh, _) = sheet(3);
+        let status = |scene: &mut NullScene, target| {
+            scene.sculpt_open(&target).err().map(|error| error.status)
+        };
+        let shape = SculptTarget::Shape {
+            mesh,
+            samples: vec![mesh],
+        };
+        assert_eq!(status(&mut scene, shape), Some(Status::NotFound));
+        let rig = SculptTarget::Points {
+            mesh: scene.rigs()[0],
+            time: f64::NAN,
+        };
+        assert_eq!(status(&mut scene, rig), Some(Status::NotFound));
+        let mut away = Away::new(scene.time_range());
+        let target = SculptTarget::Points {
+            mesh,
+            time: f64::NAN,
+        };
+        assert!(away.sculpt_open(&target).is_err());
     }
 }

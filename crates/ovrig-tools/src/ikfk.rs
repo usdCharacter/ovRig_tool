@@ -172,6 +172,22 @@ pub fn switch_limbs(
     session: &mut Session,
     limbs: &[Limb],
 ) -> Result<Vec<(Limb, bool)>> {
+    let Some((done, transaction)) = switched(scene, session, limbs)? else {
+        return Ok(Vec::new());
+    };
+    session.commit(transaction, false);
+    Ok(done)
+}
+
+/// Limbs switched, each with whether it went to IK.
+type Switched = Vec<(Limb, bool)>;
+
+/// What [`switch_limbs`] would author, and where each limb goes.
+fn switched(
+    scene: &mut dyn Scene,
+    session: &Session,
+    limbs: &[Limb],
+) -> Result<Option<(Switched, Transaction)>> {
     let time = if session.workspace.starts_with("rig") {
         f64::NAN
     } else {
@@ -191,15 +207,10 @@ pub fn switch_limbs(
         done.push((limb.clone(), to_ik));
     }
     if done.is_empty() {
-        return Ok(done);
+        return Ok(None);
     }
     let label = label(scene, &done);
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands,
-    })?;
-    session.history.record(label);
-    Ok(done)
+    Ok(Some((done, Transaction { label, commands })))
 }
 
 /// Which half of its limb a control is: `Some(true)` for the IK control,
@@ -228,6 +239,12 @@ pub const PRESENTED: f64 = 1e-9;
 /// A limb at a blend, and one whose both halves were picked (the first
 /// decides), is left as it is. Returns each limb switched with whether it
 /// went to IK.
+///
+/// The switch goes the way of every edit: the scene takes it away from the
+/// thread that draws, which keeps the picture it has until the limb's new
+/// pose is back. The rig can take long over the first values a layer gives
+/// a limb's avars, and the hand that follows the pick is held for it as it
+/// is for any edit on its way.
 pub fn present(
     scene: &mut dyn Scene,
     session: &mut Session,
@@ -428,6 +445,7 @@ mod tests {
         assert!(is_ik(&scene, &limb), "the demo arm starts in IK");
 
         let done = switch_limbs(&mut scene, &mut session, std::slice::from_ref(&limb)).unwrap();
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert_eq!(done, vec![(limb.clone(), false)]);
         // Every writable FK channel takes its published value, keyed.
         for (channel, value) in limb.fk_channels.iter().zip(&published) {
@@ -470,6 +488,7 @@ mod tests {
         scene.publish(ik_values, (0..11).map(|i| -f64::from(i)).collect());
 
         let done = switch_limbs(&mut scene, &mut session, &[limb.clone()]).unwrap();
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert!(done[0].1, "went to IK");
         // The rig workspaces author rest values.
         assert_eq!(
@@ -531,6 +550,8 @@ mod tests {
             )
             .unwrap();
         assert!(handled);
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
+        draw(&mut tool, &mut scene, &mut session);
         assert_eq!(tool.menu_items(&session)[0].label, "Switch ik to IK");
         assert_eq!(session.history.undo(), Some("Switch ik to FK"));
     }
@@ -590,6 +611,9 @@ mod tests {
         // An FK control: the arm goes to FK, as one undo step of its own.
         let done = present(&mut scene, &mut session, &[fk]).unwrap();
         assert_eq!(done, vec![(limb.clone(), false)]);
+        // It is on its way as any edit is, not made on the spot.
+        assert!(is_ik(&scene, &limb) && session.unsettled());
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert!(!is_ik(&scene, &limb));
         assert_eq!(session.history.undo_depth(), 1);
         // Again: it is already there.
@@ -599,6 +623,7 @@ mod tests {
         // Both halves picked: the first decides, and the limb switches once.
         let done = present(&mut scene, &mut session, &[hand, fk]).unwrap();
         assert_eq!(done, vec![(limb.clone(), true)]);
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert!(is_ik(&scene, &limb));
         assert_eq!(session.history.undo(), Some("Switch ik to IK"));
         scene.undo().unwrap();

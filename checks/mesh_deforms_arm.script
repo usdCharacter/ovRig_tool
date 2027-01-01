@@ -11,11 +11,11 @@ keep points
 
 # Playing.
 key space
-wait 60
+until points moved 1
 key space
 wait 4
 expect points moved 1
-click 0.4895 1.012
+click 0.5205 1.012
 wait 2
 keep points
 

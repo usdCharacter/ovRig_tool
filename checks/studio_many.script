@@ -1,0 +1,200 @@
+# Several shapes and several joints at once: an act on three shapes and its
+# undo in the notice, strokes that go into all of them, also into one that is
+# off in the pose, the others locked, and three joints painted as one with one
+# of them locked. By a finger, a pen and a mouse.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/studio_many.script
+#
+# Nothing is saved.
+
+D = $TMP/ovrig_studio_many_shots
+scratch $D
+workspace rig.rig
+wait 10
+select L_UpArm
+wait 4
+command gizmo.rotate
+wait 4
+press 0.5997 0.3855
+move 0.6017 0.3720
+move 0.6031 0.3582
+move 0.6037 0.3442
+move 0.6036 0.3302
+move 0.6027 0.3162
+move 0.6011 0.3025
+move 0.5988 0.2892
+move 0.5958 0.2765
+move 0.5922 0.2644
+move 0.5880 0.2532
+release 0.5880 0.2532
+wait 30
+scroll 0.535 0.27 9
+wait 20
+menu 0.55 0.24
+wait 4
+tap menu wedge:studio.sculpt
+wait 4
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt state=ready
+until tool studio pose=known
+wait 30
+expect tool studio shape=shoulder_l_up_0
+hand mouse
+command studio.size 60
+
+
+# Three in hand, by the names their list has. The last is off in this pose.
+command studio.shape.select shoulder_l_up_0 shoulder_l_back_135 elbow_l_forward_90
+until tool studio many=3 state=ready pose=known
+save $D/three.ppm
+
+# All cleared at once: the mesh is seen without them in the next frame.
+hand finger
+tap studio name
+wait 20
+save $D/shape_wheel.ppm
+key escape
+wait 10
+keep points
+command studio.shape.clear
+wait 1
+expect points moved 0.05
+save $D/cleared.ppm
+until tool studio landing=no undo=2
+wait 10
+expect points moved 0.05
+tap studio fix:undo
+until tool studio landing=no undo=1
+wait 30
+expect points same 0.0001
+expect tool studio many=3
+
+# Scaled by the ruler, which shows it as it goes, and taken back by its X.
+command studio.shape.scale
+wait 6
+save $D/ruler.ppm
+stroke studio value 8 0.05 0 held
+# The mesh follows once it is measured how the offsets reach it.
+until tool studio !scaling=1.00 !stretched=1.00
+save $D/scaling.ppm
+lift studio value 0.05 0
+until tool studio landing=no undo=2
+wait 10
+tap studio fix:undo
+until tool studio landing=no undo=1
+wait 30
+expect points same 0.0001
+
+# A stroke on all three, by a finger and a mouse, with one undo each.
+hand finger
+lap
+drag 0.55 0.24 0.55 0.21 12
+lap stroke_three_finger
+until tool studio landing=no undo=2 state=ready
+wait 10
+expect tool studio short=0
+expect points moved 0.05
+put strokes
+until tool studio strokes=0 landing=no
+wait 10
+expect tool studio short=0
+expect stage moved 0.05
+save $D/stroke_finger.ppm
+key ctrl+z
+until tool studio landing=no undo=1 state=ready
+wait 30
+expect points same 0.0001
+hand mouse
+lap
+drag 0.55 0.24 0.55 0.21 12
+lap stroke_three_mouse
+until tool studio landing=no undo=2 state=ready
+wait 10
+expect tool studio short=0
+expect points moved 0.05
+put strokes
+until tool studio strokes=0 landing=no
+wait 10
+expect tool studio short=0
+expect stage moved 0.05
+save $D/stroke_mouse.ppm
+key ctrl+z
+until tool studio landing=no undo=1 state=ready
+wait 30
+expect points same 0.0001
+
+# Erased from each its own offsets.
+command studio.sculpt.erase_delta
+wait 2
+drag 0.55 0.24 0.55 0.21 12
+until tool studio landing=no undo=2 state=ready
+key ctrl+z
+until tool studio landing=no undo=1 state=ready
+command studio.close
+wait 30
+
+# Three joints of the back, the others locked but for one of the three.
+menu 0.55 0.24
+wait 4
+tap menu wedge:studio.weights
+wait 4
+tap menu wedge:studio.weight.add
+until tool studio task=weights state=ready
+command studio.gather spine_2_def spine_3_def spine_4_def
+until tool studio many=3
+hand finger
+tap studio name
+wait 20
+save $D/joint_wheel.ppm
+tap menu wedge:studio.joints.lock_others
+wait 1
+expect tool studio locked=no many=3
+wait 20
+save $D/others_locked.ppm
+tap studio fix:undo
+wait 2
+tap studio list
+wait 2
+tap studio list:filter:Locked
+wait 2
+expect tool studio rows=0
+command studio.list off
+command studio.lock spine_4_def
+
+# A stroke paints them as one; a pen comes last, for a finger then only turns
+# the view.
+hand finger
+keep points
+lap
+drag 0.55 0.24 0.55 0.20 12
+lap paint_three_finger
+until tool studio landing=no undo=2 state=ready
+expect tool studio sum_error=0.000000
+save $D/paint_finger.ppm
+key ctrl+z
+until tool studio landing=no undo=1 state=ready
+wait 10
+hand mouse
+keep points
+lap
+drag 0.55 0.24 0.55 0.20 12
+lap paint_three_mouse
+until tool studio landing=no undo=2 state=ready
+expect tool studio sum_error=0.000000
+save $D/paint_mouse.ppm
+key ctrl+z
+until tool studio landing=no undo=1 state=ready
+wait 10
+hand pen 0.7
+keep points
+lap
+drag 0.55 0.24 0.55 0.20 12
+lap paint_three_pen
+until tool studio landing=no undo=2 state=ready
+expect tool studio sum_error=0.000000
+save $D/paint_pen.ppm
+key ctrl+z
+until tool studio landing=no undo=1 state=ready
+wait 10
+report

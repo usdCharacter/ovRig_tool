@@ -6,6 +6,9 @@
 //! Elsewhere the shell does without: it reckons the pointer from the
 //! window's place and moves and sizes a window in two steps.
 //!
+//! It also has Windows wait with shutting down or signing out while edits
+//! are unsaved, which winit passes over.
+//!
 //! On macOS it asks Core Graphics which mouse buttons are down, since the
 //! system keeps a button's release to itself while it moves, zooms or
 //! sizes a window.
@@ -34,7 +37,24 @@ mod win32 {
             cy: i32,
             flags: u32,
         ) -> i32;
+        pub fn SetWindowLongPtrW(hwnd: isize, index: i32, value: isize) -> isize;
+        pub fn CallWindowProcW(
+            before: isize,
+            hwnd: isize,
+            message: u32,
+            wide: usize,
+            long: isize,
+        ) -> isize;
+        pub fn DefWindowProcW(hwnd: isize, message: u32, wide: usize, long: isize) -> isize;
+        pub fn PostMessageW(hwnd: isize, message: u32, wide: usize, long: isize) -> i32;
+        pub fn SendMessageW(hwnd: isize, message: u32, wide: usize, long: isize) -> isize;
+        pub fn ShutdownBlockReasonCreate(hwnd: isize, reason: *const u16) -> i32;
+        pub fn ShutdownBlockReasonDestroy(hwnd: isize) -> i32;
     }
+
+    pub const GWLP_WNDPROC: i32 = -4;
+    pub const WM_CLOSE: u32 = 0x0010;
+    pub const WM_QUERYENDSESSION: u32 = 0x0011;
 
     #[link(name = "dwmapi")]
     extern "system" {
@@ -52,6 +72,121 @@ mod win32 {
     pub const DWMWA_BORDER_COLOR: u32 = 34;
     pub const DWMWCP_ROUND: u32 = 2;
     pub const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+}
+
+#[cfg(target_os = "windows")]
+mod shutdown {
+    use super::win32::*;
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+
+    /// The window's own procedure, which has every other message.
+    static BEFORE: AtomicIsize = AtomicIsize::new(0);
+    static UNSAVED: AtomicBool = AtomicBool::new(false);
+    static BLOCKS: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "system" fn procedure(
+        hwnd: isize,
+        message: u32,
+        wide: usize,
+        long: isize,
+    ) -> isize {
+        if message == WM_QUERYENDSESSION && UNSAVED.load(Ordering::Relaxed) {
+            let reason: Vec<u16> = "There are unsaved edits. ovRig asks whether to save them."
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            // SAFETY: the window is this thread's, being in its procedure,
+            // and the text ends in 0 and is copied by the call.
+            unsafe {
+                ShutdownBlockReasonCreate(hwnd, reason.as_ptr());
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+            BLOCKS.store(true, Ordering::Relaxed);
+            return 0;
+        }
+        // SAFETY: passes on what it was given, to the procedure the window
+        // had or, before that is known, to the system's own.
+        unsafe {
+            match BEFORE.load(Ordering::Relaxed) {
+                0 => DefWindowProcW(hwnd, message, wide, long),
+                before => CallWindowProcW(before, hwnd, message, wide, long),
+            }
+        }
+    }
+
+    pub fn watch(hwnd: isize) {
+        let own: unsafe extern "system" fn(isize, u32, usize, isize) -> isize = procedure;
+        // SAFETY: the procedure has the signature a window's has and lives
+        // as long as the program; the one before it is kept and called.
+        let before = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, own as usize as isize) };
+        BEFORE.store(before, Ordering::Relaxed);
+    }
+
+    pub fn say(unsaved: bool) {
+        UNSAVED.store(unsaved, Ordering::Relaxed);
+    }
+
+    pub fn waits() -> bool {
+        BLOCKS.load(Ordering::Relaxed)
+    }
+
+    pub fn go_on(hwnd: isize) {
+        if BLOCKS.swap(false, Ordering::Relaxed) {
+            // SAFETY: takes the window's handle by value.
+            unsafe { ShutdownBlockReasonDestroy(hwnd) };
+        }
+    }
+
+    pub fn ask(hwnd: isize) -> bool {
+        // SAFETY: a message with no pointers in it, to this thread's window.
+        unsafe { SendMessageW(hwnd, WM_QUERYENDSESSION, 0, 0) != 0 }
+    }
+}
+
+/// Has the system wait with shutting down or signing out while something is
+/// unsaved ([`unsaved`]), and close the main window as its X does instead.
+/// Only Windows is asked to; the user can still have it go on.
+pub fn watch_shutdown(hwnd: isize) {
+    #[cfg(target_os = "windows")]
+    shutdown::watch(hwnd);
+    #[cfg(not(target_os = "windows"))]
+    let _ = hwnd;
+}
+
+/// Whether something may be unsaved now, for a shutdown that asks.
+pub fn unsaved(may_be: bool) {
+    #[cfg(target_os = "windows")]
+    shutdown::say(may_be);
+    #[cfg(not(target_os = "windows"))]
+    let _ = may_be;
+}
+
+/// Whether a shutdown waits for this program.
+pub fn shutdown_waits() -> bool {
+    #[cfg(target_os = "windows")]
+    return shutdown::waits();
+    #[cfg(not(target_os = "windows"))]
+    false
+}
+
+/// The program stays open and no longer has a reason to hold a shutdown up.
+pub fn stop_holding_shutdown(hwnd: isize) {
+    #[cfg(target_os = "windows")]
+    shutdown::go_on(hwnd);
+    #[cfg(not(target_os = "windows"))]
+    let _ = hwnd;
+}
+
+/// Asks the window what the system asks before it shuts down, for a check:
+/// whether it may.
+pub fn may_shut_down(hwnd: isize) -> bool {
+    #[cfg(target_os = "windows")]
+    return shutdown::ask(hwnd);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = hwnd;
+        true
+    }
 }
 
 /// Where the pointer is on the desktop, in physical pixels. `factor` is

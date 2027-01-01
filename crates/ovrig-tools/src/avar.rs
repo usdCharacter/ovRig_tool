@@ -7,8 +7,10 @@
 //! range. A drag along a row scrubs the value, previewed while the pen is
 //! down and keyed at the current time on release as one undo step; Ctrl
 //! scrubs ten times finer and Ctrl+Shift ten times faster, as the usdview
-//! plugin's fields did. A tap on the value types one in, and a tap on a
-//! switch turns it on or off. Rows a mover drives, config channels and
+//! plugin's fields did, and so does straying up from the row or down. A
+//! click on the value types one in, a tap with a finger or a pen opens it
+//! in the property editor ([`crate::munge`]), and either on a switch turns
+//! it on or off. Rows a mover drives, config channels and
 //! values that are not numbers are drawn dimmed and do not take edits.
 //!
 //! A drag that starts where nothing is edited, on a channel's name, a
@@ -21,15 +23,15 @@
 //!
 //! Replaces: avarEditorModel, avarEditorUI, avarDock, avarWidgets.
 
-use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, Session, Transaction};
+use crate::{munge, Tool, ToolContext, ToolInfo};
+use ovrig_core::{Command, Panel, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{layers, theme, MenuItem, TextField, TextOutcome};
+use ovrig_overlay::{close, layers, theme, Closer, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::math;
 use ovrig_types::{
-    font, Channel, ChannelType, Modifiers, PathId, Rect, Result, Rgba, Status, Vec2,
+    font, Channel, ChannelType, Modifiers, PathId, PointerDevice, Rect, Result, Rgba, Status, Vec2,
 };
 use ovrig_viewport::{ViewState, Viewport};
 
@@ -44,6 +46,8 @@ pub const INFO: ToolInfo = ToolInfo {
 };
 
 const ROW: f32 = 22.0;
+/// The line with the control's name, over the rows.
+const HEAD: f32 = 26.0;
 const WIDTH: f32 = 300.0;
 const NAME_WIDTH: f32 = 102.0;
 const VALUE_WIDTH: f32 = 70.0;
@@ -84,7 +88,9 @@ pub fn takes_edits(channel: &Channel) -> bool {
 
 /// The rows that fit in the pane.
 fn room(pane: Rect) -> usize {
-    ((pane.height() - 2.0 * MARGIN) / ROW).floor().max(1.0) as usize
+    ((pane.height() - 2.0 * MARGIN - HEAD) / ROW)
+        .floor()
+        .max(1.0) as usize
 }
 
 /// Where the HUD sits: beside `anchor`, the lead control on screen, and
@@ -97,7 +103,7 @@ pub fn panel_rect(pane: Rect, anchor: Option<Vec2>, rows: usize) -> Rect {
 
 /// [`panel_rect`] moved by `offset`, still inside the pane.
 pub fn placed(pane: Rect, anchor: Option<Vec2>, rows: usize, offset: Vec2) -> Rect {
-    let height = rows as f32 * ROW + 8.0;
+    let height = HEAD + rows as f32 * ROW + 4.0;
     let (x, y) = match anchor {
         Some(p) if pane.contains(p) => {
             let right = p.x + GAP;
@@ -128,7 +134,7 @@ pub fn placed(pane: Rect, anchor: Option<Vec2>, rows: usize, offset: Vec2) -> Re
 /// The HUD with its corner at `at`, a place on screen, still inside the
 /// pane.
 pub fn pinned_rect(pane: Rect, at: Vec2, rows: usize) -> Rect {
-    let height = rows as f32 * ROW + 8.0;
+    let height = HEAD + rows as f32 * ROW + 4.0;
     let x =
         at.x.min(pane.max.x - MARGIN - WIDTH)
             .max(pane.min.x + MARGIN);
@@ -151,7 +157,7 @@ pub fn pin_rect(panel: Rect) -> Rect {
 fn row_rect(panel: Rect, n: usize) -> Rect {
     Rect::from_xywh(
         panel.min.x,
-        panel.min.y + 4.0 + n as f32 * ROW,
+        panel.min.y + HEAD + n as f32 * ROW,
         panel.width(),
         ROW,
     )
@@ -281,11 +287,7 @@ pub fn write(
     if commands.is_empty() {
         return Ok(false);
     }
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands,
-    })?;
-    session.history.record(label);
+    session.commit(Transaction { label, commands }, false);
     Ok(true)
 }
 
@@ -310,7 +312,10 @@ pub fn reset(
 #[derive(Clone, Debug)]
 struct Scrub {
     row: usize,
-    start_x: f32,
+    from: Vec2,
+    last_x: f32,
+    /// How far it has gone, in the gears it went in.
+    travel: f32,
     start: f64,
     value: f64,
     scale: f64,
@@ -333,8 +338,13 @@ struct Typing {
 #[derive(Default)]
 pub struct AvarHud {
     prim: Option<PathId>,
+    /// The control's name.
+    name: String,
     channels: Vec<Channel>,
     hidden: bool,
+    /// The contact whose drag scrubs a number or moves the HUD: another's
+    /// moves and release are not that drag's.
+    device: Option<PointerDevice>,
     scrub: Option<Scrub>,
     typing: Option<Typing>,
     /// How far the HUD has been dragged from where it would sit.
@@ -358,6 +368,10 @@ impl AvarHud {
             self.scrub = None;
             self.typing = None;
             self.prim = lead;
+            let path = lead.and_then(|prim| scene.path_text(prim).ok());
+            self.name = path
+                .and_then(|path| path.rsplit('/').next().map(String::from))
+                .unwrap_or_default();
         }
         self.channels = match lead {
             Some(prim) => scene.channels(prim),
@@ -433,7 +447,7 @@ impl AvarHud {
         format!("Set {} on {prim}", self.channels[row].short_name())
     }
 
-    fn begin_scrub(&mut self, scene: &dyn Scene, row: usize, x: f32, scale: f64) {
+    fn begin_scrub(&mut self, scene: &dyn Scene, row: usize, at: Vec2, scale: f64) {
         let Some(channel) = self.channels.get(row) else {
             return;
         };
@@ -444,24 +458,32 @@ impl AvarHud {
         self.typing = None;
         self.scrub = Some(Scrub {
             row,
-            start_x: x,
+            from: at,
+            last_x: at.x,
+            travel: 0.0,
             start,
             value: start,
             scale,
         });
     }
 
-    fn preview(&mut self, scene: &mut dyn Scene, x: f32) -> Result<()> {
+    fn preview(&mut self, scene: &mut dyn Scene, to: Vec2) -> Result<()> {
         let Some(scrub) = self.scrub.as_mut() else {
             return Ok(());
         };
         let channel = &self.channels[scrub.row];
-        scrub.value = scrubbed(channel, scrub.start, x - scrub.start_x, scrub.scale);
+        let gear = munge::gear(to.y - scrub.from.y);
+        scrub.travel += (to.x - scrub.last_x) * gear as f32;
+        scrub.last_x = to.x;
+        // The steps are the gear's, the travel is already in it.
+        let steps = scrub.scale * gear;
+        let travel = scrub.travel / gear as f32;
+        scrub.value = scrubbed(channel, scrub.start, travel, steps);
         tolerate_unavailable(scene.set_overrides(&[(channel.attribute, vec![scrub.value])]))
     }
 
-    fn commit(&mut self, ctx: &mut ToolContext<'_>, x: f32) -> Result<()> {
-        self.preview(ctx.scene, x)?;
+    fn commit(&mut self, ctx: &mut ToolContext<'_>, to: Vec2) -> Result<()> {
+        self.preview(ctx.scene, to)?;
         let Some(scrub) = self.scrub.take() else {
             return Ok(());
         };
@@ -477,6 +499,12 @@ impl AvarHud {
         }];
         ctx.session.commit(Transaction { label, commands }, true);
         Ok(())
+    }
+
+    fn switch(&self, row: usize) -> bool {
+        self.channels
+            .get(row)
+            .is_some_and(|c| c.value_type == ChannelType::Bool)
     }
 
     /// A tap on a value: a switch flips, anything else opens the field.
@@ -568,6 +596,9 @@ impl AvarHud {
 
     fn draw_rows(&self, list: &mut DrawList, scene: &dyn Scene, panel: Rect, rows: usize) {
         list.rect(panel, 8.0, theme::PANEL, theme::NONE, LAYER);
+        let name = font::fit(&self.name, panel.width() - 8.0 - close::ROOM, 13.0);
+        let at = Vec2::new(panel.min.x + 8.0, panel.min.y + 6.0);
+        list.text(at, 13.0, DIM, &name, LAYER + 1);
         for (n, channel) in self.channels.iter().take(rows).enumerate() {
             let row = row_rect(panel, n);
             let y = row.min.y + 4.0;
@@ -697,7 +728,17 @@ impl Tool for AvarHud {
         if !Self::active(ctx.session) || self.hidden {
             return Ok(false);
         }
+        let in_hand = self.scrub.is_some() || self.moving.is_some();
         match gesture {
+            // Another contact's drag is another tool's, and one that begins
+            // while this one is in hand does not take its place.
+            Gesture::Drag { device, .. }
+            | Gesture::DragEnd { device, .. }
+            | Gesture::DragBegin { device, .. }
+                if in_hand && self.device != Some(*device) =>
+            {
+                return Ok(false);
+            }
             Gesture::Drag { point, .. } if self.moving.is_some() => {
                 self.track_move(ctx.view, point.position);
                 return Ok(true);
@@ -716,12 +757,14 @@ impl Tool for AvarHud {
                 }
                 return Ok(true);
             }
-            Gesture::Drag { point, .. } if self.scrub.is_some() => {
-                self.preview(ctx.scene, point.position.x)?;
+            Gesture::Drag { point, device } if self.scrub.is_some() => {
+                // It ends from what it holds: the scene may be lent for it.
+                ctx.session.lendable = Some(*device);
+                self.preview(ctx.scene, point.position)?;
                 return Ok(true);
             }
             Gesture::DragEnd { point, .. } if self.scrub.is_some() => {
-                self.commit(ctx, point.position.x)?;
+                self.commit(ctx, point.position)?;
                 return Ok(true);
             }
             Gesture::Cancel if self.scrub.is_some() => {
@@ -731,11 +774,24 @@ impl Tool for AvarHud {
             }
             _ => {}
         }
+        let by_hand = matches!(
+            gesture,
+            Gesture::Tap {
+                device: PointerDevice::Touch | PointerDevice::Pen,
+                ..
+            }
+        );
         let (position, drag) = match gesture {
             Gesture::Tap { position, .. } => (*position, None),
             Gesture::DragBegin {
-                point, modifiers, ..
-            } => (point.position, Some(scrub_scale(*modifiers))),
+                point,
+                modifiers,
+                device,
+                ..
+            } => {
+                self.device = Some(*device);
+                (point.position, Some(scrub_scale(*modifiers)))
+            }
             _ => return Ok(false),
         };
         self.refresh(ctx.scene, ctx.session);
@@ -774,7 +830,10 @@ impl Tool for AvarHud {
                 self.moving = Some(grabbed);
             }
             (Hit::Value(row) | Hit::Row(row), Some(scale)) => {
-                self.begin_scrub(ctx.scene, row, position.x, scale);
+                self.begin_scrub(ctx.scene, row, position, scale);
+            }
+            (Hit::Value(row), None) if by_hand && !self.switch(row) => {
+                ctx.session.munge = self.channels.get(row).map(|c| c.attribute);
             }
             (Hit::Value(row), None) => self.tap_value(ctx, row)?,
             _ => {}
@@ -802,6 +861,8 @@ impl Tool for AvarHud {
         self.draw_pin(&mut list, pin_rect(panel));
         viewport.claims.push(panel);
         viewport.claims.push(pin_rect(panel));
+        let x = Closer::new(panel, HEAD, "avar.toggle", LAYER + 2);
+        viewport.closers.push(x.shown_by("avars"));
         if let Some(typing) = &self.typing {
             let layout = typing
                 .field
@@ -832,6 +893,11 @@ impl Tool for AvarHud {
             self.pinned
                 .map_or("off".to_string(), |at| format!("{:.0},{:.0}", at.x, at.y)),
         ))
+    }
+
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        let typing = self.typing.iter();
+        typing.map(|typing| (&typing.field, true)).collect()
     }
 
     fn wants_text(&self) -> bool {
@@ -1054,7 +1120,7 @@ mod tests {
         assert!(tool.on_gesture(&mut ctx, &begin(start, false)).unwrap());
         let moved = Gesture::Drag {
             device: PointerDevice::Pen,
-            point: point(Vec2::new(start.x + 25.0, start.y + 40.0)),
+            point: point(Vec2::new(start.x + 25.0, start.y + 20.0)),
         };
         assert!(tool.on_gesture(&mut ctx, &moved).unwrap());
         assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![30.0]));
@@ -1071,6 +1137,62 @@ mod tests {
         assert_eq!(ctx.session.history.undo(), Some("Set rz on hand_ctl"));
         assert_eq!(scene.value(attribute, 10.0), Some(&[30.0][..]));
         assert_eq!(scene.value(attribute, f64::NAN), None);
+    }
+
+    /// A finger scrubs a number while the pen drags elsewhere: the pen's
+    /// moves and its release are not the scrub's, and a second contact
+    /// that begins does not take its place.
+    #[test]
+    fn a_scrub_keeps_to_the_contact_that_began_it() {
+        let (mut scene, mut session, hand) = hand();
+        let panel = panel(&mut scene, hand);
+        let rz = row_of(&mut scene, hand, "avars:rz");
+        let attribute = scene.channels(hand)[rz].attribute;
+        let row = row_rect(panel, rz);
+        let start = Vec2::new(bar_rect(row).min.x, centre(row).y);
+        let mut tool = tool();
+        let view = view();
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool.on_gesture(&mut ctx, &begin(start, false)).unwrap());
+        let at = |device, dx: f32| Gesture::Drag {
+            device,
+            point: point(Vec2::new(start.x + dx, start.y + 20.0)),
+        };
+        assert!(tool
+            .on_gesture(&mut ctx, &at(PointerDevice::Pen, 25.0))
+            .unwrap());
+        assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![30.0]));
+        // Another contact moves, begins on the same row, and comes up.
+        let other = PointerDevice::Touch;
+        assert!(!tool.on_gesture(&mut ctx, &at(other, 300.0)).unwrap());
+        let mut second = begin(start, false);
+        if let Gesture::DragBegin { device, .. } = &mut second {
+            *device = other;
+        }
+        assert!(!tool.on_gesture(&mut ctx, &second).unwrap());
+        let up = |device| Gesture::DragEnd {
+            device,
+            point: point(Vec2::new(start.x + 300.0, start.y)),
+        };
+        assert!(!tool.on_gesture(&mut ctx, &up(other)).unwrap());
+        assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![30.0]));
+        assert!(
+            ctx.session.outbox.is_empty(),
+            "nothing committed by the other"
+        );
+        // The scrub is still the pen's, and ends where the pen does.
+        let end = Gesture::DragEnd {
+            device: PointerDevice::Pen,
+            point: point(Vec2::new(start.x + 25.0, start.y)),
+        };
+        assert!(tool.on_gesture(&mut ctx, &end).unwrap());
+        assert_eq!(ctx.session.outbox.len(), 1);
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
+        assert_eq!(scene.value(attribute, 10.0), Some(&[30.0][..]));
     }
 
     #[test]
@@ -1210,7 +1332,16 @@ mod tests {
         assert!(!tool.wants_text());
 
         let value = value_rect(row_rect(panel, ty));
+        // A pen's tap goes to the property editor, a mouse's to the keyboard.
         assert!(tool.on_gesture(&mut ctx, &tap(centre(value))).unwrap());
+        assert!(!tool.wants_text());
+        assert_eq!(ctx.session.munge.take(), Some(attribute));
+        let click = Gesture::Tap {
+            device: PointerDevice::Mouse,
+            position: centre(value),
+            modifiers: Modifiers::default(),
+        };
+        assert!(tool.on_gesture(&mut ctx, &click).unwrap());
         assert!(tool.wants_text());
         assert_eq!(ctx.session.history.undo_depth(), 0);
         tool.on_text(&mut ctx, &TextInput::Insert("soon".into()))
@@ -1221,11 +1352,12 @@ mod tests {
 
         tool.on_text(&mut ctx, &TextInput::Cancel).unwrap();
         assert!(!tool.wants_text());
-        tool.on_gesture(&mut ctx, &tap(centre(value))).unwrap();
+        tool.on_gesture(&mut ctx, &click).unwrap();
         tool.on_text(&mut ctx, &TextInput::Insert("12.5".into()))
             .unwrap();
         tool.on_text(&mut ctx, &TextInput::Submit).unwrap();
         assert!(!tool.wants_text());
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
         assert_eq!(ctx.session.history.undo(), Some("Set ty on hand_ctl"));
         assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![12.5]));
     }
@@ -1244,6 +1376,7 @@ mod tests {
             "Pose".into(),
         )
         .unwrap();
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         let view = view();
         let mut ctx = ToolContext {
             session: &mut session,
@@ -1251,11 +1384,13 @@ mod tests {
             view: &view,
         };
         assert!(tool.on_command(&mut ctx, "avar.reset").unwrap());
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
         assert_eq!(ctx.session.history.undo(), Some("Reset avars on hand_ctl"));
         assert_eq!(ctx.scene.attribute_value(tx.attribute), Some(vec![0.0]));
         assert_eq!(ctx.scene.attribute_value(sx.attribute), Some(vec![1.0]));
         let depth = ctx.session.history.undo_depth();
         tool.on_command(&mut ctx, "avar.reset").unwrap();
+        assert!(ctx.session.outbox.is_empty(), "nothing left to reset");
         assert_eq!(ctx.session.history.undo_depth(), depth);
     }
 }

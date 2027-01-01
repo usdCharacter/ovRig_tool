@@ -42,9 +42,9 @@
 //! Replaces: graphEditorModel, graphEditorUI, graphModel, graphCanvas, graphScreen, pathCurveModel.
 
 use crate::{picker, Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, SelectMode, Session, Transaction};
+use ovrig_core::{Command, Panel, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{layers, theme, MenuItem, TextField, TextOutcome};
+use ovrig_overlay::{close, layers, theme, Closer, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
@@ -431,6 +431,13 @@ struct Preview {
 /// Where keys sit on their curves: per curve, their places in its keys.
 type Places = Vec<(PathId, Vec<usize>)>;
 
+/// The keys to select once an edit left for the scene has landed.
+enum Reselect {
+    Places(Places),
+    /// The keys at these times, where the edit makes them.
+    Times(Vec<(PathId, f64)>),
+}
+
 /// The graph editor.
 #[derive(Default)]
 pub struct GraphEditor {
@@ -439,11 +446,12 @@ pub struct GraphEditor {
     framed_for: Vec<PathId>,
     frame: Option<Frame>,
     selected: Vec<(PathId, f64)>,
-    // Where the keys a drag moved sat on their curves, and the history's
-    // count when the move was left for the scene: once it has landed the
-    // keys are selected again at their new times.
-    reselect: Option<(Places, u64)>,
+    // The keys an edit moves or makes, and the history's count when it was
+    // left for the scene: once it has landed they are selected.
+    reselect: Option<(Reselect, u64)>,
     drag: Option<Drag>,
+    // The contact whose drag that is: no other moves or ends it.
+    device: Option<ovrig_types::PointerDevice>,
     note: Option<String>,
     // A handle drag turns the handle only, and leaves its length alone.
     fixed_length: bool,
@@ -536,10 +544,13 @@ pub fn dock_pane(view: Rect) -> Rect {
 
 /// The docked editor's plot. Its frame axis is the timeline's: the first
 /// and the last frame of the scene sit [`ovrig_timeline::EDGE`] in from
-/// the pane's sides, so a key is right above its mark in the key lane.
+/// the pane's sides, past the timeline's buttons, so a key is right above its mark in the key lane.
 pub fn dock_plot(pane: Rect) -> Rect {
     Rect {
-        min: Vec2::new(pane.min.x + ovrig_timeline::EDGE, pane.min.y + TOP),
+        min: Vec2::new(
+            pane.min.x + ovrig_timeline::transport_width(pane.width()) + ovrig_timeline::EDGE,
+            pane.min.y + TOP,
+        ),
         max: Vec2::new(pane.max.x - ovrig_timeline::EDGE, pane.max.y - 6.0),
     }
 }
@@ -738,7 +749,7 @@ impl GraphEditor {
     /// nothing changed does not. An edit the undo history never saw is
     /// picked up within [`STALE_FRAMES`].
     fn refresh_if_stale(&mut self, session: &Session, scene: &mut dyn Scene) {
-        self.age += 1;
+        self.age += u32::from(!session.landing);
         let fresh = self.age < STALE_FRAMES
             && self.seen.as_ref().is_some_and(|(items, changes, layer)| {
                 items == session.selection.items()
@@ -819,14 +830,27 @@ impl GraphEditor {
             .is_some_and(|(_, left)| *left != session.history.changes())
         {
             self.selected.clear();
-            for (attribute, places) in self.reselect.take().map(|r| r.0).unwrap_or_default() {
-                if let Some(curve) = self.curves.iter().find(|c| c.attribute == attribute) {
-                    for place in places {
-                        if let Some(key) = curve.keys.get(place) {
-                            self.selected.push((attribute, key.time));
-                        }
+            let keys = |attribute| {
+                let curve = self.curves.iter().find(|c| c.attribute == attribute);
+                curve.map_or(&[][..], |c| &c.keys)
+            };
+            match self.reselect.take().map(|r| r.0) {
+                Some(Reselect::Places(places)) => {
+                    for (attribute, places) in places {
+                        let keys = keys(attribute);
+                        let moved = places.into_iter().filter_map(|place| keys.get(place));
+                        self.selected.extend(moved.map(|k| (attribute, k.time)));
                     }
                 }
+                Some(Reselect::Times(times)) => {
+                    for (attribute, time) in times {
+                        let made = keys(attribute)
+                            .iter()
+                            .find(|k| (k.time - time).abs() < 1e-6);
+                        self.selected.extend(made.map(|k| (attribute, k.time)));
+                    }
+                }
+                None => {}
             }
         }
         let curves = &self.curves;
@@ -1053,44 +1077,8 @@ impl GraphEditor {
         self.note = None;
     }
 
-    /// Applies curve edits as one undo step. Returns whether they applied.
-    /// A curve edited for the first time is kept as its buffer curve.
-    fn apply_edits(
-        &mut self,
-        ctx: &mut ToolContext<'_>,
-        label: &str,
-        edits: Vec<(PathId, CurveEdit)>,
-    ) -> bool {
-        if edits.is_empty() {
-            return false;
-        }
-        let edited: Vec<PathId> = edits.iter().map(|(attribute, _)| *attribute).collect();
-        let commands = edits
-            .into_iter()
-            .map(|(attribute, edit)| Command::EditCurve { attribute, edit })
-            .collect();
-        let result = ctx.scene.apply(&Transaction {
-            label: label.to_string(),
-            commands,
-        });
-        match result {
-            Ok(()) => {
-                for attribute in edited {
-                    self.keep_buffer(attribute, false);
-                }
-                ctx.session.history.record(label);
-                self.note = None;
-                true
-            }
-            Err(error) => {
-                self.note = Some(error.to_string());
-                false
-            }
-        }
-    }
-
-    /// Applies one curve edit per curve `make` gives one for, as one undo
-    /// step. Returns whether anything was applied.
+    /// Leaves one curve edit per curve `make` gives one for, as one undo
+    /// step. Returns whether there was any.
     fn edit(
         &mut self,
         ctx: &mut ToolContext<'_>,
@@ -1105,7 +1093,9 @@ impl GraphEditor {
                     .map(|edit| (curve.attribute, edit))
             })
             .collect();
-        self.apply_edits(ctx, label, edits)
+        let any = !edits.is_empty();
+        self.leave_edits(ctx, label, edits);
+        any
     }
 
     /// Where the selected keys sit on their curves. Keys keep their order,
@@ -1146,41 +1136,7 @@ impl GraphEditor {
         }
     }
 
-    fn move_selected(
-        &mut self,
-        ctx: &mut ToolContext<'_>,
-        dt: f64,
-        dv: f64,
-        snap: bool,
-        pre_only: bool,
-    ) -> bool {
-        let places = self.selected_places();
-        let label = if pre_only {
-            "Move pre-values"
-        } else {
-            "Move keys"
-        };
-        let moved = self.edit(ctx, label, |_, times| {
-            (!times.is_empty()).then(|| Self::move_edit(times, dt, dv, snap, pre_only))
-        });
-        if !moved {
-            return false;
-        }
-        self.refresh(ctx.session, ctx.scene);
-        self.selected.clear();
-        for (attribute, places) in places {
-            if let Some(curve) = self.curves.iter().find(|c| c.attribute == attribute) {
-                for place in places {
-                    if let Some(key) = curve.keys.get(place) {
-                        self.selected.push((attribute, key.time));
-                    }
-                }
-            }
-        }
-        true
-    }
-
-    /// Leaves a drag's move of the selected keys for the scene to take.
+    /// Leaves a move of the selected keys for the scene to take.
     fn leave_move(
         &mut self,
         ctx: &mut ToolContext<'_>,
@@ -1212,7 +1168,7 @@ impl GraphEditor {
             return;
         }
         self.leave_edits(ctx, label, edits);
-        self.reselect = Some((places, ctx.session.history.changes()));
+        self.reselect = Some((Reselect::Places(places), ctx.session.history.changes()));
     }
 
     fn insert(&mut self, ctx: &mut ToolContext<'_>) {
@@ -1232,19 +1188,8 @@ impl GraphEditor {
         if !inserted {
             return;
         }
-        self.refresh(ctx.session, ctx.scene);
-        let keys: Vec<(PathId, f64)> = self
-            .curves
-            .iter()
-            .filter(|c| targets.contains(&c.attribute))
-            .filter_map(|c| {
-                c.keys
-                    .iter()
-                    .find(|k| (k.time - time).abs() < 1e-6)
-                    .map(|k| (c.attribute, k.time))
-            })
-            .collect();
-        self.select(SelectMode::Replace, &keys);
+        let keys = targets.into_iter().map(|t| (t, time)).collect();
+        self.reselect = Some((Reselect::Times(keys), ctx.session.history.changes()));
     }
 
     /// Spline curves with a selected key, or every shown spline curve when
@@ -1357,21 +1302,20 @@ impl GraphEditor {
         // What the curves are now becomes their buffers.
         let swapped: Vec<PathId> = edits.iter().map(|(attribute, _)| *attribute).collect();
         let before = self.curves.clone();
-        if self.apply_edits(ctx, "Swap buffer curves", edits) {
-            for curve in before.iter().filter(|c| swapped.contains(&c.attribute)) {
-                if let Some(buffer) = self
-                    .buffers
-                    .iter_mut()
-                    .find(|b| b.attribute == curve.attribute)
-                {
-                    buffer.keys = curve.keys.clone();
-                    buffer.pre = curve.info.pre_extrapolation;
-                    buffer.post = curve.info.post_extrapolation;
-                }
+        self.leave_edits(ctx, "Swap buffer curves", edits);
+        for curve in before.iter().filter(|c| swapped.contains(&c.attribute)) {
+            if let Some(buffer) = self
+                .buffers
+                .iter_mut()
+                .find(|b| b.attribute == curve.attribute)
+            {
+                buffer.keys = curve.keys.clone();
+                buffer.pre = curve.info.pre_extrapolation;
+                buffer.post = curve.info.post_extrapolation;
             }
-            self.buffer_samples.clear();
-            self.selected.clear();
         }
+        self.buffer_samples.clear();
+        self.selected.clear();
     }
 
     /// What a typed field shows: the selected keys' frame, value or
@@ -1397,8 +1341,10 @@ impl GraphEditor {
     }
 
     /// Where the three typed fields sit along the pane's top.
-    fn field_rects(pane: Rect, plot: Rect) -> [(Field, Rect); 3] {
-        let mut x = plot.max.x - 3.0 * (FIELD_WIDTH + 6.0) + 6.0;
+    /// Docked, the editor's X is after them.
+    fn field_rects(&self, pane: Rect, plot: Rect) -> [(Field, Rect); 3] {
+        let room = if self.docked { close::ROOM } else { 0.0 };
+        let mut x = plot.max.x - room - 3.0 * (FIELD_WIDTH + 6.0) + 6.0;
         Field::ALL.map(|field| {
             let rect = Rect::from_xywh(x, pane.min.y + 5.0, FIELD_WIDTH, FIELD_HEIGHT);
             x += FIELD_WIDTH + 6.0;
@@ -1407,7 +1353,7 @@ impl GraphEditor {
     }
 
     /// Where the tangent bar's buttons sit: in the plot's top right corner,
-    /// under the fields.
+    /// under the fields, and before the floating editor's X.
     fn bar_rects(plot: Rect) -> Vec<(BarButton, Rect)> {
         // New buttons go in front, so the buttons after them stay put.
         let mut buttons = vec![
@@ -1422,7 +1368,7 @@ impl GraphEditor {
         buttons.push((BarButton::Side, BAR_BUTTON));
         buttons.push((BarButton::Break, BAR_BUTTON + 6.0));
         let total: f32 = buttons.iter().map(|(_, w)| w + 4.0).sum();
-        let mut x = (plot.max.x - total).max(plot.min.x);
+        let mut x = (plot.max.x - close::ROOM - total).max(plot.min.x);
         buttons
             .into_iter()
             .map(|(button, width)| {
@@ -1507,10 +1453,9 @@ impl GraphEditor {
             return;
         };
         let edits = vec![(attribute, CurveEdit::InsertKey { time })];
-        if self.apply_edits(ctx, "Insert key", edits) {
-            self.refresh(ctx.session, ctx.scene);
-            self.select(SelectMode::Replace, &[(attribute, time)]);
-        }
+        self.leave_edits(ctx, "Insert key", edits);
+        let made = Reselect::Times(vec![(attribute, time)]);
+        self.reselect = Some((made, ctx.session.history.changes()));
     }
 
     fn press_bar(&mut self, ctx: &mut ToolContext<'_>, button: BarButton) {
@@ -1578,8 +1523,9 @@ impl GraphEditor {
         }
     }
 
-    fn typing_origin(pane: Rect, plot: Rect, field: Field) -> Vec2 {
-        let rect = Self::field_rects(pane, plot)
+    fn typing_origin(&self, pane: Rect, plot: Rect, field: Field) -> Vec2 {
+        let rect = self
+            .field_rects(pane, plot)
             .iter()
             .find(|(f, _)| *f == field)
             .map_or(pane, |(_, r)| *r);
@@ -1655,7 +1601,7 @@ impl GraphEditor {
                     ));
                     return;
                 }
-                self.move_selected(ctx, dt, 0.0, false, false);
+                self.leave_move(ctx, dt, 0.0, false, false);
             }
             Field::Value => {
                 self.edit(ctx, "Set key value", |_, times| {
@@ -2051,7 +1997,7 @@ impl GraphEditor {
             list.rect(span(start, now), 0.0, MARQUEE, theme::ACTIVE, LAYER + 6);
         }
         // The names, in their colours, across the top, up to the fields.
-        let fields = Self::field_rects(pane, plot);
+        let fields = self.field_rects(pane, plot);
         let limit = fields[0].1.min.x - 16.0;
         let mut x = plot.min.x.max(pane.min.x + 8.0);
         for (n, curve) in shown.iter().enumerate() {
@@ -2084,7 +2030,7 @@ impl GraphEditor {
             self.draw_bar(list, plot);
         }
         if let Some(typing) = &self.typing {
-            let origin = Self::typing_origin(pane, plot, typing.field);
+            let origin = self.typing_origin(pane, plot, typing.field);
             let layout = typing.text.layout(origin, TYPING_WIDTH);
             typing.text.draw(list, &layout, LAYER + 7);
         }
@@ -2526,6 +2472,23 @@ impl Tool for GraphEditor {
             return Ok(false);
         }
         let (pane, plot) = self.layout(ctx.view.rect);
+        // A drag in hand is its contact's. Another one, a finger or the
+        // palm beside the pen, neither moves nor ends it, and a drag it
+        // begins in the pane begins nothing: it would take the place of
+        // the one in hand, whose edit would be lost.
+        if let Some(held) = self.device.filter(|_| self.drag.is_some()) {
+            match gesture {
+                Gesture::DragBegin { device, point, .. } if *device != held => {
+                    return Ok(pane.contains(point.position));
+                }
+                Gesture::Drag { device, .. } | Gesture::DragEnd { device, .. }
+                    if *device != held =>
+                {
+                    return Ok(false);
+                }
+                _ => {}
+            }
+        }
         // Nothing but this drag changes the curves while it lasts, so the
         // scene is not asked for them again on every move of the pen.
         let moving = self.drag.is_some() && matches!(gesture, Gesture::Drag { .. });
@@ -2540,7 +2503,7 @@ impl Tool for GraphEditor {
                 modifiers,
             } => {
                 if let Some(typing) = &self.typing {
-                    let origin = Self::typing_origin(pane, plot, typing.field);
+                    let origin = self.typing_origin(pane, plot, typing.field);
                     let layout = typing.text.layout(origin, TYPING_WIDTH);
                     if layout.panel.contains(*position) {
                         return Ok(true);
@@ -2550,7 +2513,8 @@ impl Tool for GraphEditor {
                 if !pane.contains(*position) {
                     return Ok(false);
                 }
-                if let Some((field, _)) = Self::field_rects(pane, plot)
+                if let Some((field, _)) = self
+                    .field_rects(pane, plot)
                     .into_iter()
                     .find(|(_, rect)| rect.contains(*position))
                 {
@@ -2658,6 +2622,7 @@ impl Tool for GraphEditor {
                         mode: picker::select_mode(*device, *modifiers),
                     }
                 });
+                self.device = Some(*device);
                 Ok(true)
             }
             Gesture::Drag { point, .. } | Gesture::DragEnd { point, .. } => {
@@ -2718,7 +2683,18 @@ impl Tool for GraphEditor {
         self.resample(ctx.scene, &frame, plot);
         self.draw_graph(ctx.session, &mut viewport.editor_overlay, pane, plot);
         viewport.claims.push(pane);
+        let mut x = Closer::new(pane, 0.0, "graph_editor.toggle", LAYER + 7);
+        if !self.docked {
+            // Under the window's own buttons, which hang into the corner.
+            x.at.y = plot.min.y + 4.0 + FIELD_HEIGHT * 0.5;
+        }
+        viewport.closers.push(x);
         Ok(())
+    }
+
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        let typing = self.typing.iter();
+        typing.map(|typing| (&typing.text, true)).collect()
     }
 
     fn wants_text(&self) -> bool {
@@ -2825,7 +2801,17 @@ mod tests {
     }
 
     fn command(tool: &mut GraphEditor, r: &mut Rig, id: &str) -> bool {
-        tool.on_command(&mut ctx(r), id).unwrap()
+        let done = tool.on_command(&mut ctx(r), id).unwrap();
+        landed(tool, r);
+        done
+    }
+
+    /// Lands what the tool left for the scene, and has it read again.
+    fn landed(tool: &mut GraphEditor, r: &mut Rig) {
+        if !r.session.outbox.is_empty() {
+            ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
+            drawn(tool, r);
+        }
     }
 
     /// Opens the editor with keys at frames 1 and 10 on the first curve.
@@ -2913,6 +2899,7 @@ mod tests {
         assert!(tool.on_gesture(&mut ctx(&mut r), &tap).unwrap());
         assert_eq!(r.scene.curve_keys(attribute).len(), 2);
         assert!(tool.on_gesture(&mut ctx(&mut r), &tap).unwrap());
+        landed(&mut tool, &mut r);
         let keys = r.scene.curve_keys(attribute);
         assert_eq!(keys.len(), 3);
         assert_eq!(keys[1].time, 6.0);
@@ -3213,7 +3200,8 @@ mod tests {
         );
         let first = frame.to_screen(plot, frame.t0, 0.0).x;
         let last = frame.to_screen(plot, frame.t1, 0.0).x;
-        assert!((first - (pane.min.x + ovrig_timeline::EDGE)).abs() < 1e-3);
+        let left = ovrig_timeline::transport_width(pane.width()) + ovrig_timeline::EDGE;
+        assert!((first - (pane.min.x + left)).abs() < 1e-3);
         assert!((last - (pane.max.x - ovrig_timeline::EDGE)).abs() < 1e-3);
         assert!(command(&mut tool, &mut r, "graph_editor.dock"));
         assert!(drawn(&mut tool, &mut r).editor_overlay.dim_scene > 0.0);
@@ -3226,6 +3214,7 @@ mod tests {
         assert!(tool.on_text(&mut ctx(r), &insert).unwrap());
         assert!(tool.on_text(&mut ctx(r), &TextInput::Submit).unwrap());
         assert!(!tool.wants_text());
+        landed(tool, r);
     }
 
     #[test]
@@ -3338,5 +3327,64 @@ mod tests {
         assert_eq!(tool.selected(), &[(attribute, 7.0)]);
         // The pose preview went as the move landed.
         assert!(r.scene.curve_previews.is_empty());
+    }
+
+    /// A second contact, a finger or the palm, while the pen drags a key:
+    /// the drag stays the pen's, and the key lands where the pen left it.
+    /// Both what the other contact may do: only lift, or begin a drag of
+    /// its own in the pane first.
+    #[test]
+    fn a_second_contact_does_not_take_a_key_drag_in_hand() {
+        use PointerDevice::{Pen, Touch};
+        let run = |begins: bool| {
+            let mut r = rig();
+            let (mut tool, attribute) = keyed(&mut r);
+            let from = key_screen(&tool, &r, 10.0, 5.0);
+            let (ft, fv) = tool.frame().unwrap().per_pixel(plot_of(r.view.rect));
+            let to = Vec2::new(from.x - (3.0 / ft) as f32, from.y - (1.0 / fv) as f32);
+            let palm = Vec2::new(from.x - (6.0 / ft) as f32, from.y + (2.0 / fv) as f32);
+            let begin = |device, at| Gesture::DragBegin {
+                device,
+                point: point(at),
+                modifiers: Modifiers::default(),
+                buttons: Buttons {
+                    primary: true,
+                    ..Buttons::default()
+                },
+            };
+            let moved = |device, at| Gesture::Drag {
+                device,
+                point: point(at),
+            };
+            let end = |device, at| Gesture::DragEnd {
+                device,
+                point: point(at),
+            };
+            assert!(tool
+                .on_gesture(&mut ctx(&mut r), &begin(Pen, from))
+                .unwrap());
+            assert!(tool.on_gesture(&mut ctx(&mut r), &moved(Pen, to)).unwrap());
+            if begins {
+                // In the pane it is the editor's, and begins nothing.
+                assert!(tool
+                    .on_gesture(&mut ctx(&mut r), &begin(Touch, from))
+                    .unwrap());
+                let _ = tool
+                    .on_gesture(&mut ctx(&mut r), &moved(Touch, palm))
+                    .unwrap();
+            }
+            let taken = tool
+                .on_gesture(&mut ctx(&mut r), &end(Touch, palm))
+                .unwrap();
+            let left = r.session.outbox.len();
+            let _ = tool.on_gesture(&mut ctx(&mut r), &end(Pen, to)).unwrap();
+            let steps = r.session.outbox.len();
+            ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
+            drawn(&mut tool, &mut r);
+            (taken, left, steps, r.scene.curve_keys(attribute)[1].time)
+        };
+        // Not taken, nothing left for the scene by it, one step, the pen's.
+        let whole = (false, 0, 1, 7.0);
+        assert_eq!((run(false), run(true)), (whole, whole));
     }
 }

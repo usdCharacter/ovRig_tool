@@ -16,7 +16,7 @@
 //! [`panel_rect`] takes the room it may use.
 
 use ovrig_input::TextInput;
-use ovrig_overlay::text::{TextField, TextFieldLayout, TextOutcome};
+use ovrig_overlay::text::{FieldLook, TextField, TextFieldLayout, TextOutcome};
 use ovrig_overlay::{layers, theme};
 use ovrig_storage::address;
 use ovrig_types::draw::DrawList;
@@ -139,8 +139,6 @@ pub struct Question {
 pub enum Act {
     /// On the panel, on nothing.
     Nothing,
-    /// Put the panel away.
-    Close,
     /// Go to the directory above.
     Up,
     /// Go to the list of places.
@@ -177,8 +175,6 @@ pub enum Typed {
 pub struct Layout {
     /// The whole panel.
     pub panel: Rect,
-    /// The Close button.
-    pub close: Rect,
     /// The address field.
     pub address: TextFieldLayout,
     /// The Up button.
@@ -285,9 +281,6 @@ pub struct Browser {
     pub name: TextField,
     /// Which field is typed into.
     pub focus: Focus,
-    /// The field was just opened: what is typed first takes the place of
-    /// what it holds, as if that were selected.
-    replace: bool,
     /// What is going on that the panel waits for; only Close acts meanwhile.
     pub busy: Option<String>,
     /// What went wrong last.
@@ -296,6 +289,8 @@ pub struct Browser {
     pub note: String,
     /// A question over the list.
     pub question: Option<Question>,
+    /// The answer that Enter gives.
+    pub lit: usize,
 }
 
 impl Browser {
@@ -311,12 +306,18 @@ impl Browser {
             address: TextField::new("Address  (tap to type a path or a URL)", ""),
             name: TextField::new("File name", ""),
             focus: Focus::None,
-            replace: false,
             busy: None,
             error: None,
             note: String::new(),
             question: None,
+            lit: 0,
         }
+    }
+
+    /// Lights the next of the question's answers, or the one before.
+    pub fn turn_answer(&mut self, by: i32) {
+        let count = self.question.as_ref().map_or(0, |q| q.answers.len());
+        self.lit = (self.lit as i32 + by).clamp(0, (count as i32 - 1).max(0)) as usize;
     }
 
     /// Shows another directory, not yet listed: `location` is its address,
@@ -334,11 +335,35 @@ impl Browser {
         }
     }
 
-    /// Opens a field for typing. What is typed or pasted first replaces
-    /// what the field holds; an arrow or a backspace edits it instead.
+    /// Opens a field for typing, with what it holds selected: what is typed
+    /// or pasted first takes its place, and an arrow keeps it.
     pub fn open_field(&mut self, focus: Focus) {
-        self.replace = focus != Focus::None && focus != self.focus;
+        if focus != self.focus {
+            match focus {
+                Focus::None => {}
+                Focus::Address => drop(self.address.apply(&TextInput::SelectAll)),
+                Focus::Name => drop(self.name.apply(&TextInput::SelectAll)),
+            }
+        }
         self.focus = focus;
+    }
+
+    /// The fields on show, and which has the keyboard. None while something
+    /// is waited for or asked.
+    pub fn text_fields(&self) -> Vec<(&TextField, bool)> {
+        if self.purpose == Purpose::Ask || self.busy.is_some() || self.question.is_some() {
+            return Vec::new();
+        }
+        let mut fields = vec![(&self.address, self.focus == Focus::Address)];
+        if self.purpose == Purpose::SaveAs {
+            fields.push((&self.name, self.focus == Focus::Name));
+        }
+        fields
+    }
+
+    /// Opens one of them.
+    pub fn focus_field(&mut self, field: usize) {
+        self.open_field([Focus::Address, Focus::Name][field.min(1)]);
     }
 
     /// The rows listed.
@@ -354,7 +379,6 @@ impl Browser {
         let (panel, rows) = panel_rect(pane, self.purpose);
         let inner = panel.width() - 2.0 * PAD;
         let left = panel.min.x + PAD;
-        let close = Rect::from_xywh(panel.max.x - PAD - 76.0, panel.min.y + 5.0, 76.0, BUTTON);
         let mut y = panel.min.y + TITLE;
         // A question on its own has no address and no way round: they
         // are laid out where no tap lands.
@@ -433,7 +457,6 @@ impl Browser {
         });
         Layout {
             panel,
-            close,
             address,
             up,
             places,
@@ -456,9 +479,6 @@ impl Browser {
         let layout = self.layout(pane);
         if !layout.panel.contains(point) {
             return None;
-        }
-        if layout.close.contains(point) {
-            return Some(Act::Close);
         }
         if let Some((_, buttons)) = &layout.question {
             let answer = buttons.iter().position(|b| b.contains(point));
@@ -504,7 +524,7 @@ impl Browser {
         Some(Act::Nothing)
     }
 
-    /// Where to tap for what a script names: `close`, `up`, `places`,
+    /// Where to tap for what a script names: `up`, `places`,
     /// `address`, `name`, `save`, `answer:<n>`, `crumb:<name>`, or
     /// `row:<name>`, which scrolls the row into view first.
     pub fn target(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
@@ -533,7 +553,6 @@ impl Browser {
             return Some(center(crumb.0));
         }
         match what {
-            "close" => Some(center(layout.close)),
             "up" => Some(center(layout.up)),
             "places" => Some(center(layout.places)),
             "address" => Some(center(layout.address.field)),
@@ -588,9 +607,6 @@ impl Browser {
             Focus::Address => &mut self.address,
             Focus::Name => &mut self.name,
         };
-        if std::mem::take(&mut self.replace) && matches!(input, TextInput::Insert(_)) {
-            field.set_text("");
-        }
         match field.apply(input) {
             TextOutcome::Editing => Typed::Editing,
             TextOutcome::Cancelled => {
@@ -649,7 +665,12 @@ impl Browser {
             out.push_str(&format!(" row={}:{}", word(&row.name), row.kind.word()));
         }
         if let Some(question) = &self.question {
-            out.push_str(&format!(" question={}", question.kind));
+            let lit = question.answers.get(self.lit).copied().unwrap_or_default();
+            out.push_str(&format!(
+                " question={} lit={}",
+                question.kind,
+                word(lit).to_lowercase()
+            ));
         }
         if self.busy.is_some() {
             out.push_str(" busy=true");
@@ -698,28 +719,14 @@ impl Browser {
             LAYER + 2,
         );
         list.rect(layout.field, 4.0, BOX, theme::LINE, LAYER + 2);
-        let text = field.text();
-        let room = layout.field.width() - 16.0;
-        // A long path keeps its end, which is the part that tells.
-        let shown = if font::width(text, 13.0) <= room {
-            text.to_string()
-        } else {
-            let chars: Vec<char> = text.chars().collect();
-            let mut start = chars.len();
-            let mut used = font::advance('\u{2026}') * 13.0;
-            while start > 0 && used + font::advance(chars[start - 1]) * 13.0 <= room {
-                used += font::advance(chars[start - 1]) * 13.0;
-                start -= 1;
-            }
-            format!("\u{2026}{}", chars[start..].iter().collect::<String>())
+        let look = FieldLook {
+            size: 13.0,
+            typed: false,
+            alpha: 1.0,
+            layer: LAYER + 2,
+            spare: 0.0,
         };
-        list.text(
-            Vec2::new(layout.field.min.x + 8.0, layout.field.min.y + 6.0),
-            13.0,
-            theme::TEXT,
-            &shown,
-            LAYER + 3,
-        );
+        field.draw_in(list, layout.field, look);
     }
 
     fn draw_row(list: &mut DrawList, rect: Rect, row: &Row) {
@@ -764,7 +771,13 @@ impl Browser {
         );
     }
 
-    fn draw_question(list: &mut DrawList, question: &Question, area: Rect, buttons: &[Rect]) {
+    fn draw_question(
+        list: &mut DrawList,
+        question: &Question,
+        lit: usize,
+        area: Rect,
+        buttons: &[Rect],
+    ) {
         let fill = Rgba::new(0.13, 0.14, 0.16, 1.0);
         list.rect(area, 8.0, fill, theme::ACTIVE, LAYER + 2);
         let width = area.width() - 32.0;
@@ -785,7 +798,7 @@ impl Browser {
             y += 19.0;
         }
         for (i, rect) in buttons.iter().enumerate() {
-            Self::draw_button(list, *rect, question.answers[i], i == 0, true);
+            Self::draw_button(list, *rect, question.answers[i], i == lit, true);
         }
     }
 
@@ -842,7 +855,6 @@ impl Browser {
         };
         let at = Vec2::new(panel.min.x + PAD + 6.0, panel.min.y + 13.0);
         list.text(at, 16.0, theme::TEXT, title, LAYER + 2);
-        Self::draw_button(list, layout.close, "Close", false, true);
         let free = self.busy.is_none() && self.question.is_none();
         if self.purpose != Purpose::Ask {
             let typing = self.focus == Focus::Address;
@@ -860,7 +872,7 @@ impl Browser {
         list.rect(layout.list, 6.0, well, theme::NONE, LAYER + 1);
         match (&layout.question, &self.question) {
             (Some((area, buttons)), Some(question)) => {
-                Self::draw_question(list, question, *area, buttons)
+                Self::draw_question(list, question, self.lit, *area, buttons)
             }
             _ => self.draw_list(list, &layout),
         }
@@ -971,7 +983,6 @@ mod tests {
         assert_eq!(browser.hit(pane(), row_at(&browser, 7)), Some(Act::Nothing));
         assert_eq!(browser.hit(pane(), Vec2::new(20.0, 20.0)), None);
         let layout = browser.layout(pane());
-        assert_eq!(browser.hit(pane(), center(layout.close)), Some(Act::Close));
         assert_eq!(browser.hit(pane(), center(layout.up)), Some(Act::Up));
         assert_eq!(
             browser.hit(pane(), center(layout.places)),
@@ -1007,7 +1018,7 @@ mod tests {
         browser.drag_to(pane(), Vec2::new(from.x, from.y - 6.0 * ROW), true);
         assert_eq!(browser.top, 6);
         // A drag that starts off the list scrolls nothing.
-        let off = browser.layout(pane()).close.min.y + 4.0;
+        let off = browser.layout(pane()).panel.min.y + 9.0;
         browser.drag_begin(pane(), Vec2::new(from.x, off));
         browser.drag_to(pane(), Vec2::new(from.x, 0.0), true);
         assert_eq!(browser.top, 6);
@@ -1023,7 +1034,6 @@ mod tests {
         assert_eq!(browser.top, 0);
         assert!(matches!(browser.hit(pane(), point), Some(Act::Go(_))));
         for (what, act) in [
-            ("close", Act::Close),
             ("up", Act::Up),
             ("places", Act::Places),
             ("address", Act::FocusAddress),
@@ -1055,6 +1065,7 @@ mod tests {
         assert_eq!(browser.name.text(), "take3.usda");
         browser.focus = Focus::None;
         browser.open_field(Focus::Name);
+        browser.text(&TextInput::End);
         browser.text(&TextInput::Backspace);
         browser.text(&TextInput::Insert("c".into()));
         assert_eq!(browser.name.text(), "take3.usdc");
@@ -1077,7 +1088,7 @@ mod tests {
     }
 
     #[test]
-    fn a_question_takes_every_tap_but_close_and_its_answers() {
+    fn a_question_takes_every_tap_but_its_answers() {
         let mut browser = listed(Purpose::SaveAs, 5);
         browser.question = Some(Question {
             kind: "overwrite",
@@ -1101,7 +1112,6 @@ mod tests {
         );
         assert_eq!(browser.hit(pane(), row_at(&browser, 0)), Some(Act::Nothing));
         assert_eq!(browser.hit(pane(), center(layout.up)), Some(Act::Nothing));
-        assert_eq!(browser.hit(pane(), center(layout.close)), Some(Act::Close));
         assert!(browser.describe().contains("question=overwrite"));
         let point = browser.target(pane(), "answer:1").unwrap();
         assert_eq!(browser.hit(pane(), point), Some(Act::Answer(1)));
@@ -1116,7 +1126,6 @@ mod tests {
         let drawn = texts(&list);
         for wanted in [
             "Save as",
-            "Close",
             "Up",
             "Places",
             "shots",

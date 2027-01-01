@@ -17,7 +17,8 @@
 //! those authored in it, the space itself, and those writing under it.
 //! A filter keeps one family (deformers, constraints, solvers, IK, FK,
 //! weights or plain movers; a type can be in more than one), and find keeps
-//! the rows whose type, name or targets hold every word. A tap on a row
+//! the rows whose type, name or targets match a [`Filter`]; Enter selects the
+//! first of them. A tap on a row
 //! selects its prim, so the other tools follow; a drag over the rows
 //! scrolls and a drag from the summary line moves the panel. With more
 //! than one rig, the ring steps to the next. Once the profiler has measured
@@ -27,13 +28,17 @@
 
 use crate::profiler::ms_text;
 use crate::{picker, Tool, ToolContext, ToolInfo};
-use ovrig_core::Session;
+use ovrig_core::{Panel, SelectMode, Session};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{layers, theme, FieldHit, MenuItem, TextField, TextOutcome};
+use ovrig_overlay::{
+    close, layers, theme, Closer, FieldHit, FieldLook, Filter, MenuItem, TextField, TextOutcome,
+};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, ExecKind, ExecOp, PathId, Rect, Result, Rgba, Vec2};
 use ovrig_viewport::Viewport;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// The tool's catalogue entry.
 pub const INFO: ToolInfo = ToolInfo {
@@ -227,19 +232,14 @@ impl Row {
         parts.join(", ")
     }
 
-    /// Whether the find box keeps the row: every word in its type, name or
-    /// targets, in any order and any case.
-    pub fn matches(&self, query: &str) -> bool {
-        let hay = format!(
-            "{} {} {}",
-            self.op.type_name,
-            self.name,
-            self.writes.join(" ")
-        )
-        .to_lowercase();
-        query
-            .split_whitespace()
-            .all(|word| hay.contains(&word.to_lowercase()))
+    /// Whether the filter keeps the row, by its type, its name or those of
+    /// its targets, or by their paths.
+    pub fn matches(&self, filter: &Filter) -> bool {
+        let own = [self.op.type_name.as_str(), &self.name];
+        let targets = self.writes.iter().map(|path| tail(path));
+        let paths = self.writes.iter().map(String::as_str);
+        let path = std::iter::once(self.path.as_str());
+        filter.keeps_any(own.into_iter().chain(targets), path.chain(paths))
     }
 
     /// Whether the row is in a space: authored in it, the space itself, or
@@ -289,6 +289,10 @@ enum PanelDrag {
 /// depths, the rig, the indexed space and the rig's last measurement.
 type ReadAt = (u64, usize, usize, usize, Option<PathId>, Option<u64>);
 
+/// What the lines were sifted by: which read of the rows, the group and the
+/// filter.
+type SiftedBy = (u64, Group, Filter);
+
 /// The exec stack's state.
 #[derive(Default)]
 pub struct ExecStack {
@@ -296,10 +300,15 @@ pub struct ExecStack {
     rig: usize,
     rows: Vec<Row>,
     read_at: Option<ReadAt>,
+    /// Counts the reads.
+    reads: u64,
+    /// The lines there are, until what they were sifted by is another.
+    sifted: RefCell<(Option<SiftedBy>, Rc<[usize]>)>,
     space: Option<(PathId, String)>,
     group: Group,
-    query: String,
-    field: Option<TextField>,
+    /// What is looked for, and whether it is being typed.
+    find: TextField,
+    typing: bool,
     shown: bool,
     top: usize,
     drag: Option<PanelDrag>,
@@ -329,7 +338,7 @@ impl ExecStack {
 
     /// What the find box holds.
     pub fn query(&self) -> &str {
-        &self.query
+        self.find.text()
     }
 
     /// The rig on show, if there is one.
@@ -354,6 +363,10 @@ impl ExecStack {
             return;
         }
         self.read_at = Some(key);
+        self.reads += 1;
+        if !self.find.filters() {
+            self.find = TextField::for_filter("Find a type, name or target");
+        }
         self.rigs = scene.rigs();
         if self.rig >= self.rigs.len() {
             self.rig = 0;
@@ -397,7 +410,21 @@ impl ExecStack {
     /// The rows the list shows, by index into [`ExecStack::rows`], in
     /// order, before scrolling: in the indexed space, in the group and kept
     /// by find.
-    pub fn lines(&self) -> Vec<usize> {
+    pub fn lines(&self) -> Rc<[usize]> {
+        let mut sifted = self.sifted.borrow_mut();
+        let (reads, filter) = (self.reads, self.find.filter());
+        let same =
+            |(at, group, by): &SiftedBy| *at == reads && *group == self.group && by == filter;
+        if !sifted.0.as_ref().is_some_and(same) {
+            *sifted = (
+                Some((reads, self.group, filter.clone())),
+                self.sift(filter).into(),
+            );
+        }
+        sifted.1.clone()
+    }
+
+    fn sift(&self, filter: &Filter) -> Vec<usize> {
         self.rows
             .iter()
             .enumerate()
@@ -406,14 +433,15 @@ impl ExecStack {
                     Some((space, path)) => row.in_space(*space, path),
                     None => true,
                 };
-                in_space && self.group.keeps(&row.op.type_name) && row.matches(&self.query)
+                in_space && self.group.keeps(&row.op.type_name) && row.matches(filter)
             })
             .map(|(i, _)| i)
             .collect()
     }
 
     fn visible(&self) -> Vec<usize> {
-        self.lines().into_iter().skip(self.top).take(ROWS).collect()
+        let lines = self.lines();
+        lines.iter().copied().skip(self.top).take(ROWS).collect()
     }
 
     /// One line for the top of the panel.
@@ -441,9 +469,11 @@ impl ExecStack {
     }
 
     fn bar_height(&self) -> f32 {
-        match &self.field {
-            Some(field) => field.layout(Vec2::default(), WIDTH - 16.0).panel.height(),
-            None => ROW,
+        if self.typing {
+            let layout = self.find.layout(Vec2::default(), WIDTH - 16.0);
+            layout.panel.height()
+        } else {
+            ROW
         }
     }
 
@@ -510,8 +540,8 @@ impl ExecStack {
         if !panel.contains(p) {
             return None;
         }
-        if let Some(field) = &self.field {
-            let layout = field.layout(self.field_origin(pane), WIDTH - 16.0);
+        if self.typing {
+            let layout = self.find.layout(self.field_origin(pane), WIDTH - 16.0);
             if let Some(hit) = TextField::hit(&layout, p) {
                 return Some(Part::Field(hit));
             }
@@ -542,20 +572,21 @@ impl ExecStack {
     }
 
     fn draw_bar(&self, list: &mut DrawList, pane: Rect) {
-        if let Some(field) = &self.field {
-            let layout = field.layout(self.field_origin(pane), WIDTH - 16.0);
-            field.draw(list, &layout, LAYER + 1);
+        if self.typing {
+            let layout = self.find.layout(self.field_origin(pane), WIDTH - 16.0);
+            self.find.draw(list, &layout, LAYER + 1);
             return;
         }
         let find = self.find_box(pane);
         list.rect(find, 3.0, BAR, theme::LINE, LAYER + 1);
-        let (text, colour) = if self.query.is_empty() {
-            ("Find…", DIM)
-        } else {
-            (self.query.as_str(), theme::TEXT)
+        let look = FieldLook {
+            size: 12.0,
+            typed: false,
+            alpha: 1.0,
+            layer: LAYER + 1,
+            spare: 0.0,
         };
-        let at = Vec2::new(find.min.x + 6.0, find.min.y + 2.0);
-        list.text(at, 12.0, colour, text, LAYER + 2);
+        self.find.draw_in(list, find, look);
         let chip = self.group_box(pane);
         let fill = if self.group == Group::All {
             BAR
@@ -571,7 +602,7 @@ impl ExecStack {
         let panel = self.panel(pane);
         list.rect(panel, 6.0, theme::PANEL, theme::LINE, LAYER);
         let at = Vec2::new(panel.min.x + 8.0, panel.min.y + 4.0);
-        let summary = font::fit(&self.summary(), WIDTH - 16.0, 12.0);
+        let summary = font::fit(&self.summary(), WIDTH - 8.0 - close::ROOM, 12.0);
         list.text(at, 12.0, DIM, &summary, LAYER + 2);
         self.draw_bar(list, pane);
         let top = self.list_top(pane);
@@ -605,9 +636,17 @@ impl ExecStack {
     }
 
     fn open_find(&mut self) {
-        let mut field = TextField::new("Find a type, name or target", &self.query);
-        field.set_completions(self.rows.iter().map(|r| r.name.clone()).collect());
-        self.field = Some(field);
+        let names = self.rows.iter().map(|r| r.name.clone());
+        self.find.set_completions(names.collect());
+        self.typing = true;
+    }
+
+    /// Selects the prim of the first row there is.
+    fn take_first(&self, session: &mut Session) {
+        if let Some(&first) = self.lines().first() {
+            let prim = self.rows[first].op.prim;
+            session.selection.apply(SelectMode::Replace, &[prim]);
+        }
     }
 
     fn clamp_top(&mut self) {
@@ -629,11 +668,8 @@ impl ExecStack {
             Part::Find => self.open_find(),
             Part::Group => self.next_group(),
             Part::Field(FieldHit::Suggestion(index)) => {
-                if let Some(field) = self.field.as_mut() {
-                    field.pick(index);
-                    self.query = field.text().to_string();
-                    self.top = 0;
-                }
+                self.find.pick(index);
+                self.top = 0;
             }
             Part::Field(_) | Part::Panel => {}
             Part::Row(index) => {
@@ -665,7 +701,7 @@ impl Tool for ExecStack {
         let mut items = vec![MenuItem::new("exec_stack.toggle", toggle)];
         if self.shown {
             items.push(MenuItem::new("exec_stack.find", "Find…"));
-            if !self.query.is_empty() {
+            if !self.query().is_empty() {
                 items.push(MenuItem::new("exec_stack.clear", "Clear find"));
             }
             let groups = Group::EVERY
@@ -699,6 +735,13 @@ impl Tool for ExecStack {
         let Some(rest) = command.strip_prefix("exec_stack.") else {
             return Ok(false);
         };
+        // Closing it needs nothing of the scene.
+        if rest == "toggle" && self.shown {
+            self.shown = false;
+            self.typing = false;
+            self.drag = None;
+            return Ok(true);
+        }
         self.refresh(ctx.scene, ctx.session);
         if let Some(word) = rest.strip_prefix("show.") {
             let Some(group) = Group::from_word(word) else {
@@ -709,16 +752,12 @@ impl Tool for ExecStack {
             return Ok(true);
         }
         match rest {
-            "toggle" => {
-                self.shown = !self.shown;
-                self.field = None;
-                self.drag = None;
-            }
+            "toggle" => self.shown = true,
             "find" => {
                 self.shown = true;
                 self.open_find();
             }
-            "clear" => self.query.clear(),
+            "clear" => self.find.set_text(""),
             "next_rig" => {
                 if !self.rigs.is_empty() {
                     self.rig = (self.rig + 1) % self.rigs.len();
@@ -754,7 +793,7 @@ impl Tool for ExecStack {
                 // A tap off the panel closes the find field, keeping what
                 // it holds, and goes on to the viewport.
                 None => {
-                    self.field = None;
+                    self.typing = false;
                     Ok(false)
                 }
             },
@@ -807,45 +846,58 @@ impl Tool for ExecStack {
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
         if !Self::on(ctx.session) {
-            self.field = None;
+            self.typing = false;
             self.drag = None;
             return Ok(());
         }
         self.refresh(ctx.scene, ctx.session);
         if !self.shown || self.rigs.is_empty() {
-            self.field = None;
+            self.typing = false;
             self.drag = None;
             return Ok(());
         }
         self.clamp_top();
         let pane = ctx.view.rect;
         self.draw_panel(&mut viewport.editor_overlay, pane);
-        viewport.claims.push(self.panel(pane));
+        let panel = self.panel(pane);
+        viewport.claims.push(panel);
+        let x = Closer::new(panel, ROW, "exec_stack.toggle", LAYER + 4);
+        viewport.closers.push(x.shown_by("exec stack"));
         Ok(())
     }
 
-    fn wants_text(&self) -> bool {
-        self.field.is_some()
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        if self.shown {
+            vec![(&self.find, self.typing)]
+        } else {
+            Vec::new()
+        }
     }
 
-    fn on_text(&mut self, _ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
-        let Some(field) = self.field.as_mut() else {
+    fn focus_field(&mut self, _window: Option<Panel>, _field: usize) {
+        self.open_find();
+    }
+
+    fn wants_text(&self) -> bool {
+        self.typing
+    }
+
+    fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        if !self.typing {
             return Ok(false);
-        };
-        let before = self.query.clone();
-        match field.apply(input) {
-            TextOutcome::Editing => self.query = field.text().to_string(),
-            TextOutcome::Submitted(text) => {
-                self.query = text;
-                self.field = None;
-            }
-            TextOutcome::Cancelled => {
-                self.query.clear();
-                self.field = None;
-            }
         }
-        if self.query != before {
+        let before = self.find.filter().clone();
+        let outcome = self.find.apply(input);
+        self.typing = outcome == TextOutcome::Editing;
+        if outcome == TextOutcome::Cancelled {
+            self.find.set_text("");
+        }
+        if *self.find.filter() != before {
             self.top = 0;
+        }
+        if matches!(outcome, TextOutcome::Submitted(_)) && !self.find.filter().is_empty() {
+            self.top = 0;
+            self.take_first(ctx.session);
         }
         Ok(true)
     }
@@ -902,8 +954,8 @@ mod tests {
 
     fn names(tool: &ExecStack) -> Vec<String> {
         tool.lines()
-            .into_iter()
-            .map(|i| tool.rows()[i].name.clone())
+            .iter()
+            .map(|&i| tool.rows()[i].name.clone())
             .collect()
     }
 
@@ -958,7 +1010,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_overlap_and_find_needs_every_word() {
+    fn groups_overlap_and_find_is_a_filter() {
         assert!(Group::Constraints.keeps("RigExecSingleChainIkConstraint"));
         assert!(Group::Ik.keeps("RigExecSingleChainIkConstraint"));
         assert!(!Group::Fk.keeps("RigExecTwoBoneIk"));
@@ -975,13 +1027,36 @@ mod tests {
         assert!(tool
             .on_command(&mut ctx(&mut r), "exec_stack.show.all")
             .unwrap());
-        tool.query = "body POINTS".into();
+        tool.find.set_text("body*POINTS");
         assert_eq!(names(&tool), ["BodySkin", "ElbowBulge"]);
-        tool.query = "wrist".into();
+        tool.find.set_text("sleeve | body*points");
+        assert_eq!(names(&tool), ["BodySkin", "ElbowBulge", "SleeveWrap"]);
+        tool.find.set_text("b.dy*points");
+        assert_eq!(names(&tool), [""; 0], "a dot is a dot");
+        tool.find.set_text("wrist");
         assert_eq!(names(&tool), ["WristAim", "ik"]);
         assert!(!tool
             .on_command(&mut ctx(&mut r), "exec_stack.show.nope")
             .unwrap());
+    }
+
+    #[test]
+    fn enter_selects_the_first_that_is_found() {
+        let mut r = rig();
+        let mut tool = opened(&mut r);
+        tool.on_command(&mut ctx(&mut r), "exec_stack.find")
+            .unwrap();
+        tool.on_text(&mut ctx(&mut r), &TextInput::Submit).unwrap();
+        assert!(r.session.selection.items().is_empty(), "all is not found");
+        tool.on_command(&mut ctx(&mut r), "exec_stack.find")
+            .unwrap();
+        let word = TextInput::Insert("wrist".into());
+        tool.on_text(&mut ctx(&mut r), &word).unwrap();
+        tool.on_text(&mut ctx(&mut r), &TextInput::Submit).unwrap();
+        assert!(!tool.wants_text());
+        assert_eq!(names(&tool), ["WristAim", "ik"], "the filter stays");
+        let first = tool.rows()[tool.lines()[0]].op.prim;
+        assert_eq!(r.session.selection.items(), [first]);
     }
 
     #[test]

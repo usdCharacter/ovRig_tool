@@ -1,0 +1,156 @@
+# What is chosen while a shape is being made stays in hand, and a brush put
+# away stays away. A combined shape and an in-between get the strokes that are
+# drawn while they are made.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/studio_choosing.script
+#
+# Nothing is saved.
+
+D = $TMP/ovrig_studio_choosing_shots
+scratch $D
+workspace rig.rig
+wait 10
+select L_UpArm
+wait 4
+command gizmo.rotate
+wait 4
+press 0.5997 0.3855
+move 0.6017 0.3720
+move 0.6031 0.3582
+move 0.6037 0.3442
+move 0.6036 0.3302
+move 0.6027 0.3162
+move 0.6011 0.3025
+move 0.5988 0.2892
+move 0.5958 0.2765
+move 0.5922 0.2644
+move 0.5880 0.2532
+release 0.5880 0.2532
+wait 30
+scroll 0.535 0.27 9
+wait 20
+menu 0.55 0.24
+wait 4
+tap menu wedge:studio.sculpt
+wait 4
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt state=ready
+until tool studio pose=known
+wait 30
+expect tool studio shape=shoulder_l_up_0
+hand pen 0.7
+command studio.size 60
+
+# A combined shape is on where both are.
+keep points
+lag 1500
+live on
+command studio.shape.combine
+wait 2
+drag 0.55 0.24 0.55 0.21 8
+wait 2
+expect tool studio state=making stroke=no
+save $D/combining.ppm
+live off
+lag 0
+until tool studio !shape=shoulder_l_up_0 undo=3 state=ready landing=no
+wait 20
+expect tool studio short=0
+expect points moved 0.1
+put strokes
+until tool studio strokes=0 landing=no
+wait 10
+expect tool studio short=0
+expect stage moved 0.1
+save $D/combined.ppm
+key ctrl+z
+key ctrl+z
+# What was in hand before the combined shape is in hand again.
+until tool studio shape=shoulder_l_up_0 undo=1 state=ready pose=known
+expect tool studio undo=1
+command studio.size 60
+
+# An undo asked for while a shape is being made comes after it and takes it
+# away, from the scene's rig and from the one the shapes are sculpted on.
+wait 60
+keep points
+live on
+command studio.shape.new
+wait 2
+key ctrl+z
+wait 2
+expect tool studio state=making
+live off
+wait 100
+until tool studio shape=shoulder_l_up_0 state=ready pose=known landing=no
+expect tool studio undo=1
+expect points same 0.0001
+save $D/unmade.ppm
+
+# Another shape, chosen before the new one is there: it is drawn on.
+lag 1500
+live on
+command studio.shape.new
+wait 2
+command studio.shape.select shoulder_l_twistDown_090
+wait 2
+drag 0.55 0.24 0.55 0.21 8
+wait 20
+save $D/chosen.ppm
+live off
+lag 0
+wait 100
+expect tool studio shape=shoulder_l_twistDown_090 !state=making
+save $D/kept.ppm
+
+# Done, before the new one is there.
+lag 1500
+live on
+command studio.shape.duplicate
+wait 2
+command studio.close
+wait 2
+live off
+lag 0
+wait 100
+expect tool studio task=none
+save $D/away.ppm
+
+menu 0.55 0.24
+wait 4
+tap menu wedge:studio.sculpt
+wait 4
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt
+command studio.size 60
+
+# An in-between, half of the way to the pose.
+command studio.shape.select shoulder_l_down_90
+until tool studio shape=shoulder_l_down_90 way=0.00
+command studio.shape.go
+until tool studio way=1.00 state=ready
+command studio.scrub 0.5
+until tool studio way=0.50 state=ready
+wait 40
+expect tool studio sample=1.00
+keep points
+lag 1500
+live on
+command studio.shape.inbetween
+wait 2
+drag 0.55 0.24 0.55 0.21 8
+wait 2
+expect tool studio state=making stroke=no sample=1.00
+live off
+lag 0
+until tool studio !sample=1.00 state=ready landing=no
+wait 60
+expect tool studio !sample=1.00 short=0
+expect points moved 0.1
+put strokes
+until tool studio strokes=0 landing=no
+wait 10
+expect tool studio short=0
+expect stage moved 0.1
+save $D/between.ppm

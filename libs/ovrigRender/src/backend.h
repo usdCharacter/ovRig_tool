@@ -19,6 +19,17 @@ using PathTable = std::unordered_map<ovrig_path_id_t, std::string>;
 // Records the message returned by ovrig_render_last_error on this thread.
 void SetLastError(std::string message);
 
+// One attribute's value on its way to a backend (ovrig_value_write_t). The
+// numbers are borrowed for the call.
+struct ValueWrite {
+    std::string prim;
+    std::string name;
+    std::string typeName;
+    const double *numbers = nullptr;
+    size_t numberCount = 0;
+    std::vector<std::string> texts;
+};
+
 // One backend instance per ovrig_renderer_t. Every method runs on the
 // application's owner thread; a backend may keep its own worker threads.
 class Backend {
@@ -87,6 +98,22 @@ public:
         (void)matrices;
         (void)count;
         (void)paths;
+        return OVRIG_OK;
+    }
+    // Attribute values ahead of the stage, or of a stage the backend reads
+    // with a USD of its own; `shown` has a place for each and says which the
+    // backend shows. The defaults are for a backend that draws nothing.
+    virtual ovrig_status_t WriteValues(const std::vector<ValueWrite> &values,
+                                       std::vector<uint8_t> *shown)
+    {
+        (void)values;
+        (void)shown;
+        return OVRIG_OK;
+    }
+    // Lets go of what WriteValues holds over the application's stage.
+    virtual ovrig_status_t ReleaseValues(const std::vector<ValueWrite> &values)
+    {
+        (void)values;
         return OVRIG_OK;
     }
     // Called with the front end's own copy of the draw list.

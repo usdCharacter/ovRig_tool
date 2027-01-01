@@ -1,0 +1,94 @@
+# How soon a key in a filter is answered: the exec stack's list of a rig, and
+# the outliner's tree of all the stage's prims.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --no-vsync --script checks/speed_filters.script
+#
+# Timed alone, on a machine that does nothing else: tools/speed_gate.py runs
+# the speed_* scripts one after another and prints their table. Nothing is
+# saved.
+
+wait 60
+workspace rig.rig
+wait 30
+command exec_stack.find
+wait 30
+lap
+write a
+wait 2
+write r
+wait 2
+write m
+wait 2
+write *
+wait 2
+write l
+wait 2
+write ,
+wait 2
+write l
+wait 2
+write e
+wait 2
+write g
+wait 2
+key backspace
+wait 2
+key backspace
+wait 2
+key backspace
+wait 2
+tap field case
+wait 2
+tap field case
+wait 2
+tap field x
+wait 10
+lap filter_exec_stack
+expect answer 16 lift
+expect ours 16 33
+key escape
+
+workspace rig.prim_layer
+wait 60
+# Opening it reads the stage's prims, once.
+lap
+tap outliner find
+wait 10
+lap filter_opened
+expect ours 16 33
+wait 30
+lap
+write a
+wait 2
+write r
+wait 2
+write m
+wait 2
+write *
+wait 2
+write l
+wait 2
+write ,
+wait 2
+write l
+wait 2
+write e
+wait 2
+write g
+wait 2
+key backspace
+wait 2
+key backspace
+wait 2
+key backspace
+wait 2
+tap field case
+wait 2
+tap field case
+wait 2
+tap field x
+wait 10
+lap filter_outliner
+expect answer 16 lift
+expect ours 16 33

@@ -1,0 +1,84 @@
+# The list of joints and of shapes, by a finger, a pen and a mouse: circles
+# taken by a slide, locks turned by one, a filter, a name looked for, and its X.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/studio_list.script
+#
+# Nothing is saved.
+
+D = $TMP/ovrig_studio_list_shots
+scratch $D
+wait 20
+workspace rig.rig
+wait 10
+scroll 0.52 0.34 9
+wait 10
+menu 0.55 0.36
+wait 4
+tap menu wedge:studio.weights
+wait 4
+tap menu wedge:studio.weight.add
+until tool studio task=weights state=ready
+wait 10
+
+# It opens in the frame it is asked for, on the joints that move the skin
+# where the wheel was opened.
+hand finger
+lap
+tap studio list
+lap open_joints
+expect tool studio list=here
+wait 2
+save $D/here.ppm
+
+# All of them, scrolled by a drag, taken by a slide down the circles.
+tap studio list:filter:All
+wait 2
+expect tool studio list=all rows=137
+lap
+stroke studio list:circle:spine_0_def 8 0 0.16 held
+lap slide_circles
+lift studio list:circle:spine_0_def 0 0.16
+wait 4
+expect tool studio !many=1 !many=2
+save $D/circles.ppm
+
+# The lock of one in hand is that of all.
+tap studio list:switch:spine_0_def
+wait 2
+expect tool studio locked=yes
+tap studio list:filter:Locked
+wait 4
+expect tool studio list=locked
+save $D/locked.ppm
+tap studio list:switch:spine_0_def
+wait 4
+expect tool studio locked=no
+
+# By a mouse the rows are lower, a click takes one, and its wheel scrolls.
+tap studio list:close
+wait 4
+expect tool studio list=closed
+hand mouse
+tap studio list
+wait 2
+tap studio list:filter:All
+wait 2
+tap studio list:row:spine_0_def
+wait 4
+expect tool studio many=1 lead=spine_0_def
+save $D/mouse.ppm
+
+# A name is looked for as it is typed.
+tap studio list:find
+wait 2
+type knee
+wait 4
+save $D/find.ppm
+expect tool studio !rows=137
+tap studio list:row:knee_l_def
+wait 4
+expect tool studio lead=knee_l_def
+tap studio list:close
+wait 4
+expect tool studio list=closed

@@ -1,0 +1,31 @@
+# The control that lights under the pointer is the one a click takes.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/hover_wire.script
+#
+# On the biped's left forearm the wire of the bend control lies over the skin
+# that belongs to the arm's IK control. With the pointer on that wire the
+# bend control lights, and a click there takes it: before, the IK control's
+# skin lit and the click took the bend control all the same. A few pixels
+# off the wire the skin's own control lights and is taken.
+
+wait 10
+expect framed
+hover 0.582 0.474
+wait 4
+expect tool touch_pose hover:L_ArmBend4_touch
+click 0.582 0.474
+wait 4
+expect selected L_ArmBend4
+hover 0.2 0.2
+wait 4
+key escape
+wait 3
+click 0.2 0.2
+wait 3
+hover 0.584 0.480
+wait 4
+expect tool touch_pose hover:L_ArmIK_touch
+click 0.584 0.480
+wait 4
+expect selected L_ArmIK

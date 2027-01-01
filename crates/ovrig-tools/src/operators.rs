@@ -73,8 +73,14 @@ fn family_icon(family: &str) -> Icon {
     }
 }
 
+/// What a deformer's type supports; nothing for a type not among `types`.
+pub(crate) fn caps_of(types: &[OperatorType], type_name: &str) -> OperatorCaps {
+    let kind = types.iter().find(|t| t.type_name == type_name);
+    kind.map(|t| t.caps).unwrap_or_default()
+}
+
 /// The tools an operator with `caps` has, as sub-rows of row `index`.
-fn tool_rows(caps: OperatorCaps, index: usize) -> Vec<MenuRow> {
+pub(crate) fn tool_rows(caps: OperatorCaps, index: usize) -> Vec<MenuRow> {
     let mut rows = Vec::new();
     if caps.has_shapes {
         rows.push(MenuRow::new(&format!("shape_editor.operator.{index}"), "Edit shapes").sub());
@@ -119,6 +125,7 @@ impl Operators {
 
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session) {
         self.deformers = scene.deformers();
+        crate::deformer_toggles::asked(&mut self.deformers, session);
         self.names = self
             .deformers
             .iter()
@@ -194,11 +201,7 @@ impl Operators {
     /// What operator `index`'s type supports; nothing for a type the
     /// scene does not know.
     fn caps(&self, index: usize) -> OperatorCaps {
-        self.types
-            .iter()
-            .find(|t| t.type_name == self.deformers[index].type_name)
-            .map(|t| t.caps)
-            .unwrap_or_default()
+        caps_of(&self.types, &self.deformers[index].type_name)
     }
 
     /// Shows the mesh's operators in the node graph, selected and framed.
@@ -367,7 +370,7 @@ impl Tool for Operators {
         let Some((prim, wire)) = self.arriving else {
             return Ok(());
         };
-        if !ctx.session.outbox.is_empty() {
+        if ctx.session.unsettled() {
             return Ok(());
         }
         // The add has landed or was refused; only an operator the scene

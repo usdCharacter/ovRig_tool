@@ -1,6 +1,7 @@
 // ovrig/graph.h over the noodles core: GraphModel holds nodes and links,
 // layoutGraph places them, and a Quadtree answers hit tests.
 #include "ovrig/graph.h"
+#include "ovrig/guard.h"
 
 #include "core/GraphLayout.h"
 #include "core/NodeData.h"
@@ -11,6 +12,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+// There is no last_error to keep it for.
+#define OVRIG_TELL(message)                                                    \
+    std::fprintf(stderr, "ovrig: %s\n", (message).c_str())
 
 struct ovrig_graph {
     noodles::GraphModel model;
@@ -68,7 +73,7 @@ extern "C" {
 
 ovrig_status_t
 ovrig_graph_create(uint32_t abi_version, ovrig_graph_t **out_graph)
-{
+try {
     if (!out_graph) {
         return OVRIG_INVALID_ARGUMENT;
     }
@@ -81,28 +86,31 @@ ovrig_graph_create(uint32_t abi_version, ovrig_graph_t **out_graph)
     *out_graph = graph.release();
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 void
 ovrig_graph_destroy(ovrig_graph_t *graph)
-{
+try {
     std::unique_ptr<ovrig_graph> owned(graph);
 }
+OVRIG_GUARD_VOID
 
 void
 ovrig_graph_clear(ovrig_graph_t *graph)
-{
+try {
     if (graph) {
         graph->model.clear();
         graph->spatialDirty = true;
     }
 }
+OVRIG_GUARD_VOID
 
 ovrig_status_t
 ovrig_graph_set_node(ovrig_graph_t *graph, ovrig_str_t id,
                      ovrig_str_t type_name, const ovrig_str_t *input_pins,
                      uint32_t input_count, const ovrig_str_t *output_pins,
                      uint32_t output_count, float width, float height)
-{
+try {
     if (!graph || !id.data || id.size == 0 || (input_count && !input_pins) ||
         (output_count && !output_pins) || width <= 0.0f || height <= 0.0f) {
         return OVRIG_INVALID_ARGUMENT;
@@ -121,10 +129,11 @@ ovrig_graph_set_node(ovrig_graph_t *graph, ovrig_str_t id,
     graph->spatialDirty = true;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_graph_remove_node(ovrig_graph_t *graph, ovrig_str_t id)
-{
+try {
     if (!graph) {
         return OVRIG_INVALID_ARGUMENT;
     }
@@ -143,18 +152,20 @@ ovrig_graph_remove_node(ovrig_graph_t *graph, ovrig_str_t id)
     graph->spatialDirty = true;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 uint32_t
 ovrig_graph_node_count(const ovrig_graph_t *graph)
-{
+try {
     return graph ? static_cast<uint32_t>(graph->model.nodes.size()) : 0u;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_graph_add_link(ovrig_graph_t *graph, ovrig_str_t source_node,
                      ovrig_str_t source_pin, ovrig_str_t target_node,
                      ovrig_str_t target_pin, bool relationship)
-{
+try {
     if (!graph) {
         return OVRIG_INVALID_ARGUMENT;
     }
@@ -172,16 +183,18 @@ ovrig_graph_add_link(ovrig_graph_t *graph, ovrig_str_t source_node,
     graph->model.markLinksChanged();
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 uint32_t
 ovrig_graph_link_count(const ovrig_graph_t *graph)
-{
+try {
     return graph ? static_cast<uint32_t>(graph->model.links.size()) : 0u;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_graph_layout(ovrig_graph_t *graph)
-{
+try {
     if (!graph) {
         return OVRIG_INVALID_ARGUMENT;
     }
@@ -190,11 +203,12 @@ ovrig_graph_layout(ovrig_graph_t *graph)
     graph->spatialDirty = true;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_graph_set_position(ovrig_graph_t *graph, ovrig_str_t id, double x,
                          double y)
-{
+try {
     if (!graph) {
         return OVRIG_INVALID_ARGUMENT;
     }
@@ -206,11 +220,12 @@ ovrig_graph_set_position(ovrig_graph_t *graph, ovrig_str_t id, double x,
     graph->spatialDirty = true;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_graph_position(const ovrig_graph_t *graph, ovrig_str_t id, double *out_x,
                      double *out_y)
-{
+try {
     if (!graph || !out_x || !out_y) {
         return OVRIG_INVALID_ARGUMENT;
     }
@@ -222,12 +237,13 @@ ovrig_graph_position(const ovrig_graph_t *graph, ovrig_str_t id, double *out_x,
     *out_y = it->second.position[1];
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_graph_hit_test(ovrig_graph_t *graph, double x, double y,
                      ovrig_str_t *out_ids, uint32_t capacity,
                      uint32_t *out_count)
-{
+try {
     if (!graph || !out_count || (capacity && !out_ids)) {
         return OVRIG_INVALID_ARGUMENT;
     }
@@ -252,5 +268,6 @@ ovrig_graph_hit_test(ovrig_graph_t *graph, double x, double y,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 } // extern "C"

@@ -25,7 +25,8 @@
 //!
 //! Replaces: gizmoModel, gizmoUI, gizmoDrag, gizmoFrames, gizmoRotation, gizmoScreen, gizmoSnap, gizmoTargets, gizmoSettings, gizmoPreview, gizmoPerformance, gizmoWidgets, gizmoIcons, gizmoMarquee.
 
-use crate::{Tool, ToolContext, ToolInfo};
+use crate::{preferences, Tool, ToolContext, ToolInfo};
+use ovrig_core::touch::Setting;
 use ovrig_core::{Command, Holds, SelectMode, Session, Transaction};
 use ovrig_input::Gesture;
 use ovrig_overlay::{layers, theme, MenuItem};
@@ -80,6 +81,8 @@ pub enum Orientation {
 }
 
 impl Orientation {
+    const ALL: [Orientation; 3] = [Orientation::World, Orientation::Object, Orientation::Parent];
+
     fn next(self) -> Orientation {
         match self {
             Orientation::World => Orientation::Object,
@@ -110,6 +113,8 @@ pub enum GroupPivot {
 }
 
 impl GroupPivot {
+    const ALL: [GroupPivot; 3] = [GroupPivot::Center, GroupPivot::Lead, GroupPivot::Individual];
+
     fn next(self) -> GroupPivot {
         match self {
             GroupPivot::Center => GroupPivot::Lead,
@@ -209,6 +214,7 @@ pub struct GizmoFrame {
 
 #[derive(Clone, Debug)]
 struct Target {
+    control: PathId,
     ids: AvarIds,
     frame: ControlFrame,
     avars: Avars,
@@ -236,6 +242,16 @@ enum Motion {
     Trackball { last: Vec2, rotation: Matrix4 },
 }
 
+/// How many of the hand's places a drag keeps to hold the pose on show
+/// against: more than the requests a pose can be behind.
+const RECENT: usize = 64;
+
+/// How far the pose on show may be from where the hand's values put a
+/// control and still be that: per unit of the control's distance from the
+/// origin, and at least of one unit. Evaluating in single precision on the
+/// way is well inside it; a limit that holds a control back is not.
+const PLACE_TOLERANCE: f64 = 1e-4;
+
 #[derive(Clone, Debug)]
 struct Drag {
     handle: Handle,
@@ -243,11 +259,28 @@ struct Drag {
     motion: Motion,
     gizmo: GizmoFrame,
     targets: Vec<Target>,
+    // The values last put up for the targets, one each, once there are
+    // any; and whether the targets are all the controls that have frames,
+    // so that those values say where every one of them is.
+    shown: Vec<Avars>,
+    whole: bool,
+    // Where the hand's values have put a lone control of late, each under
+    // its number (`Session::previews`), the press first: the pose on show
+    // says which of them it is of. When it has the control elsewhere than
+    // that one, the rig has put it elsewhere than its channels say (it
+    // limits or drives it), and the handles go by the pose on show for the
+    // rest of the drag.
+    recent: Vec<(u64, Matrix4)>,
+    follows: bool,
     pen: bool,
     readout: String,
     // The picked knot's frame, when the edit keys there and not at the
     // playhead.
     knot: Option<f64>,
+    // The lead control's name, for the step of a drag of one control.
+    subject: String,
+    // The contact that drags: another's moves are not this drag's.
+    device: PointerDevice,
 }
 
 /// The controls as they are at a picked knot's frame, read once and kept
@@ -307,6 +340,8 @@ pub struct Gizmo {
     // Where the handles were last drawn: their centre and the rings'
     // radius, in pixels of the viewport.
     drawn: Option<(Vec2, f32)>,
+    // The rings among them, for a script to take one by.
+    rings: [Vec<Vec2>; 3],
 }
 
 fn handle_word(handle: Option<Handle>) -> String {
@@ -728,6 +763,9 @@ impl Gizmo {
     /// knot's frame. Reading another frame evaluates the rig there, so it
     /// is kept between edits; a drag reads it every time, to follow.
     fn frames(&mut self, scene: &mut dyn Scene, session: &Session) -> Vec<(PathId, ControlFrame)> {
+        if let Some(held) = self.held_frames(None) {
+            return held;
+        }
         let Some(frame) = knot_frame(session) else {
             self.knot = None;
             return selected_frames(scene, session);
@@ -758,13 +796,109 @@ impl Gizmo {
         frames
     }
 
+    /// The frames of the controls in hand, from the hand: the values it
+    /// last put up are where they are, in the space each had at the press.
+    /// So a frame of a drag asks the scene nothing for its handles, which
+    /// are drawn where the pen has them and not where the last evaluated
+    /// pose does. One control's place follows from its own channels; of
+    /// several, one may carry another, so their places are those of the
+    /// pose on show (`view`), and without it the scene is asked. None too
+    /// before the first move, at a picked knot, whose frames are of another
+    /// time, and when a selected control is not among the targets.
+    fn held_frames(&self, view: Option<&ViewState>) -> Option<Vec<(PathId, ControlFrame)>> {
+        let drag = self.drag.as_ref()?;
+        let fits = drag.whole && drag.knot.is_none() && drag.shown.len() == drag.targets.len();
+        if !fits || drag.targets.is_empty() {
+            return None;
+        }
+        let alone = drag.targets.len() == 1 && !drag.follows;
+        let frames = drag.targets.iter().zip(&drag.shown).map(|(target, avars)| {
+            let world = match (alone, view) {
+                (true, _) => math::mul(&avars.matrix(), &target.frame.channel_space),
+                (false, Some(view)) => *view.world.get(&target.control)?,
+                (false, None) => return None,
+            };
+            let frame = ControlFrame {
+                world,
+                channel_space: target.frame.channel_space,
+                avars: *avars,
+            };
+            Some((target.control, frame))
+        });
+        frames.collect()
+    }
+
+    /// Holds the place the pose on show has for a lone control in hand
+    /// against the place the hand's values gave it. It asks the scene
+    /// nothing. The pose may be a request or more behind the hand, and
+    /// says which of the hand's values it is of: when it has the control
+    /// elsewhere than those put it, the handles follow the pose on show
+    /// from here to the end of the drag: a frame late, but where the rig
+    /// has the control.
+    fn watch(&mut self, view: &ViewState) {
+        let Some(drag) = self.drag.as_mut() else {
+            return;
+        };
+        let [target] = &drag.targets[..] else {
+            return;
+        };
+        let Some(shown) = view.world.get(&target.control) else {
+            return;
+        };
+        let near = |hand: &Matrix4| {
+            let reach = math::length(math::translation(hand)).max(1.0);
+            let off = hand.iter().zip(shown).map(|(a, b)| (a - b).abs());
+            off.fold(0.0, f64::max) <= PLACE_TOLERANCE * reach
+        };
+        let given = drag
+            .recent
+            .iter()
+            .find(|(number, _)| *number == view.pose_of);
+        if given.is_some_and(|(_, hand)| !near(hand)) {
+            drag.follows = true;
+        }
+    }
+
     fn placement(
         &mut self,
         scene: &mut dyn Scene,
         session: &Session,
         view: &ViewState,
     ) -> Option<GizmoFrame> {
+        self.watch(view);
+        if let Some(held) = self.held_frames(Some(view)) {
+            return gizmo_frame(&frames_only(held), &self.settings, view);
+        }
+        const MANY: usize = 12;
+        let items = session.selection.items();
+        if items.len() > MANY && knot_frame(session).is_none() {
+            return self.placement_of_many(scene, items, view);
+        }
         let frames = frames_only(self.frames(scene, session));
+        gizmo_frame(&frames, &self.settings, view)
+    }
+
+    /// Of many controls only the lead's own frame counts, and where the
+    /// others are, which the pose on show has. A frame asked of the scene
+    /// reads the control's channels too.
+    fn placement_of_many(
+        &self,
+        scene: &dyn Scene,
+        items: &[PathId],
+        view: &ViewState,
+    ) -> Option<GizmoFrame> {
+        let framed = |id: &PathId| Some((*id, scene.control_frame(*id).ok()?));
+        let (first, lead) = items.iter().rev().find_map(framed)?;
+        let centre = self.settings.pivot == GroupPivot::Center;
+        let mut frames: Vec<ControlFrame> = (items.iter())
+            .filter(|id| centre && **id != first)
+            .filter_map(|id| view.world.get(id))
+            .map(|world| ControlFrame {
+                world: *world,
+                ..lead
+            })
+            .collect();
+        frames.push(lead);
         gizmo_frame(&frames, &self.settings, view)
     }
 
@@ -843,7 +977,9 @@ impl Gizmo {
         // gizmo; of several controls sharing one, the first selected moves.
         let mut claimed = std::collections::HashSet::new();
         let mut shared = false;
-        for (id, frame) in self.frames(ctx.scene, ctx.session) {
+        let frames = self.frames(ctx.scene, ctx.session);
+        let framed = frames.len();
+        for (id, frame) in frames {
             let ids = AvarIds::of(ctx.scene, id)?;
             let sources: Vec<PathId> = ids
                 .translate
@@ -866,6 +1002,7 @@ impl Gizmo {
                 None => frame.avars,
             };
             targets.push(Target {
+                control: id,
                 ids,
                 avars: frame.avars,
                 frame,
@@ -878,15 +1015,27 @@ impl Gizmo {
                 "two channels of this control share one source avar: edit it in the avar editor",
             ));
         }
+        // What a lone control's step is named after.
+        let lead = ctx.session.selection.lead().unwrap_or(PathId::INVALID);
+        let path = ctx.scene.path_text(lead).unwrap_or_default();
+        let subject = path.rsplit('/').next().unwrap_or("control").to_string();
         self.drag = Some(Drag {
             handle,
             mode: self.mode,
             motion,
             gizmo: g,
+            whole: targets.len() == framed,
+            recent: (targets.iter().take(1))
+                .map(|t| (ctx.session.previews, t.frame.world))
+                .collect(),
+            follows: false,
             targets,
+            shown: Vec::new(),
             pen,
             readout: String::new(),
             knot,
+            subject,
+            device: PointerDevice::Mouse,
         });
         Ok(())
     }
@@ -1064,9 +1213,21 @@ impl Gizmo {
 
     fn preview(&mut self, ctx: &mut ToolContext<'_>, position: Vec2, pressure: f32) -> Result<()> {
         let solved = self.solve(ctx.view, position, pressure, ctx.session.holds);
-        let Some(drag) = self.drag.as_ref() else {
+        let Some(drag) = self.drag.as_mut() else {
             return Ok(());
         };
+        drag.shown.clone_from(&solved);
+        if let ([target], [avars]) = (&drag.targets[..], &solved[..]) {
+            if drag.recent.len() == RECENT {
+                // The press stays: a pose from before the first move is of it.
+                drag.recent.remove(1);
+            }
+            let world = math::mul(&avars.matrix(), &target.frame.channel_space);
+            drag.recent.push((ctx.session.previews + 1, world));
+        }
+        // Every set of values has its number, whatever is in hand: the
+        // pose on show says which it is of, to the wires too.
+        ctx.session.previews += 1;
         let values: Vec<(PathId, Vec<f64>)> = drag
             .targets
             .iter()
@@ -1124,11 +1285,8 @@ impl Gizmo {
             _ => "Move",
         };
         let subject = match drag.targets.len() {
-            1 => {
-                let lead = ctx.session.selection.lead().unwrap_or(PathId::INVALID);
-                let path = ctx.scene.path_text(lead).unwrap_or_default();
-                path.rsplit('/').next().unwrap_or("control").to_string()
-            }
+            // Read when the drag began: the scene may be away by now.
+            1 => drag.subject.clone(),
             n => format!("{n} controls"),
         };
         // The preview stays up until the stage holds what it shows: the
@@ -1161,22 +1319,25 @@ impl Gizmo {
                 if mover.role != RigRole::Control || ctx.session.hidden.contains(&mover.prim) {
                     continue;
                 }
-                let origin = match ctx.scene.control_frame(mover.prim) {
-                    Ok(frame) => math::translation(&frame.world),
-                    Err(_) => match ctx.view.world.get(&mover.prim) {
-                        Some(world) => math::translation(world),
-                        None => continue,
+                // The pose on show has them all; a frame asked of the scene
+                // reads the control's channels too, and a character has
+                // hundreds.
+                let origin = match ctx.view.world.get(&mover.prim) {
+                    Some(world) => math::translation(world),
+                    None => match ctx.scene.control_frame(mover.prim) {
+                        Ok(frame) => math::translation(&frame.world),
+                        Err(_) => continue,
                     },
                 };
-                // And of those only the ones with a shape: a rig's helper
-                // controls have none and are not for posing.
-                if ctx.view.project(origin).is_some_and(|p| rect.contains(p))
-                    && ctx.scene.control_drawn(mover.prim)
-                {
+                if ctx.view.project(origin).is_some_and(|p| rect.contains(p)) {
                     hits.push(mover.prim);
                 }
             }
         }
+        // And of those only the ones with a shape: a rig's helper controls
+        // have none and are not for posing.
+        let mut drawn = ctx.scene.controls_drawn(&hits).into_iter();
+        hits.retain(|_| drawn.next().unwrap_or(false));
         for control in crate::touch_pose::controls_in_rect(ctx.scene, ctx.session, ctx.view, rect) {
             if !hits.contains(&control) {
                 hits.push(control);
@@ -1279,26 +1440,40 @@ impl Tool for Gizmo {
     }
 
     fn menu_items(&self, _session: &Session) -> Vec<MenuItem> {
-        let orient = format!("Orientation: {}", self.settings.orientation.label());
-        let pivot = format!("Pivot: {}", self.settings.pivot.label());
-        let snap = if self.settings.snap {
-            "Step snap: on"
-        } else {
-            "Step snap: off"
+        let Settings {
+            orientation, pivot, ..
+        } = self.settings;
+        let mode = |id: &str, label: &str, mode: Mode| {
+            MenuItem::new(&format!("gizmo.{id}"), label).chosen(self.mode == mode)
         };
+        let orients = Orientation::ALL.map(|o| {
+            let id = format!("gizmo.orient.{}", o.label().to_lowercase());
+            MenuItem::new(&id, o.label()).chosen(o == orientation)
+        });
+        let pivots = GroupPivot::ALL.map(|p| {
+            let id = format!("gizmo.pivot.{}", p.label().to_lowercase());
+            MenuItem::new(&id, p.label()).chosen(p == pivot)
+        });
+        let snaps = [("On", true), ("Off", false)].map(|(label, on)| {
+            let id = format!("gizmo.snap.{}", label.to_lowercase());
+            MenuItem::new(&id, label).chosen(on == self.settings.snap)
+        });
+        let sizes = vec![
+            MenuItem::new("gizmo.bigger", "Bigger").staying(),
+            MenuItem::new("gizmo.smaller", "Smaller").staying(),
+        ];
         vec![MenuItem::submenu(
             "gizmo",
             "Gizmo",
             vec![
-                MenuItem::new("gizmo.translate", "Move"),
-                MenuItem::new("gizmo.rotate", "Rotate"),
-                MenuItem::new("gizmo.scale", "Scale"),
-                MenuItem::new("gizmo.select", "Select only"),
-                MenuItem::new("gizmo.orient", &orient),
-                MenuItem::new("gizmo.pivot", &pivot),
-                MenuItem::new("gizmo.snap", snap),
-                MenuItem::new("gizmo.bigger", "Bigger handles"),
-                MenuItem::new("gizmo.smaller", "Smaller handles"),
+                mode("translate", "Move", Mode::Translate),
+                mode("rotate", "Rotate", Mode::Rotate),
+                mode("scale", "Scale", Mode::Scale),
+                mode("select", "Select only", Mode::Select),
+                MenuItem::submenu("gizmo.orient", "Orientation", orients.into()),
+                MenuItem::submenu("gizmo.pivot", "Pivot", pivots.into()),
+                MenuItem::submenu("gizmo.snap", "Step snap", snaps.into()),
+                MenuItem::submenu("gizmo.size", "Handle size", sizes),
             ],
         )]
     }
@@ -1307,6 +1482,27 @@ impl Tool for Gizmo {
         let Some(name) = command.strip_prefix("gizmo.") else {
             return Ok(false);
         };
+        // What was chosen on one of the menu's rings.
+        if let Some((setting, choice)) = name.split_once('.') {
+            let is = |label: &str| label.to_lowercase() == choice;
+            match setting {
+                "orient" => {
+                    let Some(o) = Orientation::ALL.into_iter().find(|o| is(o.label())) else {
+                        return Ok(false);
+                    };
+                    self.settings.orientation = o;
+                }
+                "pivot" => {
+                    let Some(p) = GroupPivot::ALL.into_iter().find(|p| is(p.label())) else {
+                        return Ok(false);
+                    };
+                    self.settings.pivot = p;
+                }
+                "snap" if is("on") || is("off") => self.settings.snap = is("on"),
+                _ => return Ok(false),
+            }
+            return Ok(true);
+        }
         match name {
             "select" => self.mode = Mode::Select,
             "translate" => self.mode = Mode::Translate,
@@ -1349,6 +1545,14 @@ impl Tool for Gizmo {
                     .and_then(|g| handle_at(self.mode, &g, ctx.view, *position));
                 Ok(false)
             }
+            // One that begins while a drag is in hand, a palm beside the
+            // pen, is taken and does nothing: it does not take the drag's
+            // place, and leaves no marquee.
+            Gesture::DragBegin { device, .. }
+                if self.drag.as_ref().is_some_and(|d| d.device != *device) =>
+            {
+                Ok(true)
+            }
             Gesture::DragBegin {
                 device,
                 point,
@@ -1364,21 +1568,44 @@ impl Tool for Gizmo {
                     Some((handle, g)) => {
                         let pen = *device == PointerDevice::Pen;
                         self.begin(ctx, handle, g, point.position, *modifiers, pen)?;
+                        if let Some(drag) = self.drag.as_mut() {
+                            drag.device = *device;
+                        }
                         self.preview(ctx, point.position, point.pressure)?;
+                        // It ends from what it holds: the scene may be
+                        // lent for it.
+                        ctx.session.lendable = Some(*device);
+                    }
+                    // The camera's, for whom a finger turns it.
+                    None if *device == PointerDevice::Touch
+                        && ctx.session.touch.get(Setting::Drag) == "orbit" =>
+                    {
+                        return Ok(false);
                     }
                     None => {
+                        let adds = preferences::adds(ctx.session, *device);
                         self.marquee = Some(Marquee {
                             start: point.position,
                             end: point.position,
-                            mode: select_mode(*device, *modifiers),
+                            mode: match select_mode(*device, *modifiers) {
+                                SelectMode::Replace if adds => SelectMode::Toggle,
+                                mode => mode,
+                            },
                         });
                     }
                 }
                 Ok(true)
             }
-            Gesture::Drag { point, .. } => {
+            // Another contact's drag is another tool's.
+            Gesture::Drag { device, .. } | Gesture::DragEnd { device, .. }
+                if self.drag.as_ref().is_some_and(|d| d.device != *device) =>
+            {
+                Ok(false)
+            }
+            Gesture::Drag { point, device } => {
                 if self.drag.is_some() {
                     self.preview(ctx, point.position, point.pressure)?;
+                    ctx.session.lendable = Some(*device);
                     Ok(true)
                 } else if let Some(m) = self.marquee.as_mut() {
                     m.end = point.position;
@@ -1415,8 +1642,25 @@ impl Tool for Gizmo {
             self.draw_handles(list, &g, ctx.view);
             let radius = (g.length / ctx.view.units_per_pixel(g.pivot)) as f32;
             self.drawn = ctx.view.project(g.pivot).map(|centre| (centre, radius));
+            self.rings = match self.mode {
+                Mode::Rotate => std::array::from_fn(|i| ring_points(ctx.view, &g, i)),
+                _ => Default::default(),
+            };
         }
         Ok(())
+    }
+
+    /// `ring:0` to `ring:2`, while the rings to rotate by are up: where that
+    /// one is clearest of the others.
+    fn target(&mut self, _pane: Rect, what: &str) -> Option<Vec2> {
+        let ring: usize = what.strip_prefix("ring:")?.parse().ok()?;
+        self.drawn?;
+        let clear = |p: &Vec2| {
+            let others = (0..3).filter(|o| *o != ring).flat_map(|o| &self.rings[o]);
+            others.map(|q| p.distance(*q)).fold(f32::INFINITY, f32::min)
+        };
+        let points = self.rings.get(ring)?.iter();
+        points.max_by(|a, b| clear(a).total_cmp(&clear(b))).copied()
     }
 
     fn describe(&self) -> Option<String> {
@@ -1471,6 +1715,7 @@ mod tests {
             camera: camera.camera(),
             rect: Rect::from_xywh(0.0, 0.0, 800.0, 600.0),
             world: HashMap::new(),
+            ..ViewState::default()
         };
         Rig {
             scene,
@@ -1570,6 +1815,78 @@ mod tests {
         assert_eq!(handle_at(Mode::Select, &g, &r.view, centre), None);
     }
 
+    /// A second contact that begins on a handle while a drag is in hand, a
+    /// palm beside the pen or the pen beside a finger, does not take the
+    /// drag's place: the first goes on and its edit lands whole.
+    #[test]
+    fn a_second_contact_on_a_handle_does_not_take_the_drag_in_hand() {
+        for (first, second) in [
+            (PointerDevice::Pen, PointerDevice::Touch),
+            (PointerDevice::Touch, PointerDevice::Pen),
+        ] {
+            let mut r = rig();
+            let mut gizmo = Gizmo::default();
+            let g = handles(&gizmo, &r);
+            let before = origin(&r);
+            let on = |s: f64| {
+                r.view
+                    .project(math::add(g.pivot, math::scaled(g.axes[0], g.length * s)))
+                    .unwrap()
+            };
+            let (from, to, further) = (on(0.6), on(1.6), on(2.6));
+            let begin = |device, at| Gesture::DragBegin {
+                device,
+                point: point(at),
+                modifiers: Modifiers::default(),
+                buttons: Buttons::default(),
+            };
+            let moved = |device, at| Gesture::Drag {
+                device,
+                point: point(at),
+            };
+            assert!(gizmo
+                .on_gesture(&mut ctx(&mut r), &begin(first, from))
+                .unwrap());
+            assert!(gizmo
+                .on_gesture(&mut ctx(&mut r), &moved(first, to))
+                .unwrap());
+            // On the handle where it now is, and dragged a little.
+            assert!(gizmo
+                .on_gesture(&mut ctx(&mut r), &begin(second, to))
+                .unwrap());
+            gizmo
+                .on_gesture(&mut ctx(&mut r), &moved(second, from))
+                .unwrap();
+            assert!(gizmo.marquee.is_none(), "{second:?} leaves no marquee");
+            // The first goes on: its moves are still its drag's.
+            let goes_on = gizmo.on_gesture(&mut ctx(&mut r), &moved(first, further));
+            assert!(goes_on.unwrap(), "{first:?}: still in hand");
+            let shown = origin(&r);
+            assert!(
+                (shown[0] - before[0] - 2.0 * g.length).abs() < 1e-3,
+                "{first:?}"
+            );
+            let end = |device, at| Gesture::DragEnd {
+                device,
+                point: point(at),
+            };
+            gizmo
+                .on_gesture(&mut ctx(&mut r), &end(second, from))
+                .unwrap();
+            assert!(
+                r.session.outbox.is_empty(),
+                "the other's release ends nothing"
+            );
+            assert!(gizmo
+                .on_gesture(&mut ctx(&mut r), &end(first, further))
+                .unwrap());
+            ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
+            assert_eq!(r.session.history.undo_depth(), 1, "{first:?}: one step");
+            let kept = origin(&r);
+            assert!((kept[0] - shown[0]).abs() < 1e-9, "{first:?}: whole");
+        }
+    }
+
     #[test]
     fn dragging_an_axis_previews_then_commits_one_undo_step() {
         let mut r = rig();
@@ -1598,6 +1915,105 @@ mod tests {
         r.scene.undo().unwrap();
         let undone = origin(&r);
         assert!((undone[0] - before[0]).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_handles_of_a_drag_are_placed_from_the_hand_and_not_by_asking_the_scene() {
+        let mut r = rig();
+        let mut gizmo = Gizmo::default();
+        assert!(
+            gizmo.held_frames(Some(&r.view)).is_none(),
+            "nothing in hand"
+        );
+        let g = handles(&gizmo, &r);
+        let on = |s: f64| {
+            r.view
+                .project(math::add(g.pivot, math::scaled(g.axes[0], g.length * s)))
+                .unwrap()
+        };
+        let (from, to) = (on(0.6), on(1.6));
+        drag(&mut gizmo, &mut r, from, to, Modifiers::default());
+        // What the hand says is what the scene says once it has evaluated.
+        let held = gizmo.held_frames(Some(&r.view)).expect("a control in hand");
+        let asked = r.scene.control_frame(r.hand).unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].0, r.hand);
+        let near = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+        assert!(near(&held[0].1.world, &asked.world), "{held:?} {asked:?}");
+        assert!(near(&held[0].1.channel_space, &asked.channel_space));
+        assert_eq!(held[0].1.avars, asked.avars);
+        // So the handles are where they would be, and a scene that is away
+        // (it says nothing) does not take them from the picture.
+        let placed = gizmo.placement(&mut r.scene, &r.session, &r.view).unwrap();
+        let there = gizmo_frame(&[asked], &gizmo.settings, &r.view).unwrap();
+        assert!(near(&placed.pivot, &there.pivot));
+        assert!(
+            (placed.pivot[0] - g.pivot[0] - g.length).abs() < 1e-3,
+            "moved"
+        );
+        release(&mut gizmo, &mut r, to);
+        assert!(gizmo.held_frames(Some(&r.view)).is_none(), "let go");
+    }
+
+    #[test]
+    fn a_control_the_rig_holds_back_has_its_handles_where_the_pose_on_show_has_it() {
+        let mut r = rig();
+        let mut gizmo = Gizmo::default();
+        let g = handles(&gizmo, &r);
+        let on = |r: &Rig, s: f64| {
+            let along = math::add(g.pivot, math::scaled(g.axes[0], g.length * s));
+            r.view.project(along).unwrap()
+        };
+        let pivot = |gizmo: &mut Gizmo, r: &mut Rig| {
+            let placed = gizmo.placement(&mut r.scene, &r.session, &r.view);
+            placed.unwrap().pivot
+        };
+        // The rig stands in here as the pose on show: it agrees with the
+        // channels at the press and for the first of the way.
+        let at_press = r.scene.control_frame(r.hand).unwrap().world;
+        r.view.world.insert(r.hand, at_press);
+        let (from, to, far, end) = (on(&r, 0.6), on(&r, 1.1), on(&r, 1.6), on(&r, 1.9));
+        drag(&mut gizmo, &mut r, from, to, Modifiers::default());
+        let led = pivot(&mut gizmo, &mut r);
+        assert!(
+            (led[0] - g.pivot[0] - g.length * 0.5).abs() < 1e-3,
+            "with the pen"
+        );
+        // The pose arrives a request late: still the hand's.
+        let first = r.scene.control_frame(r.hand).unwrap().world;
+        let further = Gesture::Drag {
+            device: PointerDevice::Mouse,
+            point: point(far),
+        };
+        gizmo.on_gesture(&mut ctx(&mut r), &further).unwrap();
+        r.view.world.insert(r.hand, first);
+        r.view.pose_of = r.session.previews - 1;
+        let led = pivot(&mut gizmo, &mut r);
+        assert!(
+            (led[0] - g.pivot[0] - g.length).abs() < 1e-3,
+            "a pose behind"
+        );
+        // A limit holds the control at 0.7 of a length while the pen goes on.
+        let mut limited = at_press;
+        limited[12] += g.length * 0.7;
+        r.view.world.insert(r.hand, limited);
+        r.view.pose_of = r.session.previews;
+        let held = pivot(&mut gizmo, &mut r);
+        assert!((held[0] - limited[12]).abs() < 1e-9, "where the rig has it");
+        // And stays with the pose on show though the two agree again.
+        let now = r.scene.control_frame(r.hand).unwrap().world;
+        r.view.world.insert(r.hand, now);
+        let further = Gesture::Drag {
+            device: PointerDevice::Mouse,
+            point: point(end),
+        };
+        gizmo.on_gesture(&mut ctx(&mut r), &further).unwrap();
+        let after = pivot(&mut gizmo, &mut r);
+        assert!(
+            (after[0] - now[12]).abs() < 1e-9,
+            "for the rest of the drag"
+        );
+        release(&mut gizmo, &mut r, end);
     }
 
     #[test]
@@ -1643,6 +2059,32 @@ mod tests {
         assert_eq!(gizmo.settings.orientation, Orientation::Parent);
         gizmo.on_command(&mut ctx, "gizmo.space").unwrap();
         assert_eq!(gizmo.settings.orientation, Orientation::World);
+    }
+
+    #[test]
+    fn each_setting_has_a_ring_whose_wedges_choose_it() {
+        let mut r = rig();
+        let mut gizmo = Gizmo::default();
+        let ring = |gizmo: &Gizmo, session: &Session, id: &str| {
+            let wheel = gizmo.menu_items(session).remove(0).children;
+            assert!(wheel.len() <= ovrig_overlay::MAX_WEDGES);
+            let ring = wheel.into_iter().find(|i| i.id == id).unwrap();
+            ring.children
+        };
+        for id in ["gizmo.orient", "gizmo.pivot", "gizmo.snap"] {
+            for wedge in ring(&gizmo, &r.session, id) {
+                assert!(gizmo.on_command(&mut ctx(&mut r), &wedge.id).unwrap());
+                let after = ring(&gizmo, &r.session, id);
+                let chosen: Vec<_> = after.iter().filter(|i| i.chosen).collect();
+                assert_eq!(chosen.len(), 1);
+                assert_eq!(chosen[0].id, wedge.id);
+            }
+        }
+        assert_eq!(gizmo.settings.pivot, GroupPivot::Individual);
+        assert_eq!(gizmo.settings.orientation, Orientation::Parent);
+        assert!(!gizmo
+            .on_command(&mut ctx(&mut r), "gizmo.pivot.nowhere")
+            .unwrap());
     }
 
     #[test]
@@ -1776,6 +2218,28 @@ mod tests {
         release(&mut gizmo, &mut r, to);
         assert!(!r.session.selection.items().contains(&r.hand));
         assert!(r.session.selection.items().contains(&root));
+    }
+
+    #[test]
+    fn the_handles_of_many_are_where_those_of_a_few_would_be() {
+        let mut r = rig();
+        let pose = r.scene.take_pose().unwrap();
+        r.view.world.extend(pose.xforms);
+        let paths = ["/Rig/Root_ctl", "/Rig/Arm_L/pole_ctl", "/Rig/Spine_ctl"];
+        let mut items: Vec<PathId> = paths.map(|p| r.scene.path_id(p).unwrap()).into();
+        items.push(r.hand);
+        r.session.selection.apply(SelectMode::Replace, &items);
+        for pivot in [GroupPivot::Center, GroupPivot::Lead] {
+            for orientation in [Orientation::Object, Orientation::Parent] {
+                let mut gizmo = Gizmo::default();
+                gizmo.settings.pivot = pivot;
+                gizmo.settings.orientation = orientation;
+                let few = gizmo.placement(&mut r.scene, &r.session, &r.view).unwrap();
+                let many = gizmo.placement_of_many(&r.scene, &items, &r.view).unwrap();
+                assert!(math::length(math::sub(few.pivot, many.pivot)) < 1e-9);
+                assert_eq!(few.axes, many.axes);
+            }
+        }
     }
 
     #[test]

@@ -14,19 +14,19 @@ workspace rig.prim_layer
 wait 4
 select L_Arm
 wait 4
-expect tool outliner attributes:L_Arm avars:softStretch=0.2 top=38
+expect tool outliner attributes:L_Arm avars:softStretch=0.2 top=39
 
 # The toggle closes the selected prim's attributes, and opens them again.
-click 0.754 0.3868
+click 0.754 0.4026
 wait 3
 expect selected L_Arm
 expect tool outliner properties=0
-click 0.754 0.3868
+click 0.754 0.4026
 wait 3
 expect tool outliner attributes:L_Arm avars:softStretch=0.2
 
 # Half a unit to the right: one edit, one undo step.
-drag 0.775 0.6604 0.8375 0.6604
+drag 0.775 0.6762 0.8375 0.6762
 wait 6
 expect value L_Arm avars:softStretch 0.7
 expect tool outliner avars:softStretch=0.7
@@ -37,4 +37,4 @@ expect value L_Arm avars:softStretch 0.2
 # A drag down the property rows still scrolls the list, seven rows.
 drag 0.6 0.6 0.6 0.4
 wait 3
-expect tool outliner top=45
+expect tool outliner top=46

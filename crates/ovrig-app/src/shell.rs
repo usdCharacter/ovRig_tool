@@ -45,6 +45,7 @@
 use crate::chrome::{
     self, Button, Ease, GripLook, MainZone, Place, Style, TitleLook, Tween, Zone, GRIP,
 };
+use crate::hand::{Film, Hand};
 use crate::native as os;
 
 /// Prints a step of a carried window's drag with `OVRIG_TRACE_CARRY` set.
@@ -56,7 +57,8 @@ macro_rules! trace {
     };
 }
 
-use crate::script::{self, Step, WindowState};
+use crate::pace::{Frame, Pace};
+use crate::script::{self, Act, Step, WindowState};
 use crate::{write_ppm, App, Options, Panel, PanelInput, Present};
 use ovrig_input::{KeyChord, TextInput};
 use ovrig_render::{raster, Image, NativeWindow, PresentOptions};
@@ -140,20 +142,18 @@ pub fn chord(key: &Key, state: ModifiersState) -> Option<KeyChord> {
 }
 
 /// The edit a key press makes in an open text field, or `None` for a key
-/// the field ignores. A chord with Ctrl or Alt is never text, so shortcuts
-/// do nothing while a field is open rather than reach the scene.
+/// the field ignores. The chords that edit text do so in the field and do
+/// not reach the scene; another chord with Ctrl or Alt is never text.
 pub fn text_input(key: &Key, text: Option<&str>, state: ModifiersState) -> Option<TextInput> {
+    if let Some(input) = chord(key, state).and_then(|c| TextInput::from_chord(&c)) {
+        return Some(input);
+    }
     let held = modifiers(state);
     if held.ctrl || held.alt {
         return None;
     }
-    if let Key::Named(named) = key {
-        if *named == NamedKey::Space {
-            return Some(TextInput::Insert(" ".into()));
-        }
-        if let Some(input) = key_name(key).and_then(|name| TextInput::from_key(&name)) {
-            return Some(input);
-        }
+    if *key == Key::Named(NamedKey::Space) {
+        return Some(TextInput::Insert(" ".into()));
     }
     let text = text?;
     if text.is_empty() || text.chars().all(char::is_control) {
@@ -316,6 +316,33 @@ pub fn scroll_lines(delta: MouseScrollDelta) -> f32 {
     }
 }
 
+/// Waits for a display's next beat, as the present of a window on a display
+/// does: for timing a run on a desktop that has none, where a present comes
+/// back at once. `OVRIG_PACE_HZ` says how many beats a second; without it
+/// nothing waits.
+fn wait_for_beat() {
+    static BEAT: std::sync::OnceLock<Option<(Instant, f64)>> = std::sync::OnceLock::new();
+    let beat = BEAT.get_or_init(|| {
+        let hz = std::env::var("OVRIG_PACE_HZ").ok()?.parse::<f64>().ok()?;
+        (hz > 0.0).then(|| (Instant::now(), 1.0 / hz))
+    });
+    let Some((since, beat)) = *beat else {
+        return;
+    };
+    let next = (since.elapsed().as_secs_f64() / beat).ceil() * beat;
+    loop {
+        let left = next - since.elapsed().as_secs_f64();
+        if left <= 0.0 {
+            return;
+        }
+        // A sleep is a millisecond or two late; the last of it is spun.
+        match left > 0.003 {
+            true => std::thread::sleep(std::time::Duration::from_secs_f64(left - 0.003)),
+            false => std::hint::spin_loop(),
+        }
+    }
+}
+
 /// The raw handles of a winit window, for the renderer's presenter.
 pub fn native_window(window: &Window) -> Option<NativeWindow> {
     let handle = window.window_handle().ok()?.as_raw();
@@ -448,6 +475,10 @@ struct Shell {
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
     gpu: bool,
     timings: Timings,
+    /// When the process began, and whether it was said when the window had a
+    /// picture and when the stage was in it.
+    began: Instant,
+    told: (bool, bool, bool),
     image: Image,
     clock: Instant,
     last: f64,
@@ -460,12 +491,23 @@ struct Shell {
     // What the script has kept and how its checks went.
     ledger: script::Ledger,
     lap: Lap,
+    // The same frames one by one, and what the hand waited for.
+    pace: Pace,
+    /// The script compares the meshes each frame draws.
+    compares: bool,
+    // What handing the window its pixels has taken, without a GPU.
+    copied: std::time::Duration,
     lapped: bool,
     live: bool,
     // When the `until` step being played began to wait.
     until: Option<f64>,
     // Where the `pull` being played began.
     pull: Option<ovrig_types::Vec2>,
+    // What the script's pointer steps are made by.
+    hand: Hand,
+    // The film being written, and how far it has put the clock ahead.
+    film: Option<Film>,
+    ahead: f64,
     // The undocked panels' windows.
     panels: Vec<PanelWin>,
     // The panel's window the script's steps go to, or the main one.
@@ -489,6 +531,10 @@ struct Shell {
     strip_touches: Vec<u64>,
     // The strip's close button was pressed: the app ends.
     closing: bool,
+    /// It was asked to by a shutdown, which waits.
+    ended: bool,
+    /// When a script began to wait for the app to close.
+    closes: Option<Instant>,
     // How many of the window's pixels a point takes: the app lays out in
     // points, and every window is drawn and pointed at in pixels.
     scale: f32,
@@ -506,7 +552,10 @@ enum Shot {
 
 impl Shell {
     fn now(&self) -> f64 {
-        self.clock.elapsed().as_secs_f64()
+        match &self.film {
+            Some(film) => film.now,
+            None => self.clock.elapsed().as_secs_f64() + self.ahead,
+        }
     }
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: impl ToString) {
@@ -597,6 +646,7 @@ impl Shell {
         let dt = (now - self.last).clamp(0.0, 0.25);
         self.last = now;
         let began = Instant::now();
+        let (before, copied) = (self.app.shown(), self.copied);
         let save = match self.play_step(now) {
             Ok(save) => save,
             Err(error) => {
@@ -636,7 +686,7 @@ impl Shell {
                 window.pre_present_notify();
             }
             self.app
-                .present_window(save.is_some())
+                .present_window(save.is_some() || self.film.is_some())
                 .map_err(|e| e.to_string())
         } else {
             self.present_cpu()
@@ -644,6 +694,8 @@ impl Shell {
         if let Err(error) = presented {
             return self.fail(event_loop, error);
         }
+        wait_for_beat();
+        self.app.presented();
         // The panels' windows open, close and draw what changed, on this
         // thread: their time is the main window's too, and counts in it.
         let panels = Instant::now();
@@ -659,9 +711,28 @@ impl Shell {
         self.lap.frames += 1;
         self.lap.total += took;
         self.lap.worst = self.lap.worst.max(took);
+        let shown = self.app.shown();
+        self.pace.frame(Frame {
+            input: (started - began).as_secs_f64(),
+            total: took,
+            renderer: (shown.waited.saturating_sub(before.waited) + (self.copied - copied))
+                .as_secs_f64(),
+            changed: shown.changes != before.changes,
+            end: self.clock.elapsed().as_secs_f64(),
+        });
+        if self.compares {
+            let end = self.clock.elapsed().as_secs_f64();
+            let changed = shown.changes != before.changes;
+            (self.ledger.drawn).frame(end, changed, self.app.drawn_meshes());
+        }
         // A lap starts after the frame its step was played in.
         if std::mem::take(&mut self.lapped) {
             self.lap = Lap::default();
+            self.pace.lap();
+            self.ledger.drawn.lap();
+        }
+        if let Err(error) = self.film_frame() {
+            return self.fail(event_loop, error);
         }
         if let Some(shot) = save {
             if let Err(error) = self.shoot(&shot) {
@@ -669,13 +740,18 @@ impl Shell {
             }
         }
         if let Some((steps, at)) = &self.script {
-            if *at >= steps.len() && self.timings.drawn >= WARM_UP_FRAMES && !self.app.busy() {
+            if *at >= steps.len() && self.timings.drawn >= WARM_UP_FRAMES && self.app.settled() {
                 println!("ovrig: script done");
                 if self.ledger.failed > 0 {
                     self.error = Some(format!("{} script checks failed", self.ledger.failed));
                 }
                 return event_loop.exit();
             }
+        }
+        self.tell_start();
+        // The warm-up is of frames with the stage on show.
+        if self.app.starting() {
+            return;
         }
         self.timings.drawn += 1;
         if self.timings.drawn <= WARM_UP_FRAMES {
@@ -699,6 +775,22 @@ impl Shell {
         }
     }
 
+    /// Says how long the start took: until the window had a picture, until
+    /// the stage was in it at rest, and until its rigs posed it.
+    fn tell_start(&mut self) {
+        let (window, stage, posed) = &mut self.told;
+        let ms = self.began.elapsed().as_secs_f64() * 1e3;
+        if !std::mem::replace(window, true) {
+            eprintln!("ovrig: a window with a picture {ms:.0} ms after the start");
+        }
+        if !self.app.opens() && !std::mem::replace(stage, true) {
+            eprintln!("ovrig: the stage at rest in it {ms:.0} ms after the start");
+        }
+        if !self.app.starting() && !std::mem::replace(posed, true) {
+            eprintln!("ovrig: the stage posed in it {ms:.0} ms after the start");
+        }
+    }
+
     /// Plays the script's next step, once the warm-up is over: one a
     /// frame, or the several a `together` step gathers. Returns the file to
     /// save this frame to, for a `save` step.
@@ -711,7 +803,9 @@ impl Shell {
             left -= 1;
             // A step sees the scene, so it waits for a commit to bring it
             // back, unless the script plays on as a hand would.
-            if self.app.busy() && !self.live {
+            if !self.app.settled() && !self.live {
+                // Lent for a drag, the scene comes back when it is called.
+                self.app.call_back();
                 return Ok(None);
             }
             let Some((steps, at)) = self.script.as_mut() else {
@@ -720,9 +814,36 @@ impl Shell {
             let Some(step) = steps.get(*at).cloned() else {
                 return Ok(None);
             };
+            if matches!(step, Step::Closed) {
+                let since = *self.closes.get_or_insert_with(Instant::now);
+                if since.elapsed().as_secs() >= CLOSES_WITHIN {
+                    println!("ovrig: FAILED: the app is still open");
+                    self.ledger.failed += 1;
+                    *at = steps.len();
+                }
+                return Ok(None);
+            }
+            if let Step::PullOn {
+                tool,
+                what,
+                phase: PointerPhase::Down,
+                ..
+            } = &step
+            {
+                // A hand knows where the handle is. A script asks the tool,
+                // which asks the scene: while that is away and has not said
+                // yet, the press waits a frame and is not a failure.
+                if self.app.busy() && self.app.target(tool, what).is_none() {
+                    return Ok(None);
+                }
+            }
             *at += 1;
             match step {
                 Step::Together(count) => left += count,
+                Step::Lag(ms) => {
+                    self.app.lag = std::time::Duration::from_millis(u64::from(ms));
+                    left += 1;
+                }
                 Step::Live(on) => {
                     self.live = on;
                     left += 1;
@@ -739,19 +860,43 @@ impl Shell {
     }
 
     fn play_one(&mut self, now: f64, step: Step) -> Result<Option<Shot>, String> {
+        let at = self.clock.elapsed().as_secs_f64();
+        match step.act() {
+            Some(Act::Press) => {
+                self.pace.press(at);
+                self.ledger.took_ms = None;
+            }
+            Some(Act::Lift) => self.pace.lift(at),
+            None => {}
+        }
+        if step.act().is_some() {
+            self.ledger.drawn.act(at);
+        }
         if let Some(panel) = self.target {
             if let Some(shot) = self.play_in_panel(now, panel, &step)? {
                 return Ok(shot);
             }
         }
         match step {
-            Step::Wait | Step::Together(_) | Step::Live(_) => {}
+            Step::Wait | Step::Together(_) | Step::Live(_) | Step::Lag(_) => {}
             Step::Window(None) => self.target = None,
             Step::Window(Some(panel)) => {
                 if self.panel_index(panel).is_some() {
                     self.target = Some(panel);
                 } else {
                     println!("ovrig: FAILED: the {} panel has no window", panel.name());
+                    self.ledger.failed += 1;
+                }
+            }
+            Step::Shutdown(waits) => {
+                let asked = self.hwnd().map(|hwnd| {
+                    os::unsaved(self.app.may_be_unsaved());
+                    !os::may_shut_down(hwnd)
+                });
+                if asked == Some(waits) {
+                    println!("ovrig: ok: a shutdown waits: {waits}");
+                } else {
+                    println!("ovrig: FAILED: a shutdown waits: {asked:?}, not {waits}");
                     self.ledger.failed += 1;
                 }
             }
@@ -810,14 +955,9 @@ impl Shell {
                 middle,
             } => {
                 let (width, height) = self.app.view_size();
-                let mut sample = PointerSample::new(
-                    PointerDevice::Mouse,
-                    phase,
-                    0,
-                    now,
-                    x * width as f32,
-                    y * height as f32,
-                );
+                let mut sample = self
+                    .hand
+                    .sample(phase, now, x * width as f32, y * height as f32);
                 sample.modifiers = modifiers;
                 if menu {
                     sample.buttons.primary = false;
@@ -867,7 +1007,10 @@ impl Shell {
             Step::Select(names) => {
                 let prims: Vec<_> = names
                     .iter()
-                    .flat_map(|name| self.app.movers_named(name))
+                    .flat_map(|name| match name.starts_with('/') {
+                        true => self.app.scene.path_id(name).into_iter().collect(),
+                        false => self.app.movers_named(name),
+                    })
                     .collect();
                 self.app
                     .session
@@ -880,6 +1023,12 @@ impl Shell {
                 } else {
                     println!("ovrig: FAILED: no mover named {name} to keep");
                 }
+            }
+            Step::KeepCamera => self.ledger.keep_camera(&self.app),
+            Step::KeepDrawn => self.ledger.drawn.keep(),
+            Step::Drawn(name) => println!("ovrig: drawn {name}: {}", self.ledger.drawn.line()),
+            Step::WriteStrokes => {
+                self.app.session.write_run();
             }
             Step::KeepPoints => match self.ledger.keep_points(&self.app) {
                 0 => {
@@ -894,6 +1043,21 @@ impl Shell {
             Step::Lap(label) => {
                 self.lapped = true;
                 let lap = std::mem::take(&mut self.lap);
+                let pace = self.pace.lap();
+                let (mut late, moves, poses) = self.app.take_freshness();
+                if let (Some(label), false) = (&label, late.is_empty()) {
+                    late.sort_by(f64::total_cmp);
+                    let at = |share: f64| late[((late.len() - 1) as f64 * share).round() as usize];
+                    println!(
+                        "ovrig: lap {label}: hand to picture ms p50 / p95 / worst: {:.2} / {:.2} / {:.2} \
+                         over {} reports, {poses} poses of {moves} moves, {:.1} poses a second",
+                        at(0.5),
+                        at(0.95),
+                        at(1.0),
+                        late.len(),
+                        f64::from(poses) / lap.total.max(1e-9),
+                    );
+                }
                 if let Some(label) = label {
                     let mean = lap.total / f64::from(lap.frames.max(1)) * 1e3;
                     self.ledger.lap_ms = Some(mean);
@@ -909,6 +1073,10 @@ impl Shell {
                         each(lap.panels),
                         each(lap.total - lap.input - lap.frame - lap.panels),
                     );
+                    for line in pace.lines() {
+                        println!("ovrig: lap {label}: {line}");
+                    }
+                    self.ledger.pace = pace;
                     if lap.panel_presents > 0 {
                         let latency = &lap.latencies;
                         let mean = latency.iter().sum::<f64>() / latency.len().max(1) as f64;
@@ -933,6 +1101,21 @@ impl Shell {
                     self.latencies = lap.latencies;
                 }
             }
+            Step::Took(name) => {
+                let right = match self.ledger.took_ms {
+                    Some(took) => format!("right in {took:.2} ms"),
+                    None => "never right".into(),
+                };
+                let first = match self.pace.last_answer() {
+                    Some(a) => format!(
+                        "answered in {:.2} ms, ours {:.2}",
+                        a.took * 1e3,
+                        (a.took - a.renderer) * 1e3
+                    ),
+                    None => "not answered".into(),
+                };
+                println!("ovrig: took {name}: {right}, {first}");
+            }
             Step::Sample(name, x, y) => return Ok(Some(Shot::Sample(name, x, y))),
             Step::Expect(check) => match self.ledger.check(&mut self.app, &check) {
                 Ok(found) => println!("ovrig: ok: {found}"),
@@ -947,11 +1130,21 @@ impl Shell {
                     self.ledger.failed += 1;
                 }
             },
+            Step::AskOn(tool, what, phase) => match self.app.target(&tool, &what) {
+                Some(at) => {
+                    let mut sample = self.hand.sample(phase, now, at.x, at.y);
+                    sample.buttons.primary = false;
+                    sample.buttons.secondary = phase != PointerPhase::Up;
+                    self.pointer(sample);
+                }
+                None => {
+                    println!("ovrig: FAILED: {tool} has no {what} to ask about");
+                    self.ledger.failed += 1;
+                }
+            },
             Step::TapOn(tool, what, phase) => match self.app.target(&tool, &what) {
                 Some(at) => {
-                    let sample =
-                        PointerSample::new(PointerDevice::Mouse, phase, 0, now, at.x, at.y);
-                    self.pointer(sample);
+                    self.pointer(self.hand.sample(phase, now, at.x, at.y));
                 }
                 None => {
                     println!("ovrig: FAILED: {tool} has no {what} to tap");
@@ -975,10 +1168,8 @@ impl Shell {
                 // A pull with nowhere to begin plays none of its samples.
                 if let Some(from) = self.pull {
                     let (width, height) = self.app.view_size();
-                    let sample = PointerSample::new(
-                        PointerDevice::Mouse,
+                    let sample = self.hand.sample(
                         phase,
-                        0,
                         now,
                         from.x + dx * width as f32,
                         from.y + dy * height as f32,
@@ -989,10 +1180,34 @@ impl Shell {
                         self.unauthored(authored, "a pointer move");
                     }
                 }
-                if phase == PointerPhase::Up {
+                if matches!(phase, PointerPhase::Up | PointerPhase::Cancel) {
                     self.pull = None;
                 }
             }
+            Step::Hand(hand) => self.hand = hand,
+            Step::Pinch(pinch) => {
+                if pinch.phase == PointerPhase::Down {
+                    self.pull = self.app.target(&pinch.tool, &pinch.what);
+                    if self.pull.is_none() {
+                        println!(
+                            "ovrig: FAILED: {} has no {} to pinch",
+                            pinch.tool, pinch.what
+                        );
+                        self.ledger.failed += 1;
+                    }
+                }
+                if let Some(from) = self.pull {
+                    let (width, height) = self.app.view_size();
+                    let size = Vec2::new(width as f32, height as f32);
+                    for sample in pinch.samples(from, size, now) {
+                        self.pointer(sample);
+                    }
+                }
+                if pinch.phase == PointerPhase::Up {
+                    self.pull = None;
+                }
+            }
+            Step::Film(film) => self.start_film(film)?,
             Step::KeepHeat => match self.ledger.keep_heat(&self.app) {
                 0 => {
                     println!("ovrig: FAILED: no weight field is drawn to keep");
@@ -1000,11 +1215,30 @@ impl Shell {
                 }
                 count => println!("ovrig: kept the weight field's {count} colours"),
             },
+            Step::Rest(seconds) => {
+                if now - *self.until.get_or_insert(now) < seconds {
+                    // The step is played again next frame.
+                    if let Some((_, at)) = self.script.as_mut() {
+                        *at -= 1;
+                    }
+                } else {
+                    self.until = None;
+                }
+            }
+            Step::Stop(check) => {
+                if let Ok(found) = self.ledger.holds(&mut self.app, &check) {
+                    println!("ovrig: ok: {found}: the script stops here");
+                    if let Some((steps, at)) = self.script.as_mut() {
+                        *at = steps.len();
+                    }
+                }
+            }
             Step::Until(check, seconds, required) => {
                 let since = *self.until.get_or_insert(now);
                 match self.ledger.holds(&mut self.app, &check) {
                     Ok(found) => {
                         self.until = None;
+                        self.ledger.took_ms = self.pace.since_act().map(|s| s * 1e3);
                         println!("ovrig: ok: {found} (after {:.2} s)", now - since);
                     }
                     Err(why) if now - since > seconds => {
@@ -1049,6 +1283,8 @@ impl Shell {
                     }
                 }
             }
+            // Waited for before it gets here.
+            Step::Closed => {}
             Step::Save(path) => return Ok(Some(Shot::Save(path))),
         }
         Ok(None)
@@ -1111,6 +1347,40 @@ impl Shell {
         Ok(())
     }
 
+    /// Starts writing a film, or ends the one being written.
+    fn start_film(&mut self, film: Option<(String, u32)>) -> Result<(), String> {
+        if let Some(done) = self.film.take() {
+            // The clock goes on from where the film left it.
+            self.ahead = done.now - self.clock.elapsed().as_secs_f64();
+            let frames = done.end().map_err(|e| e.to_string())?;
+            println!("ovrig: filmed {frames} frames");
+        }
+        if let Some((path, rate)) = film {
+            let now = self.now();
+            let film = Film::new(&path, rate, now).map_err(|e| format!("{path}: {e}"))?;
+            self.film = Some(film);
+        }
+        Ok(())
+    }
+
+    /// Writes the frame just shown into the film.
+    fn film_frame(&mut self) -> Result<(), String> {
+        let Some(mut film) = self.film.take() else {
+            return Ok(());
+        };
+        let written = if self.gpu {
+            let mut shown = Image::default();
+            self.app
+                .read_presented(&mut shown)
+                .map_err(|e| e.to_string())?;
+            film.frame(shown.width, shown.height, &shown.pixels)
+        } else {
+            film.frame(self.image.width, self.image.height, &self.image.pixels)
+        };
+        self.film = Some(film);
+        written.map_err(|e| format!("writing the film: {e}"))
+    }
+
     fn present_cpu(&mut self) -> Result<(), String> {
         self.app
             .present(&mut self.image)
@@ -1124,7 +1394,8 @@ impl Shell {
         ) else {
             return Ok(());
         };
-        surface
+        let since = Instant::now();
+        let shown = surface
             .resize(width, height)
             .and_then(|()| {
                 let mut buffer = surface.buffer_mut()?;
@@ -1133,7 +1404,9 @@ impl Shell {
                 window.pre_present_notify();
                 buffer.present()
             })
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        self.copied += since.elapsed();
+        shown
     }
 
     /// Presents one frame on the GPU with a read-back and compares it with
@@ -1999,6 +2272,21 @@ impl Shell {
             Step::Text(input) => {
                 self.panel_input(index, PanelInput::Text(input.clone()));
             }
+            Step::AskOn(tool, what, phase) => match self.app.panel_target(panel, what) {
+                Some(at) => {
+                    let mut sample = mouse(*phase, at);
+                    sample.buttons.primary = false;
+                    sample.buttons.secondary = *phase != PointerPhase::Up;
+                    self.panel_input(index, PanelInput::Pointer(sample));
+                }
+                None => {
+                    println!(
+                        "ovrig: FAILED: {tool} has no {what} to ask about in the {} window",
+                        panel.name()
+                    );
+                    self.ledger.failed += 1;
+                }
+            },
             Step::TapOn(tool, what, phase) => match self.app.panel_target(panel, what) {
                 Some(at) => {
                     self.panel_input(index, PanelInput::Pointer(mouse(*phase, at)));
@@ -2179,6 +2467,33 @@ impl Shell {
         )
     }
 
+    /// The main window's X, Alt+F4, the taskbar's Close or the system shutting
+    /// down. With nothing unsaved the window goes at once; else the question
+    /// is brought where the user sees it.
+    fn close(&mut self) {
+        if self.app.close() {
+            self.closing = true;
+            return;
+        }
+        if let Some(window) = &self.window {
+            if window.is_minimized() == Some(true) {
+                window.set_minimized(false);
+            }
+            // A script plays on a desktop someone is using.
+            if self.script.is_none() {
+                window.focus_window();
+            }
+        }
+    }
+
+    /// The main window, as Windows knows it.
+    fn hwnd(&self) -> Option<isize> {
+        match native_window(self.window.as_ref()?) {
+            Some(NativeWindow::Win32 { hwnd, .. }) => Some(hwnd),
+            _ => None,
+        }
+    }
+
     /// What a button of the strip does.
     fn title_button(&mut self, button: Button) {
         let Some(window) = self.window.clone() else {
@@ -2187,14 +2502,15 @@ impl Shell {
         match button {
             Button::Minimize => window.set_minimized(true),
             Button::Maximize => window.set_maximized(!window.is_maximized()),
-            Button::Close => self.closing = true,
+            Button::Close => self.close(),
         }
         if self.script.is_some() {
             println!(
                 "ovrig: chrome {}: the window is {}",
                 button.name(),
                 match (button, window.is_maximized()) {
-                    (Button::Close, _) => "closing",
+                    (Button::Close, _) if self.closing => "closing",
+                    (Button::Close, _) => "asked to close",
                     (Button::Minimize, _) => "minimized",
                     (_, true) => "maximized",
                     (_, false) => "restored",
@@ -2347,6 +2663,8 @@ fn resize_direction(zone: Zone) -> Option<ResizeDirection> {
 
 /// Frames that open and frame the stage before the check or the timings.
 const WARM_UP_FRAMES: u32 = 30;
+/// How many seconds a script waits for the app to close.
+const CLOSES_WITHIN: u64 = 30;
 /// Rounding: the CPU blends in 8-bit steps, the GPU in float.
 const CHECK_TOLERANCE: u32 = 2;
 
@@ -2406,6 +2724,7 @@ impl ApplicationHandler for Shell {
         if let Some(NativeWindow::Win32 { hwnd, .. }) = native_window(&window) {
             os::round_corners(hwnd);
             os::border(hwnd, true);
+            os::watch_shutdown(hwnd);
         }
         self.window = Some(window.clone());
         self.draw_title();
@@ -2453,7 +2772,10 @@ impl ApplicationHandler for Shell {
         let time = self.now();
         let held = modifiers(self.held);
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.ended |= os::shutdown_waits();
+                self.close();
+            }
             WindowEvent::Resized(size) => {
                 if size.width > 0 && size.height > 0 {
                     let (width, height) = (self.points(size.width), self.points(size.height));
@@ -2520,8 +2842,8 @@ impl ApplicationHandler for Shell {
                     }
                     return;
                 }
-                // While a field is open, keys that type go to it and repeat;
-                // Ctrl and Alt chords and keys that type nothing stay hotkeys.
+                // While a field is open, keys that type and chords that edit
+                // go to it and repeat; the others stay hotkeys.
                 let typed = if self.app.wants_text() {
                     text_input(&event.logical_key, event.text.as_deref(), self.held)
                 } else {
@@ -2573,6 +2895,7 @@ impl ApplicationHandler for Shell {
                 let icon = match (self.app.over_grip(), self.mouse.any()) {
                     (true, true) => CursorIcon::Grabbing,
                     (true, false) => CursorIcon::Grab,
+                    _ if self.app.over_text() => CursorIcon::Text,
                     _ => CursorIcon::Default,
                 };
                 if icon != self.cursor {
@@ -2638,10 +2961,26 @@ impl ApplicationHandler for Shell {
         }
     }
 
+    /// The windows go at once: a character's rig takes a while to free.
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        let panels = self.panels.iter().map(|panel| &panel.window);
+        for window in self.window.iter().chain(panels) {
+            window.set_visible(false);
+        }
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // The strip's close button, as the OS's close button would.
-        if self.closing {
+        // Nothing is unsaved, or the user has said what is to become of it.
+        if self.closing || self.app.may_close() {
             return event_loop.exit();
+        }
+        os::unsaved(self.app.may_be_unsaved());
+        if self.ended && !self.app.closing() {
+            // The user stays, and the system may shut down or not.
+            self.ended = false;
+            if let Some(hwnd) = self.hwnd() {
+                os::stop_holding_shutdown(hwnd);
+            }
         }
         self.follow_carry();
         // The viewport animates (playback, held gestures, picks a frame
@@ -2667,7 +3006,7 @@ impl ApplicationHandler for Shell {
 }
 
 /// Opens the window and runs until it closes.
-pub fn run(app: App, options: &Options) -> Result<(), String> {
+pub fn run(app: App, options: &Options, began: Instant) -> Result<(), String> {
     let script = match &options.script {
         Some(path) => {
             let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
@@ -2675,7 +3014,17 @@ pub fn run(app: App, options: &Options) -> Result<(), String> {
         }
         None => None,
     };
-    let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+    let mut app = app;
+    app.system_clipboard = script.is_none();
+    if script.is_some() {
+        ovrig_render::clipboard::keep_away();
+    }
+    let mut builder = EventLoop::builder();
+    // The menu winit makes has a Quit that ends the program there and then,
+    // whatever is unsaved. Without it Cmd+Q is a key like any other.
+    #[cfg(target_os = "macos")]
+    winit::platform::macos::EventLoopBuilderExtMacOS::with_default_menu(&mut builder, false);
+    let event_loop = builder.build().map_err(|e| e.to_string())?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut shell = Shell {
         app,
@@ -2684,6 +3033,8 @@ pub fn run(app: App, options: &Options) -> Result<(), String> {
         surface: None,
         gpu: false,
         timings: Timings::default(),
+        began,
+        told: (false, false, false),
         image: Image::default(),
         clock: Instant::now(),
         last: 0.0,
@@ -2691,13 +3042,19 @@ pub fn run(app: App, options: &Options) -> Result<(), String> {
         held: ModifiersState::empty(),
         ime: false,
         error: None,
+        compares: (script.iter()).any(|(steps, _)| steps.iter().any(script::Step::compares)),
         script,
         ledger: script::Ledger::default(),
         lap: Lap::default(),
+        pace: Pace::default(),
+        copied: std::time::Duration::ZERO,
         lapped: false,
         live: false,
         until: None,
         pull: None,
+        hand: Hand::default(),
+        film: None,
+        ahead: 0.0,
         panels: Vec::new(),
         target: None,
         latencies: Vec::new(),
@@ -2710,9 +3067,17 @@ pub fn run(app: App, options: &Options) -> Result<(), String> {
         window_pointer: Vec2::new(0.0, 0.0),
         strip_touches: Vec::new(),
         closing: false,
+        ended: false,
+        closes: None,
         scale: 1.0,
     };
     event_loop.run_app(&mut shell).map_err(|e| e.to_string())?;
+    if let (None, Some((steps, at))) = (&shell.error, &shell.script) {
+        shell.ledger.failed += script::after_closed(&steps[*at..]);
+        if shell.ledger.failed > 0 {
+            shell.error = Some(format!("{} script checks failed", shell.ledger.failed));
+        }
+    }
     match shell.error {
         Some(error) => Err(error),
         None => Ok(()),
@@ -2781,7 +3146,17 @@ mod tests {
         } else {
             ModifiersState::CONTROL
         };
-        assert_eq!(text_input(&a, Some("a"), ctrl), None);
+        assert_eq!(text_input(&a, Some("a"), ctrl), Some(TextInput::SelectAll));
+        let s = Key::Character(SmolStr::new("s"));
+        assert_eq!(text_input(&s, Some("s"), ctrl), None, "save stays a hotkey");
+        assert_eq!(
+            text_input(
+                &Key::Named(NamedKey::ArrowLeft),
+                None,
+                ModifiersState::SHIFT
+            ),
+            Some(TextInput::Extend(ovrig_input::CaretMove::Left))
+        );
         assert_eq!(text_input(&a, Some("a"), ModifiersState::ALT), None);
         assert_eq!(text_input(&Key::Named(NamedKey::F1), None, none), None);
     }

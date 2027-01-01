@@ -153,6 +153,13 @@ impl Vec2 {
     }
 }
 
+impl std::ops::Add for Vec2 {
+    type Output = Vec2;
+    fn add(self, other: Vec2) -> Vec2 {
+        Vec2::new(self.x + other.x, self.y + other.y)
+    }
+}
+
 impl std::ops::Sub for Vec2 {
     type Output = Vec2;
     fn sub(self, other: Vec2) -> Vec2 {
@@ -710,6 +717,9 @@ pub enum WeightEdit {
         /// The weight of every other point.
         rest: f32,
     },
+    /// Computes a wire's bind coordinates again, from the mesh and the curve
+    /// at rest. Of the mover, without a node.
+    Bind,
 }
 
 /// What a brush reaches on a posed mesh, measured along its surface
@@ -730,6 +740,244 @@ pub struct MeshTopology {
     pub counts: Vec<u32>,
     /// Every face's corners in turn.
     pub indices: Vec<u32>,
+}
+
+/// What a material bound to a mesh says of its look (`ovrig_material_t`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Material {
+    /// The material.
+    pub prim: PathId,
+    /// Its base colour, linear; `None` when it names none, and the mesh's
+    /// `displayColor` is its colour.
+    pub colour: Option<[f32; 3]>,
+    /// The attribute whose value the colour is as it stands, which a value
+    /// held over the stage takes the place of; invalid for a colour that is
+    /// worked out.
+    pub colour_from: PathId,
+    /// 1 for a surface nothing is seen through.
+    pub opacity: f32,
+    /// The attribute that is the value of, in the same way.
+    pub opacity_from: PathId,
+    /// It may be another at another time.
+    pub varies: bool,
+    /// The eye it paints, for a material that is one.
+    pub eye: Option<EyeShape>,
+    /// An opacity under this is 0 and any other 1, when it is over 0. It is
+    /// already so with `opacity`, not with `opacity_map`.
+    pub threshold: f32,
+    /// 0 for a mirror, 1 for chalk.
+    pub roughness: f32,
+    /// 1 for bare metal.
+    pub metallic: f32,
+    /// Pictures the values come from; the numbers above stand in for them.
+    pub colour_map: Option<MapSource>,
+    /// The opacity's.
+    pub opacity_map: Option<MapSource>,
+    /// The roughness's.
+    pub roughness_map: Option<MapSource>,
+    /// The metal's.
+    pub metallic_map: Option<MapSource>,
+}
+
+impl Default for Material {
+    /// One that says nothing.
+    fn default() -> Material {
+        Material {
+            prim: PathId::INVALID,
+            colour: None,
+            colour_from: PathId::INVALID,
+            opacity: 1.0,
+            opacity_from: PathId::INVALID,
+            varies: false,
+            eye: None,
+            threshold: 0.0,
+            roughness: 0.5,
+            metallic: 0.0,
+            colour_map: None,
+            opacity_map: None,
+            roughness_map: None,
+            metallic_map: None,
+        }
+    }
+}
+
+/// A picture as a material names it: what tells one from another.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PictureFile {
+    /// Its resolved path.
+    pub file: String,
+    /// 0 for what the file says of its numbers, 1 as they are, 2 as sRGB.
+    pub space: u32,
+}
+
+/// What a picture has past its edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Wrap {
+    /// Nothing: 0 everywhere.
+    #[default]
+    Nothing,
+    /// The edge.
+    Edge,
+    /// The picture again.
+    Again,
+    /// Again, every other one mirrored.
+    Mirrored,
+}
+
+/// How an input of a material is read from a picture (`ovrig_map_t`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapSource {
+    /// The picture.
+    pub picture: PictureFile,
+    /// The mesh's primvar of coordinates.
+    pub st: String,
+    /// The one of r, g, b and a that is read; `None` for the first three.
+    pub channel: Option<u8>,
+    /// Past the edges, across and up.
+    pub wrap: [Wrap; 2],
+    /// A value is the picture's times this,
+    pub scale: [f32; 4],
+    /// and this added.
+    pub bias: [f32; 4],
+    /// Read at `s*[0] + t*[1] + [2]` and `s*[3] + t*[4] + [5]`; t goes up.
+    pub place: [f32; 6],
+}
+
+impl Default for MapSource {
+    /// A picture as it is, nothing past its edges.
+    fn default() -> MapSource {
+        MapSource {
+            picture: PictureFile::default(),
+            st: "st".into(),
+            channel: None,
+            wrap: [Wrap::Nothing; 2],
+            scale: [1.0; 4],
+            bias: [0.0; 4],
+            place: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        }
+    }
+}
+
+/// A picture that has been read, with each half the size of the one before
+/// down to a texel, for a renderer to read where it is small.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Picture {
+    /// Its colours are sRGB; the opacity never is.
+    pub srgb: bool,
+    /// Nothing of it is clear.
+    pub opaque: bool,
+    /// The largest first.
+    pub levels: Vec<Level>,
+}
+
+/// One size of a [`Picture`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Level {
+    /// Texels across.
+    pub width: usize,
+    /// Texels down.
+    pub height: usize,
+    /// Red, green, blue and opacity, row by row from the top.
+    pub texels: Vec<[u8; 4]>,
+}
+
+impl Picture {
+    /// A picture of these texels, no side longer than `most`. `None` when
+    /// they are not as many as the sides say.
+    pub fn new(
+        width: usize,
+        height: usize,
+        texels: Vec<[u8; 4]>,
+        srgb: bool,
+        most: usize,
+    ) -> Option<Picture> {
+        if width == 0 || height == 0 || texels.len() != width * height {
+            return None;
+        }
+        let opaque = texels.iter().all(|texel| texel[3] == 255);
+        let mut levels = vec![Level {
+            width,
+            height,
+            texels,
+        }];
+        while let Some(half) = levels.last().and_then(Level::halved) {
+            levels.push(half);
+        }
+        let large = |level: &Level| level.width.max(level.height) > most.max(1);
+        levels.drain(..levels.iter().take_while(|level| large(level)).count());
+        Some(Picture {
+            srgb,
+            opaque,
+            levels,
+        })
+    }
+}
+
+impl Level {
+    /// The same at half the size, each texel the mean of those it is over;
+    /// `None` for a single texel. A clear texel's colour does not count: cut
+    /// out pictures have anything there.
+    fn halved(&self) -> Option<Level> {
+        if self.width * self.height <= 1 {
+            return None;
+        }
+        let (width, height) = ((self.width / 2).max(1), (self.height / 2).max(1));
+        let mut texels = Vec::with_capacity(width * height);
+        for y in 0..height {
+            let rows = [y * 2, y * 2 + 1].map(|y| y.min(self.height - 1) * self.width);
+            for x in 0..width {
+                let across = [x * 2, x * 2 + 1].map(|x| x.min(self.width - 1));
+                let of = [
+                    self.texels[rows[0] + across[0]],
+                    self.texels[rows[0] + across[1]],
+                    self.texels[rows[1] + across[0]],
+                    self.texels[rows[1] + across[1]],
+                ];
+                let clear = of.iter().map(|t| u32::from(t[3])).sum::<u32>();
+                let mut mean = [0, 0, 0, ((clear + 2) / 4) as u8];
+                for (k, mean) in mean.iter_mut().take(3).enumerate() {
+                    let weigh = |t: &[u8; 4]| match clear {
+                        0 => u32::from(t[k]),
+                        _ => u32::from(t[k]) * u32::from(t[3]),
+                    };
+                    let over = if clear == 0 { 4 } else { clear };
+                    *mean = ((of.iter().map(weigh).sum::<u32>() + over / 2) / over) as u8;
+                }
+                texels.push(mean);
+            }
+        }
+        Some(Level {
+            width,
+            height,
+            texels,
+        })
+    }
+}
+
+/// An iris and a pupil as an eye's material has them, before its rig says
+/// otherwise: half of their widths and heights on an eyeball of radius 1 that
+/// looks along +Z.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EyeShape {
+    /// The iris's.
+    pub iris: [f32; 2],
+    /// The pupil's.
+    pub pupil: [f32; 2],
+}
+
+/// The materials of a mesh's faces (`ovrig_scene_mesh_materials`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MeshMaterials {
+    /// The materials bound to any of it.
+    pub materials: Vec<Material>,
+    /// Which of them each face has, or [`MeshMaterials::NONE`]; empty when
+    /// every face has the first, or there is none.
+    pub faces: Vec<u32>,
+}
+
+impl MeshMaterials {
+    /// The material of a face that none is bound to.
+    pub const NONE: u32 = u32::MAX;
 }
 
 /// What a `UsdGeomSubset`'s indices count (`ovrig_subset_element_t`).
@@ -2557,6 +2805,15 @@ impl FrameState {
 
 pub mod font;
 pub mod math;
+mod sculpt;
+mod value;
+pub use sculpt::{
+    other_side, Brush, BrushDistance, BrushKind, BrushSample, FiringShape, PoseGoal, SculptChange,
+    SculptHit, SculptInfo, SculptMirror, SculptNews, SculptPose, SculptResult, SculptStroke,
+    SculptTarget, Shape, ShapeDeltas, ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinClip,
+    SkinEdit, SkinItem, SkinResult, SkinRows, SkinShare, StrokeRows,
+};
+pub use value::{ValueForm, ValueInfo, ValueType};
 
 /// What the gizmo needs to edit a control: where it is, the space its
 /// channels live in, and their current values (the RigExec control frame).
@@ -2905,6 +3162,15 @@ pub mod draw {
             });
         }
 
+        /// Puts everything on one layer, drawn in the order it was: a panel
+        /// that is in front of the rest however many layers they have.
+        pub fn flatten(&mut self, layer: u32) {
+            self.prims.sort_by_key(|prim| prim.layer);
+            for prim in &mut self.prims {
+                prim.layer = layer;
+            }
+        }
+
         /// Adds everything `other` draws, moved by `offset`: a list drawn in
         /// a pane's pixels put into the window's. Its scene dimming is
         /// not taken.
@@ -2977,6 +3243,54 @@ pub struct PosePacket {
     pub primvars: Vec<Primvar>,
 }
 
+/// Why a rig does not evaluate (`ovrig_rig_fault_t`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RigFault {
+    /// Points of a skin have weights that are negative or no numbers.
+    SkinWeights {
+        /// The skin's mesh.
+        mesh: PathId,
+        /// How many of its points.
+        points: u32,
+    },
+    /// Points of a skin are bound to joints it does not have.
+    SkinJoints {
+        /// The skin's mesh.
+        mesh: PathId,
+        /// How many of its points.
+        points: u32,
+    },
+    /// A skin has weights for more points than its mesh has, or for fewer.
+    SkinCount {
+        /// The skin's mesh.
+        mesh: PathId,
+    },
+    /// The rig does without a mover, not a skin, that ran before.
+    Mover {
+        /// Its prim.
+        mover: PathId,
+    },
+    /// Anything else. Of a skin, if the rig does not stand, of this mesh.
+    Other {
+        /// 0 with none.
+        mesh: PathId,
+    },
+}
+
+/// A rig that is drawn in the last pose it had, as it does not evaluate, or
+/// one that evaluates without a skin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BadRig {
+    /// Its root.
+    pub rig: PathId,
+    /// All of it does not evaluate.
+    pub stands: bool,
+    /// What is wrong, as far as it is known.
+    pub fault: RigFault,
+    /// The same in RigExec's words.
+    pub reason: String,
+}
+
 /// One primvar of a [`PosePacket`]: `values` holds whole values of
 /// `components` floats. A matrix is four values of four, its rows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -2993,6 +3307,25 @@ pub struct Primvar {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_picture_is_halved_to_a_texel_and_no_larger_than_asked() {
+        let texels: Vec<[u8; 4]> = (0..15).map(|i| [i * 10, 0, 0, 255]).collect();
+        assert!(Picture::new(4, 4, texels.clone(), true, 64).is_none());
+        let sizes = |picture: &Picture| {
+            let size = |level: &Level| (level.width, level.height);
+            picture.levels.iter().map(size).collect::<Vec<_>>()
+        };
+        let picture = Picture::new(5, 3, texels.clone(), true, 64).unwrap();
+        assert_eq!(sizes(&picture), [(5, 3), (2, 1), (1, 1)]);
+        assert_eq!(picture.levels[1].texels[0], [30, 0, 0, 255]);
+        let small = Picture::new(5, 3, texels, true, 2).unwrap();
+        assert_eq!(sizes(&small), [(2, 1), (1, 1)]);
+        // What is clear lends the rest no colour.
+        let cut = vec![[200, 0, 0, 255], [0, 90, 0, 0]];
+        let cut = Picture::new(2, 1, cut, true, 2).unwrap();
+        assert_eq!(cut.levels[1].texels, [[200, 0, 0, 128]]);
+    }
+
     #[test]
     fn a_scaled_list_is_longer_and_keeps_its_angles() {
         use draw::{DrawList, Glass, PrimKind};

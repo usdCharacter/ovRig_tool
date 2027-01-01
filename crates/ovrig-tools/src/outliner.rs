@@ -8,8 +8,11 @@
 //! opened to and scrolled into view. Under the selected prim sit its
 //! properties, one a row: the value at the current time, where the value
 //! comes from (fallback, default, keyed, spline, connected) and the value
-//! type. A tap on a number's value opens a field to type a new one, written
-//! to the edit target as one undo step. An edit is keyed at the current
+//! type. A click on a number's value opens a field to type a new one, written
+//! to the edit target as one undo step; a tap there with a finger or a pen,
+//! and either on any other value, opens it in the property editor
+//! ([`crate::munge`]). A drag along a number scrubs it, finer the farther it
+//! strays up from its row and coarser down. An edit is keyed at the current
 //! time when the value is animated and written as the default otherwise; a
 //! tap on the Set Type column switches a property between the two, and it
 //! then says `key` or `default`. A double tap on a property keys the value
@@ -20,22 +23,29 @@
 //! window's grip carried back onto the place, or closing the window, puts
 //! it back.
 //!
+//! The field across the top filters the tree by the rules every list has
+//! ([`Filter`]): what matches stays with all it is under, and Enter selects
+//! the first match and opens the tree to it. The stage's prims are read once,
+//! over a few frames as the field is opened; a key reads nothing.
+//!
 //! Replaces: usdview's prim browser and property browser, as the rig
 //! workspaces used them.
 
-use crate::{Tool, ToolContext, ToolInfo};
+use crate::{munge, Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Panel, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::text::{TextField, TextOutcome};
-use ovrig_overlay::{grip, layers, theme};
+use ovrig_overlay::{grip, layers, theme, Closer, FieldLook, Filter};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
-    font, PathId, PointerDevice, PrimInfo, PropertyInfo, Rect, Result, Rgba, ValueSource, Vec2,
+    font, PathId, PointerDevice, PrimInfo, PropertyInfo, Rect, Result, Rgba, ValueInfo,
+    ValueSource, Vec2,
 };
 use ovrig_viewport::Viewport;
-use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// The tool's catalogue entry.
 pub const INFO: ToolInfo = ToolInfo {
@@ -64,12 +74,15 @@ const SCRUB_RATE: f64 = 0.005;
 const INDENT: f32 = 12.0;
 const INDENT_ROOM: f32 = 96.0;
 const TOP: f32 = 48.0;
+/// The bar the filter is typed in, over the header.
+const FIND: f32 = 34.0;
 const SIZE: f32 = 13.0;
 const LAYER: u32 = layers::EDITOR;
 /// Rows a wheel notch scrolls.
 const WHEEL: f32 = 3.0;
 
 const FILL: Rgba = Rgba::new(0.16, 0.16, 0.17, 0.96);
+const WELL: Rgba = Rgba::new(1.0, 1.0, 1.0, 0.08);
 const HEADER: Rgba = Rgba::new(0.24, 0.24, 0.25, 1.0);
 const STRIPE: Rgba = Rgba::new(1.0, 1.0, 1.0, 0.03);
 const SELECTED: Rgba = Rgba::new(0.80, 0.72, 0.46, 1.0);
@@ -111,9 +124,9 @@ pub fn beside(pane: Rect) -> Rect {
     )
 }
 
-/// How many rows a panel has room for, under its header.
+/// How many rows a panel has room for, under its filter and its header.
 pub fn room(panel: Rect) -> usize {
-    (((panel.height() - ROW - 8.0) / ROW).floor().max(1.0)) as usize
+    (((panel.height() - FIND - ROW - 8.0) / ROW).floor().max(1.0)) as usize
 }
 
 /// One row of the tree.
@@ -191,10 +204,114 @@ pub fn rows(
     out
 }
 
+/// How much of a frame reading the stage's prims for a filter may take: a
+/// character has thousands, and the tree fills in over a few frames.
+const READING: Duration = Duration::from_millis(3);
+
+/// Every prim of the stage in the tree's order, read once for a filter to
+/// go through as it is typed.
+#[derive(Debug, Default)]
+struct Index {
+    /// The structure it is of.
+    epoch: u64,
+    prims: Vec<Indexed>,
+    /// What is still to be read: the prims left under each parent, the
+    /// deepest last. Empty once all are.
+    left: Vec<(Option<usize>, std::vec::IntoIter<PrimInfo>)>,
+    /// What the filter keeps of them.
+    kept: Option<(Filter, Kept)>,
+}
+
+#[derive(Debug)]
+struct Indexed {
+    prim: PrimInfo,
+    path: String,
+    depth: u32,
+    parent: Option<usize>,
+}
+
+/// The prims a filter keeps and those they are under, by index, with how
+/// many children of each show, and the first that is one looked for.
+#[derive(Clone, Debug, Default)]
+struct Kept {
+    shown: Rc<[(usize, u32)]>,
+    first: Option<PathId>,
+}
+
+impl Index {
+    fn new(scene: &mut dyn Scene, epoch: u64) -> Index {
+        Index {
+            epoch,
+            left: vec![(None, scene.prim_children(None).into_iter())],
+            ..Index::default()
+        }
+    }
+
+    /// Reads on for as long as it may. Returns whether that was all.
+    fn read(&mut self, scene: &mut dyn Scene, long: Duration) -> bool {
+        let began = Instant::now();
+        while let Some((parent, prims)) = self.left.last_mut() {
+            let parent = *parent;
+            let Some(prim) = prims.next() else {
+                self.left.pop();
+                continue;
+            };
+            let above = parent.map(|at| &self.prims[at]);
+            let path = [above.map_or("", |it| &it.path), "/", &prim.name].concat();
+            let depth = above.map_or(0, |it| it.depth + 1);
+            if prim.children > 0 {
+                let under = scene.prim_children(Some(prim.path)).into_iter();
+                self.left.push((Some(self.prims.len()), under));
+            }
+            self.prims.push(Indexed {
+                prim,
+                path,
+                depth,
+                parent,
+            });
+            if began.elapsed() >= long {
+                break;
+            }
+        }
+        self.kept = None;
+        self.left.is_empty()
+    }
+
+    fn keep(&mut self, filter: &Filter) -> Kept {
+        match &self.kept {
+            Some((by, kept)) if by == filter => kept.clone(),
+            _ => {
+                let kept = self.sift(filter);
+                self.kept = Some((filter.clone(), kept.clone()));
+                kept
+            }
+        }
+    }
+
+    fn sift(&self, filter: &Filter) -> Kept {
+        let of = |it: &Indexed| filter.keeps(&it.prim.name, &it.path);
+        let mut shows: Vec<bool> = self.prims.iter().map(of).collect();
+        let first = shows.iter().position(|it| *it);
+        let mut children = vec![0; shows.len()];
+        // A child is after its parent, so from the end up each is known.
+        for at in (0..shows.len()).rev().filter(|_| first.is_some()) {
+            if let (true, Some(parent)) = (shows[at], self.prims[at].parent) {
+                shows[parent] = true;
+                children[parent] += 1;
+            }
+        }
+        let shown = (0..shows.len()).filter(|at| shows[*at]);
+        Kept {
+            shown: shown.map(|at| (at, children[at])).collect(),
+            first: first.map(|at| self.prims[at].prim.path),
+        }
+    }
+}
+
 fn row_rect(panel: Rect, line: usize) -> Rect {
     Rect::from_xywh(
         panel.min.x,
-        panel.min.y + ROW + 4.0 + ROW * line as f32,
+        panel.min.y + FIND + ROW + 4.0 + ROW * line as f32,
         panel.width(),
         ROW,
     )
@@ -233,7 +350,7 @@ pub enum Hit {
     SetType(usize),
     /// Anywhere else on a row.
     Row(usize),
-    /// The header, or the space under the last row.
+    /// The filter, the header, or the space under the last row.
     Panel,
 }
 
@@ -659,19 +776,20 @@ pub fn scrubbable(property: &PropertyInfo) -> bool {
         && (1..=4).contains(&property.components)
 }
 
-/// A scrubbed number: `dx` pixels from `start`, a share of its size per
-/// pixel, `fine` for a tenth of that; whole for an integer type.
-pub fn scrubbed(start: f64, dx: f32, fine: bool, integer: bool) -> f64 {
+/// A scrubbed number: `travel` pixels from `start`, a share of its size per
+/// pixel, `fine` for a tenth of that; whole for an integer type, and else
+/// to a thousandth, or finer in a gear that can feel less.
+pub fn scrubbed(start: f64, travel: f64, gear: f64, fine: bool, integer: bool) -> f64 {
     let mut rate = start.abs().max(1.0) * SCRUB_RATE;
     if fine {
         rate *= 0.1;
     }
-    let value = start + dx as f64 * rate;
+    let value = start + travel * rate;
     if integer {
-        value.round()
-    } else {
-        (value * 1000.0).round() / 1000.0
+        return value.round();
     }
+    let per = 1000.0 * 10f64.powf((1.0 / gear.min(1.0)).log10().ceil());
+    (value * per).round() / per
 }
 
 /// Values as the Value column prints them while they are scrubbed.
@@ -694,21 +812,21 @@ pub fn format_values(values: &[f64]) -> String {
 /// The longest between two taps on a property that key it, in seconds.
 const DOUBLE_TAP: f64 = 0.4;
 
-/// Whether a property's edits are written as keys or as its default, when
-/// nothing was chosen for it: keys when the value is animated.
-fn keys_by_default(source: &ValueSource) -> bool {
-    matches!(source, ValueSource::Samples | ValueSource::Spline)
-}
-
 /// A value being scrubbed.
 #[derive(Clone, Debug)]
 struct Scrub {
     property: PropertyInfo,
     component: usize,
-    start_x: f32,
+    /// Where the pointer took hold and where it was last.
+    from: Vec2,
+    last_x: f32,
+    /// How far it has gone, in the gears it went in.
+    travel: f64,
     start: Vec<f64>,
     values: Vec<f64>,
     fine: bool,
+    /// Its range, once it moved.
+    info: Option<ValueInfo>,
 }
 
 /// Prims being dragged to a new place among their siblings.
@@ -775,6 +893,8 @@ type Stamp = (u64, u64, Option<PathId>, u64);
 /// The tool.
 #[derive(Default)]
 struct Outliner {
+    /// The panel was closed.
+    closed: bool,
     expanded: HashSet<PathId>,
     /// Counts changes to `expanded`.
     opened: u64,
@@ -785,7 +905,23 @@ struct Outliner {
     revealed: Option<PathId>,
     drag: Option<(f32, usize)>,
     typing: Option<Typing>,
+    /// The filter, and whether it has the keyboard.
+    find: TextField,
+    finding: bool,
+    /// All the prims, once there is something to look for, and those being
+    /// read: the first time what is read shows, and after an edit what there
+    /// was stays until all is.
+    index: Option<Index>,
+    coming: Option<Index>,
+    /// What the rows were filtered by.
+    by: Filter,
+    /// Prims whose children were put away while the tree is filtered.
+    folded: HashSet<PathId>,
+    /// The properties on show, as read for the stamp: a filter reads none.
+    properties: HashMap<PathId, Vec<PropertyInfo>>,
     scrub: Option<Scrub>,
+    /// A scrubbed value on its way to the picture.
+    ahead: crate::ahead::Ahead,
     reorder: Option<Reorder>,
     /// Prims whose attributes were opened by their toggle.
     pinned: HashSet<PathId>,
@@ -799,40 +935,23 @@ struct Outliner {
     window: Rect,
     /// The pointer is on the docked panel's grip, or holds it.
     grip_hot: bool,
-    /// Properties whose edits were switched by their Set Type, from keys
-    /// to the default or back: true for keys.
-    keyed: HashMap<PathId, bool>,
+    /// Which properties' edits were switched, as the session had it when
+    /// the rows were last drawn ([`Session::edit_keys`]).
+    keyed: BTreeMap<PathId, bool>,
+    /// The row a wire's end is over.
+    wired: Option<usize>,
     /// The last tap on a property, and when, for a double tap.
     last_tap: Option<(PathId, Instant)>,
 }
 
 impl Outliner {
-    /// Whether an edit of `property` is written as a key: as its Set Type
-    /// was switched, else when it is animated.
-    fn keys(&self, property: &PropertyInfo) -> bool {
-        self.keyed
-            .get(&property.path)
-            .copied()
-            .unwrap_or_else(|| keys_by_default(&property.source))
-    }
-
     /// When an edit of `property` is written: at the current time as a
     /// key, or NaN for the default.
-    fn edit_time(&self, property: &PropertyInfo, session: &Session) -> f64 {
-        if self.keys(property) {
+    fn edit_time(property: &PropertyInfo, session: &Session) -> f64 {
+        if munge::keys(session, property) {
             session.time()
         } else {
             f64::NAN
-        }
-    }
-
-    /// Switches a property's edits between keys and its default.
-    fn switch_edits(&mut self, property: &PropertyInfo) {
-        let keys = !self.keys(property);
-        if keys == keys_by_default(&property.source) {
-            self.keyed.remove(&property.path);
-        } else {
-            self.keyed.insert(property.path, keys);
         }
     }
 
@@ -846,16 +965,19 @@ impl Outliner {
             return Ok(false);
         };
         let label = format!("Key {}", property.name);
-        ctx.scene.apply(&Transaction {
-            label: label.clone(),
-            commands: vec![Command::SetValues {
-                attribute: property.path,
-                time: ctx.session.time(),
-                values,
-            }],
-        })?;
-        ctx.session.history.record(label);
+        ctx.session.commit(
+            Transaction {
+                label,
+                commands: vec![Command::SetValues {
+                    attribute: property.path,
+                    time: ctx.session.time(),
+                    values,
+                }],
+            },
+            false,
+        );
         // Keyed, its edits are keys.
+        ctx.session.edit_keys.remove(&property.path);
         self.keyed.remove(&property.path);
         self.stamp = None;
         Ok(true)
@@ -872,7 +994,41 @@ impl Outliner {
         }
     }
 
+    /// Finds the row under a wire's end and says on the session what the
+    /// wire would name there.
+    fn catch_wire(&mut self, ctx: &mut ToolContext<'_>, pane: Rect) {
+        self.wired = None;
+        let Some(wire) = &mut ctx.session.wire else {
+            return;
+        };
+        let found = match hit(self.panel(pane), &self.rows, self.top, wire.at) {
+            Some(Hit::Panel) | None => None,
+            Some(
+                Hit::Check(i)
+                | Hit::Arrow(i)
+                | Hit::Attributes(i)
+                | Hit::Value(i)
+                | Hit::SetType(i)
+                | Hit::Row(i),
+            ) => Some(i),
+        };
+        wire.over = found.and_then(|i| match &self.rows[i] {
+            Row::Prim { prim, .. } => Some((prim.path, prim.name.clone())),
+            Row::Property { property, .. } => {
+                let text = ctx.scene.path_text(property.path).ok()?;
+                let name = text.rsplit('/').next().unwrap_or(&text).to_string();
+                Some((property.path, name))
+            }
+        });
+        self.wired = found.filter(|_| wire.over.is_some());
+    }
+
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session, pane: Rect) {
+        self.keyed.clone_from(&session.edit_keys);
+        if !self.find.filters() {
+            self.find = TextField::for_filter("Find a prim");
+        }
+        let more = self.read_on(scene, session.structure_epoch);
         let lead = session.selection.lead();
         if lead != self.revealed {
             self.revealed = lead;
@@ -890,6 +1046,8 @@ impl Outliner {
         let stamp = self.stamp_for(scene, session);
         if self.stamp != Some(stamp) || scene.overriding() {
             self.read(scene, session);
+        } else if self.by != *self.find.filter() || (more && !self.by.is_empty()) {
+            self.make_rows(scene, session);
         }
         let last = self.rows.len().saturating_sub(room(self.panel(pane)));
         self.top = self.top.min(last);
@@ -905,9 +1063,127 @@ impl Outliner {
     }
 
     fn read(&mut self, scene: &mut dyn Scene, session: &Session) {
-        let attributes = self.attributes(session);
-        self.rows = rows(scene, &self.expanded, &attributes);
+        self.properties.clear();
+        self.make_rows(scene, session);
         self.stamp = Some(self.stamp_for(scene, session));
+    }
+
+    /// Reads the stage's prims, for as much of this frame as that may take,
+    /// while there is something to look for. Returns whether there are more
+    /// to show than there were.
+    fn read_on(&mut self, scene: &mut dyn Scene, epoch: u64) -> bool {
+        if !self.finding && self.find.filter().is_empty() {
+            (self.index, self.coming) = (None, None);
+            return false;
+        }
+        let known = self.index.as_ref().is_some_and(|it| it.epoch == epoch);
+        if self.coming.is_none() && known {
+            return false;
+        }
+        let coming = (self.coming).get_or_insert_with(|| Index::new(scene, epoch));
+        if coming.read(scene, READING) {
+            self.index = self.coming.take();
+            return true;
+        }
+        self.index.is_none()
+    }
+
+    /// Makes the rows: the tree as it is open, or what the filter keeps.
+    fn make_rows(&mut self, scene: &mut dyn Scene, session: &Session) {
+        let attributes = self.attributes(session);
+        self.by.clone_from(self.find.filter());
+        let index = self.index.as_mut().or(self.coming.as_mut());
+        let Some(index) = index.filter(|_| !self.by.is_empty()) else {
+            self.rows = rows(scene, &self.expanded, &attributes);
+            return;
+        };
+        let kept = index.keep(&self.by);
+        self.rows.clear();
+        let mut under = None;
+        for &(at, children) in kept.shown.iter() {
+            let it = &index.prims[at];
+            if under.is_some_and(|depth| it.depth > depth) {
+                continue;
+            }
+            let path = it.prim.path;
+            let folded = children > 0 && self.folded.contains(&path);
+            under = folded.then_some(it.depth);
+            let shown = attributes.contains(&path);
+            self.rows.push(Row::Prim {
+                depth: it.depth,
+                prim: PrimInfo {
+                    children,
+                    ..it.prim.clone()
+                },
+                open: children > 0 && !folded,
+                attributes: shown,
+            });
+            if shown {
+                let properties = self.properties.entry(path);
+                let properties = properties.or_insert_with(|| scene.properties(path));
+                self.rows
+                    .extend(properties.iter().map(|property| Row::Property {
+                        depth: it.depth + 1,
+                        property: property.clone(),
+                    }));
+            }
+        }
+    }
+
+    /// The bar with the filter and the header under it: a tap on either is
+    /// one on the filter, which gives a finger room.
+    fn finds(&self, pane: Rect, at: Vec2) -> bool {
+        let panel = self.panel(pane);
+        panel.contains(at) && at.y < panel.min.y + FIND + ROW + 2.0
+    }
+
+    fn open_find(&mut self) {
+        self.typing = None;
+        self.finding = true;
+    }
+
+    /// Whether the panel's fields are in this window.
+    fn fields_in(&self, window: Option<Panel>) -> bool {
+        match window {
+            None => !self.undocked && !self.closed && self.stamp.is_some(),
+            Some(panel) => panel == Panel::Outliner && self.undocked,
+        }
+    }
+
+    /// What the keyboard typed into the filter. The tree follows by the next
+    /// frame.
+    fn sought(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) {
+        let outcome = self.find.apply(input);
+        self.finding = outcome == TextOutcome::Editing;
+        if outcome == TextOutcome::Cancelled {
+            self.find.set_text("");
+        }
+        if self.by != *self.find.filter() {
+            self.folded.clear();
+            self.top = 0;
+        }
+        if !matches!(outcome, TextOutcome::Submitted(_)) || self.find.filter().is_empty() {
+            return;
+        }
+        // Enter goes to the first there is.
+        let epoch = ctx.session.structure_epoch;
+        let index = match &mut self.index {
+            Some(index) => index,
+            None => (self.coming).get_or_insert_with(|| Index::new(ctx.scene, epoch)),
+        };
+        let filter = self.find.filter();
+        let mut first = index.keep(filter).first;
+        while first.is_none() && !index.left.is_empty() {
+            index.read(ctx.scene, READING);
+            first = index.keep(filter).first;
+        }
+        if let Some(first) = first {
+            let selection = &mut ctx.session.selection;
+            selection.apply(SelectMode::Replace, &[first]);
+            self.folded.clear();
+            // Gone to even if it was selected.
+            self.revealed = None;
+        }
     }
 
     fn row_of(&self, prim: PathId) -> Option<usize> {
@@ -956,7 +1232,7 @@ impl Outliner {
         self.opened += 1;
     }
 
-    fn begin_scrub(&mut self, row: usize, x: f32, fine: bool, pane: Rect) -> bool {
+    fn begin_scrub(&mut self, row: usize, at: Vec2, fine: bool, pane: Rect) -> bool {
         let Some(Row::Property { property, .. }) = self.rows.get(row) else {
             return false;
         };
@@ -967,47 +1243,52 @@ impl Outliner {
             return false;
         };
         let (value, set, _) = columns(self.panel(pane));
-        let share = ((x - value) / (set - value)).clamp(0.0, 0.999);
+        let share = ((at.x - value) / (set - value)).clamp(0.0, 0.999);
         self.scrub = Some(Scrub {
             property: property.clone(),
             component: (share * start.len() as f32) as usize,
-            start_x: x,
+            from: at,
+            last_x: at.x,
+            travel: 0.0,
             values: start.clone(),
             start,
             fine,
+            info: None,
         });
         true
     }
 
-    fn move_scrub(&mut self, scene: &mut dyn Scene, x: f32) -> Result<()> {
+    fn move_scrub(&mut self, ctx: &mut ToolContext<'_>, to: Vec2) -> Result<()> {
         let Some(scrub) = self.scrub.as_mut() else {
             return Ok(());
         };
         let integer = scrub.property.type_name.contains("int");
         let at = scrub.component;
-        scrub.values[at] = scrubbed(scrub.start[at], x - scrub.start_x, scrub.fine, integer);
-        let values = scrub.values.clone();
-        match scene.set_overrides(&[(scrub.property.path, values)]) {
-            Err(e) if e.status != ovrig_types::Status::Unavailable => Err(e),
-            _ => Ok(()),
+        let gear = munge::gear(to.y - scrub.from.y);
+        scrub.travel += f64::from(to.x - scrub.last_x) * gear;
+        scrub.last_x = to.x;
+        scrub.values[at] = scrubbed(scrub.start[at], scrub.travel, gear, scrub.fine, integer);
+        if scrub.info.is_none() {
+            scrub.info = ctx.scene.value_info(scrub.property.path);
         }
+        if let Some(info) = &scrub.info {
+            info.hold(&mut scrub.values);
+        }
+        self.ahead.numbers(ctx, &scrub.property, &scrub.values)
     }
 
     /// Ends a scrub: the edit goes to the scene once the gesture is over,
     /// as one undo step, keyed at the current time when the value is
     /// animated and as the default otherwise.
-    fn end_scrub(&mut self, ctx: &mut ToolContext<'_>, x: f32) -> Result<()> {
-        self.move_scrub(ctx.scene, x)?;
+    fn end_scrub(&mut self, ctx: &mut ToolContext<'_>, to: Vec2) -> Result<()> {
+        self.move_scrub(ctx, to)?;
         let Some(scrub) = self.scrub.take() else {
             return Ok(());
         };
         if scrub.values == scrub.start {
-            return match ctx.scene.set_overrides(&[]) {
-                Err(e) if e.status != ovrig_types::Status::Unavailable => Err(e),
-                _ => Ok(()),
-            };
+            return self.ahead.cancel(ctx);
         }
-        let time = self.edit_time(&scrub.property, ctx.session);
+        let time = Self::edit_time(&scrub.property, ctx.session);
         ctx.session.commit(
             Transaction {
                 label: format!("Set {}", scrub.property.name),
@@ -1024,8 +1305,14 @@ impl Outliner {
     }
 
     fn toggle_open(&mut self, prim: PathId) {
-        if !self.expanded.remove(&prim) {
-            self.expanded.insert(prim);
+        // A filtered tree is open but for what is put away in it.
+        let which = if self.by.is_empty() {
+            &mut self.expanded
+        } else {
+            &mut self.folded
+        };
+        if !which.remove(&prim) {
+            which.insert(prim);
         }
         self.opened += 1;
     }
@@ -1042,14 +1329,16 @@ impl Outliner {
             if active { "Activate" } else { "Deactivate" },
             prim.name
         );
-        ctx.scene.apply(&Transaction {
-            label: label.clone(),
-            commands: vec![Command::SetActive {
-                prim: prim.path,
-                active,
-            }],
-        })?;
-        ctx.session.history.record(label);
+        ctx.session.commit(
+            Transaction {
+                label,
+                commands: vec![Command::SetActive {
+                    prim: prim.path,
+                    active,
+                }],
+            },
+            false,
+        );
         self.stamp = None;
         Ok(())
     }
@@ -1118,11 +1407,7 @@ impl Outliner {
                 command
             })
             .collect();
-        ctx.scene.apply(&Transaction {
-            label: label.clone(),
-            commands,
-        })?;
-        ctx.session.history.record(label);
+        ctx.session.commit(Transaction { label, commands }, false);
         self.stamp = None;
         Ok(())
     }
@@ -1140,21 +1425,26 @@ impl Outliner {
         };
         match parse_numbers(typing.field.text(), typing.property.components) {
             Err(why) => typing.note = Some(why),
-            Ok(values) => {
+            Ok(mut values) => {
+                if let Some(info) = ctx.scene.value_info(typing.property.path) {
+                    info.hold(&mut values);
+                }
                 let label = format!("Set {}", typing.property.name);
                 let property = typing.property.clone();
                 let attribute = property.path;
                 self.typing = None;
-                let time = self.edit_time(&property, ctx.session);
-                ctx.scene.apply(&Transaction {
-                    label: label.clone(),
-                    commands: vec![Command::SetValues {
-                        attribute,
-                        time,
-                        values,
-                    }],
-                })?;
-                ctx.session.history.record(label);
+                let time = Self::edit_time(&property, ctx.session);
+                ctx.session.commit(
+                    Transaction {
+                        label,
+                        commands: vec![Command::SetValues {
+                            attribute,
+                            time,
+                            values,
+                        }],
+                    },
+                    false,
+                );
                 self.stamp = None;
             }
         }
@@ -1177,7 +1467,28 @@ impl Outliner {
             };
             grip::draw(list, grip::split(place).0, 6.0, &look, LAYER + 1);
         }
-        let header = Rect::from_xywh(panel.min.x, panel.min.y, panel.width(), ROW + 2.0);
+        let find = Rect::from_xywh(
+            panel.min.x + 6.0,
+            panel.min.y + 4.0,
+            panel.width() - 12.0,
+            FIND - 8.0,
+        );
+        let edge = if self.finding {
+            theme::ACTIVE
+        } else {
+            theme::LINE
+        };
+        list.rect(find, 4.0, WELL, edge, LAYER + 1);
+        let look = FieldLook {
+            size: SIZE,
+            typed: self.finding,
+            alpha: 1.0,
+            layer: LAYER + 1,
+            spare: 0.0,
+        };
+        self.find.draw_in(list, find, look);
+        let head = panel.min.y + FIND;
+        let header = Rect::from_xywh(panel.min.x, head, panel.width(), ROW + 2.0);
         list.rect(header, 0.0, HEADER, theme::NONE, LAYER + 1);
         for (x, title) in [
             (panel.min.x + CHECK + 6.0, "Name"),
@@ -1186,7 +1497,7 @@ impl Outliner {
             (kind + 6.0, "Type"),
         ] {
             list.text(
-                Vec2::new(x, panel.min.y + 5.0),
+                Vec2::new(x, head + 5.0),
                 SIZE,
                 theme::TEXT,
                 title,
@@ -1369,11 +1680,17 @@ impl Outliner {
         let bottom = panel.max.y - 2.0;
         for x in [panel.min.x + CHECK, value, set, kind] {
             list.polyline(
-                &[Vec2::new(x, panel.min.y + 2.0), Vec2::new(x, bottom)],
+                &[Vec2::new(x, head + 2.0), Vec2::new(x, bottom)],
                 1.0,
                 GRID,
                 LAYER + 2,
             );
+        }
+        if let Some(line) = self.wired.and_then(|i| i.checked_sub(self.top)) {
+            if line < room {
+                let rect = row_rect(panel, line);
+                list.rect(rect, 4.0, theme::NONE, theme::ACTIVE, LAYER + 3);
+            }
         }
         if let Some(reorder) = &self.reorder {
             for line in 0..room {
@@ -1398,11 +1715,11 @@ impl Outliner {
             }
         }
         if self.rows.len() > room {
-            let track = panel.height() - ROW - 12.0;
+            let track = panel.height() - FIND - ROW - 12.0;
             let size = (track * room as f32 / self.rows.len() as f32).max(18.0);
             let at = (track - size) * self.top as f32 / (self.rows.len() - room) as f32;
             list.rect(
-                Rect::from_xywh(panel.max.x - 5.0, panel.min.y + ROW + 6.0 + at, 3.0, size),
+                Rect::from_xywh(panel.max.x - 5.0, head + ROW + 6.0 + at, 3.0, size),
                 1.5,
                 theme::LINE,
                 theme::NONE,
@@ -1417,14 +1734,30 @@ impl Tool for Outliner {
         &INFO
     }
 
+    fn on_command(&mut self, _ctx: &mut ToolContext<'_>, command: &str) -> Result<bool> {
+        if command != "outliner.toggle" {
+            return Ok(false);
+        }
+        self.closed = !self.closed;
+        self.typing = None;
+        self.finding = false;
+        self.drag = None;
+        self.reorder = None;
+        Ok(true)
+    }
+
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
-        if !shows(ctx.session.workspace) || self.undocked {
+        if !shows(ctx.session.workspace) || self.undocked || self.closed {
             return Ok(false);
         }
         self.gesture(ctx, gesture)
     }
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
+        // What a scrub held ahead of the stage is in it by now.
+        if self.scrub.is_none() && !ctx.session.unsettled() {
+            self.ahead.release(ctx.session);
+        }
         let undocked = ctx.session.undocked.contains(Panel::Outliner);
         if undocked && !self.undocked {
             // Pulled out by its grip: its window is its place's size.
@@ -1434,14 +1767,19 @@ impl Tool for Outliner {
             }
         }
         self.undocked = undocked;
+        ctx.session.outliner_away = undocked || self.closed;
         self.grip_hot = ctx.session.undocked.hot == Some(Panel::Outliner);
         if !shows(ctx.session.workspace) {
             self.stamp = None;
             self.rows.clear();
             self.typing = None;
+            self.finding = false;
             self.drag = None;
             self.reorder = None;
             self.revealed = None;
+            return Ok(());
+        }
+        if self.closed && !self.undocked {
             return Ok(());
         }
         // The rows follow the stage and the selection wherever the panel is.
@@ -1454,19 +1792,37 @@ impl Tool for Outliner {
         if self.undocked {
             return Ok(());
         }
+        self.catch_wire(ctx, pane);
         let mut list = std::mem::take(&mut viewport.editor_overlay);
         self.draw_rows(&mut list, pane, ctx.session.selection.items());
         viewport.editor_overlay = list;
         let place = panel_rect(pane);
         viewport.claims.push(place);
+        let x = Closer::new(place, grip::HEIGHT, "outliner.toggle", LAYER + 4);
+        viewport.closers.push(x.shown_by("outliner"));
         ctx.session
             .undocked
             .show_docked(Panel::Outliner, place, place);
         Ok(())
     }
 
+    fn text_fields(&self, window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        if !self.fields_in(window) {
+            return Vec::new();
+        }
+        let typing = self.typing.iter().map(|typing| (&typing.field, true));
+        let find = (&self.find, self.finding);
+        std::iter::once(find).chain(typing).collect()
+    }
+
+    fn focus_field(&mut self, _window: Option<Panel>, field: usize) {
+        if field == 0 {
+            self.open_find();
+        }
+    }
+
     fn wants_text(&self) -> bool {
-        self.typing.is_some() && !self.undocked
+        (self.typing.is_some() || self.finding) && !self.undocked
     }
 
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
@@ -1474,7 +1830,7 @@ impl Tool for Outliner {
     }
 
     fn target(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
-        if self.undocked {
+        if self.undocked || self.closed {
             return None;
         }
         self.find(pane, what)
@@ -1522,7 +1878,7 @@ impl Tool for Outliner {
     }
 
     fn window_wants_text(&self, panel: Panel) -> bool {
-        panel == Panel::Outliner && self.undocked && self.typing.is_some()
+        panel == Panel::Outliner && self.undocked && (self.typing.is_some() || self.finding)
     }
 
     fn window_text(
@@ -1550,8 +1906,12 @@ impl Tool for Outliner {
 }
 
 impl Outliner {
-    /// What the keyboard typed into the open value field.
+    /// What the keyboard typed into the open value field, or the filter.
     fn typed(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        if self.finding {
+            self.sought(ctx, input);
+            return Ok(true);
+        }
         let Some(typing) = self.typing.as_mut() else {
             return Ok(false);
         };
@@ -1564,11 +1924,29 @@ impl Outliner {
     }
 
     /// Where something on the panel laid out in `pane` is: `grip`, the
-    /// docked panel's grip, or `row:NAME` for a prim's row on show.
+    /// docked panel's grip, `find`, `row:NAME` for a prim's row on show or
+    /// `value:NAME` for a property's value.
     fn find(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
         let panel = self.panel(pane);
         if what == "grip" {
             return (!self.undocked).then(|| grip::pill(panel_rect(pane)));
+        }
+        if what == "find" {
+            return Some(Vec2::new(panel.min.x + 60.0, panel.min.y + FIND * 0.5));
+        }
+        if let Some(name) = what.strip_prefix("value:") {
+            let index = self.rows.iter().position(
+                |row| matches!(row, Row::Property { property, .. } if property.name == name),
+            )?;
+            let room = room(panel);
+            if index < self.top || index >= self.top + room {
+                self.top = index.saturating_sub(room / 3);
+            }
+            let row = row_rect(panel, index - self.top);
+            return Some(Vec2::new(
+                columns(panel).0 + VALUE * 0.5,
+                (row.min.y + row.max.y) / 2.0,
+            ));
         }
         let name = what.strip_prefix("row:")?;
         let index = self
@@ -1613,7 +1991,7 @@ impl Outliner {
                 match hit(panel, &self.rows, self.top, point.position) {
                     Some(Hit::Value(row)) => {
                         self.typing = None;
-                        if self.begin_scrub(row, point.position.x, modifiers.shift, pane) {
+                        if self.begin_scrub(row, point.position, modifiers.shift, pane) {
                             return Ok(true);
                         }
                     }
@@ -1653,11 +2031,11 @@ impl Outliner {
                 Ok(true)
             }
             Gesture::Drag { point, .. } if self.scrub.is_some() => {
-                self.move_scrub(ctx.scene, point.position.x)?;
+                self.move_scrub(ctx, point.position)?;
                 Ok(true)
             }
             Gesture::DragEnd { point, .. } if self.scrub.is_some() => {
-                self.end_scrub(ctx, point.position.x)?;
+                self.end_scrub(ctx, point.position)?;
                 Ok(true)
             }
             Gesture::Drag { point, .. } | Gesture::DragEnd { point, .. } => {
@@ -1673,7 +2051,7 @@ impl Outliner {
             }
             Gesture::Cancel => {
                 if self.scrub.take().is_some() {
-                    let _ = ctx.scene.set_overrides(&[]);
+                    let _ = self.ahead.cancel(ctx);
                     return Ok(true);
                 }
                 if self.reorder.take().is_some() {
@@ -1682,9 +2060,9 @@ impl Outliner {
                 Ok(self.drag.take().is_some())
             }
             Gesture::Tap {
+                device,
                 position,
                 modifiers,
-                ..
             } => {
                 self.refresh(ctx.scene, ctx.session, pane);
                 if let Some(typing) = &self.typing {
@@ -1703,6 +2081,10 @@ impl Outliner {
                         return Ok(true);
                     }
                     self.typing = None;
+                }
+                self.finding = self.finds(pane, *position);
+                if self.finding {
+                    return Ok(true);
                 }
                 let Some(found) = hit(panel, &self.rows, self.top, *position) else {
                     return Ok(false);
@@ -1726,7 +2108,8 @@ impl Outliner {
                         // The first tap's switch is undone: the key
                         // makes the edits keys.
                         if matches!(found, Hit::SetType(_)) {
-                            self.switch_edits(property);
+                            munge::switch_keys(ctx.session, property);
+                            self.keyed.clone_from(&ctx.session.edit_keys);
                         }
                         self.key_property(ctx, property)?;
                         return Ok(true);
@@ -1739,7 +2122,8 @@ impl Outliner {
                     Hit::SetType(i) => {
                         if let Some(Row::Property { property, .. }) = self.rows.get(i).cloned() {
                             if scrubbable(&property) {
-                                self.switch_edits(&property);
+                                munge::switch_keys(ctx.session, &property);
+                                self.keyed.clone_from(&ctx.session.edit_keys);
                             }
                         }
                     }
@@ -1764,9 +2148,25 @@ impl Outliner {
                             self.toggle_attributes(prim, shown);
                         }
                     }
+                    // A finger wants the property editor's room, and has
+                    // hit the right row if not the right column.
+                    Hit::Value(i) | Hit::Row(i)
+                        if matches!(self.rows.get(i), Some(Row::Property { .. }))
+                            && (matches!(device, PointerDevice::Touch)
+                                || matches!(device, PointerDevice::Pen)
+                                    && matches!(found, Hit::Value(_))) =>
+                    {
+                        if let Some(Row::Property { property, .. }) = self.rows.get(i) {
+                            ctx.session.munge = Some(property.path);
+                        }
+                    }
                     Hit::Value(i) => {
                         if let Some(Row::Property { property, .. }) = self.rows.get(i) {
-                            if property.components > 0 && property.links == 0 {
+                            if property.components == 0 || property.links > 0 {
+                                // No number to type: a token, a colour's
+                                // array, what a relationship names.
+                                ctx.session.munge = Some(property.path);
+                            } else {
                                 self.typing = Some(Typing {
                                     field: TextField::new(&property.name, &property.value),
                                     property: property.clone(),
@@ -1962,6 +2362,94 @@ mod tests {
         (scene, session)
     }
 
+    #[test]
+    fn the_prims_are_read_a_little_at_a_time_in_the_trees_order() {
+        let (mut scene, _) = setup();
+        let mut whole = Index::new(&mut scene, 1);
+        assert!(whole.read(&mut scene, Duration::MAX));
+        let mut slow = Index::new(&mut scene, 1);
+        let mut frames = 1;
+        while !slow.read(&mut scene, Duration::ZERO) {
+            assert_eq!(slow.prims.len(), frames);
+            frames += 1;
+        }
+        let paths = |index: &Index| -> Vec<String> {
+            let path = |it: &Indexed| {
+                let parent = it.parent.map_or("", |at| &index.prims[at].path);
+                assert_eq!(it.path, format!("{parent}/{}", it.prim.name));
+                it.path.clone()
+            };
+            index.prims.iter().map(path).collect()
+        };
+        assert_eq!(paths(&slow), paths(&whole));
+        let at = |path: &str| paths(&whole).iter().position(|p| p == path);
+        assert!(at("/Rig/Arm_L") < at("/Rig/Arm_L/hand_ctl"));
+        assert!(at("/Rig/Arm_L/hand_ctl").is_some());
+    }
+
+    #[test]
+    fn a_filter_keeps_what_a_match_is_under_and_enter_goes_to_the_first() {
+        let (mut scene, mut session) = setup();
+        let tx = scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        let set = Command::SetValues {
+            attribute: tx,
+            time: f64::NAN,
+            values: vec![1.0],
+        };
+        let label = "Set".into();
+        let commands = vec![set];
+        scene.apply(&Transaction { label, commands }).unwrap();
+        let view = view();
+        let mut tool = Outliner::default();
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(1600, 900)), 1600, 900);
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        let whole = names(&tool.rows);
+        let at = tool.target(pane(), "find").unwrap();
+        assert!(tool.on_gesture(&mut ctx, &tap(at)).unwrap());
+        assert!(tool.wants_text());
+        let mut typed = |tool: &mut Outliner, ctx: &mut ToolContext<'_>, input: TextInput| {
+            tool.on_text(ctx, &input).unwrap();
+            tool.draw(ctx, &mut viewport).unwrap();
+        };
+        typed(&mut tool, &mut ctx, TextInput::Insert("HAND*ctl".into()));
+        assert_eq!(names(&tool.rows), ["0:Rig", "1:Arm_L", "2:hand_ctl"]);
+        // A parent is put away and comes back with another filter.
+        let Row::Prim { prim, .. } = tool.rows[1].clone() else {
+            panic!();
+        };
+        tool.toggle_open(prim.path);
+        typed(&mut tool, &mut ctx, TextInput::End);
+        assert_eq!(names(&tool.rows), ["0:Rig", "1:Arm_L"]);
+        typed(&mut tool, &mut ctx, TextInput::Insert(",".into()));
+        assert_eq!(
+            names(&tool.rows),
+            ["0:Rig", "1:Arm_L"],
+            "it is the same filter"
+        );
+        typed(&mut tool, &mut ctx, TextInput::Insert("pole".into()));
+        assert_eq!(
+            names(&tool.rows),
+            ["0:Rig", "1:Arm_L", "2:hand_ctl", "2:pole_ctl"]
+        );
+        typed(&mut tool, &mut ctx, TextInput::Submit);
+        assert!(!tool.wants_text());
+        let hand = ctx.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        assert_eq!(ctx.session.selection.items(), [hand]);
+        let property = |row: &Row| matches!(row, Row::Property { .. });
+        assert!(tool.rows.iter().any(property), "its values are there");
+        // Cleared, the tree is as it was, and open to what was gone to.
+        tool.focus_field(None, 0);
+        typed(&mut tool, &mut ctx, TextInput::Cancel);
+        assert!(!tool.wants_text() && tool.find.text().is_empty());
+        assert!(names(&tool.rows).contains(&"2:hand_ctl".to_string()));
+        assert!(whole.iter().all(|name| names(&tool.rows).contains(name)));
+    }
+
     fn tap(at: Vec2) -> Gesture {
         Gesture::Tap {
             device: PointerDevice::Mouse,
@@ -2118,8 +2606,30 @@ mod tests {
             assert!(tool.on_text(&mut ctx, &input).unwrap());
         }
         assert!(!tool.wants_text());
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert_eq!(scene.attribute_value(tx), Some(vec![4.5]));
         assert_eq!(session.history.undo(), Some("Set avars:tx"));
+
+        // One the rig is strict about takes the end of its range.
+        scene.declare_numbers("/Rig/Root_ctl.avars:tx", "double", vec![4.5]);
+        scene.limit(tx, 0.0, 1.0);
+        scene.be_strict(tx);
+        // Not a double tap on the first.
+        std::thread::sleep(std::time::Duration::from_secs_f64(DOUBLE_TAP + 0.05));
+        draw(&mut tool, &mut scene, &mut session);
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool
+            .on_gesture(&mut ctx, &tap(at(2, value + 20.0)))
+            .unwrap());
+        for input in [TextInput::Insert("9".into()), TextInput::Submit] {
+            assert!(tool.on_text(&mut ctx, &input).unwrap());
+        }
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
+        assert_eq!(scene.attribute_value(tx), Some(vec![1.0]));
 
         // The box at the left deactivates the rig.
         let mut ctx = ToolContext {
@@ -2130,6 +2640,7 @@ mod tests {
         assert!(tool
             .on_gesture(&mut ctx, &tap(at(0, panel.min.x + 12.0)))
             .unwrap());
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert!(!scene.prim_info(rig).unwrap().active);
         assert_eq!(session.history.undo(), Some("Deactivate Rig"));
 
@@ -2205,7 +2716,7 @@ mod tests {
             Row::Property { property, .. } => property.clone(),
             Row::Prim { .. } => unreachable!(),
         };
-        assert_eq!(tool.edit_time(&property, &session), session.time());
+        assert_eq!(Outliner::edit_time(&property, &session), session.time());
         tool.last_tap = None;
         let mut ctx = ToolContext {
             session: &mut session,
@@ -2216,7 +2727,7 @@ mod tests {
             .on_gesture(&mut ctx, &tap(at(row, set + 20.0)))
             .unwrap());
         assert!(!tool.describe().unwrap().contains("edits="));
-        assert!(tool.edit_time(&property, &session).is_nan());
+        assert!(Outliner::edit_time(&property, &session).is_nan());
         tool.last_tap = None;
 
         // A double tap on the value keys it, and opens no field.
@@ -2233,6 +2744,7 @@ mod tests {
             .on_gesture(&mut ctx, &tap(at(row, value + 20.0)))
             .unwrap());
         assert!(!tool.wants_text());
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert_eq!(session.history.undo(), Some("Key avars:tx"));
     }
 
@@ -2296,15 +2808,18 @@ mod tests {
             .collect();
         assert!(before.len() >= 3, "{before:?}");
         let mut send = |scene: &mut NullScene, session: &mut Session, gesture: Gesture| {
-            tool.on_gesture(
-                &mut ToolContext {
-                    session,
-                    scene,
-                    view: &view,
-                },
-                &gesture,
-            )
-            .unwrap()
+            let taken = tool
+                .on_gesture(
+                    &mut ToolContext {
+                        session,
+                        scene,
+                        view: &view,
+                    },
+                    &gesture,
+                )
+                .unwrap();
+            ovrig_scene::land_here(scene, session).unwrap();
+            taken
         };
         // The first child, dropped on the lower half of the third.
         let row = |line: usize, part: f32| Vec2::new(x, row_rect(panel, line).min.y + ROW * part);
@@ -2436,11 +2951,13 @@ mod tests {
 
     #[test]
     fn scrubs_scale_with_the_value_and_whole_types_stay_whole() {
-        assert_eq!(scrubbed(1.0, 100.0, false, false), 1.5);
-        assert_eq!(scrubbed(100.0, 10.0, false, false), 105.0);
-        assert_eq!(scrubbed(1.0, 100.0, true, false), 1.05);
-        assert_eq!(scrubbed(3.0, 30.0, false, true), 3.0);
-        assert_eq!(scrubbed(3.0, 200.0, false, true), 6.0);
+        assert_eq!(scrubbed(1.0, 100.0, 1.0, false, false), 1.5);
+        assert_eq!(scrubbed(100.0, 10.0, 1.0, false, false), 105.0);
+        assert_eq!(scrubbed(1.0, 100.0, 1.0, true, false), 1.05);
+        // A finer gear keeps the places it can feel.
+        assert_eq!(scrubbed(1.0, 0.5, 0.01, false, false), 1.0025);
+        assert_eq!(scrubbed(3.0, 30.0, 1.0, false, true), 3.0);
+        assert_eq!(scrubbed(3.0, 200.0, 1.0, false, true), 6.0);
         assert_eq!(format_values(&[1.5, -0.0, 2.0]), "(1.5, 0, 2)");
         let mut property = PropertyInfo {
             type_name: "double3".into(),

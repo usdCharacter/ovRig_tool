@@ -57,6 +57,7 @@ struct TouchMesh {
     // mesh has been given any.
     bool varying = true;
     bool posed = false;
+    size_t pointCount = 0;
     // Made by the first brush to land on the mesh.
     std::unique_ptr<SurfaceGraph> surface;
 };
@@ -75,6 +76,11 @@ public:
     // stage's at time otherwise, and the prim's local-to-world at time.
     void Pose(const UsdStageRefPtr &stage, UsdTimeCode time,
               const MovedPoints &moved);
+
+    // A mesh's points on the stage changed: they are read again by the next
+    // Pose, its faces left as they are. False when the index has no use for
+    // `count` points there and has to be built again.
+    bool PointsChanged(const SdfPath &mesh, size_t count, bool varying);
 
     const std::vector<TouchRegion> &Regions() const
     {
