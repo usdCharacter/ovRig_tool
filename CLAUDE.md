@@ -10,3 +10,6 @@ docs/building.md and docs/architecture.md.
   `cargo test`; for the C++ libraries, the "Without OpenUSD" build in docs/building.md.
 - Full build: `bin/build_usdrig.sh`, then `bin/build_ovrig.sh` (ctest plus the app).
 - Never edit `extern/usdRig` here: engine changes go to usdRig, then move the pin.
+- Interactive tools: GPU buffer first, stage last. Follow AGENTS.md, included here:
+
+@AGENTS.md
